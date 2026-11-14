@@ -427,13 +427,13 @@ describe('views lane through the direct pane renderer', () => {
       ui.list({ id: 'members', role: 'browse', items: rowsOf(count), maxRows: 7, acceptVerb: 'open', autofocus: true }),
     ])
 
-    it('compiles the current list before entering from the prompt takes focus', async () => {
+    it.each([60, 250])('compiles the current list before entering from the prompt takes focus (%i rows)', async (rows) => {
       const f = await fixture()
       try {
         let count = 7
         const pane = f.register({ id: 'agents', placement: 'views', title: 'Agents', summary: item('Agents'), render: () => listOf(count)() })
         await flush(8)
-        for (count = 8; count <= 60; count += 1) pane.refresh()
+        for (count = 8; count <= rows; count += 1) pane.refresh()
         await flush(8)
         expect(() => f.root.mayflyScreen.enterViews()).not.toThrow()
         expect(f.runtime.surfaces.views.isEntered).toBe(true)
@@ -442,7 +442,25 @@ describe('views lane through the direct pane renderer', () => {
       } finally { await f.dispose() }
     })
 
-    it('compiles the current list before a switch between views focuses it', async () => {
+    it('follows a list that grew and shrank across earlier visits', async () => {
+      const f = await fixture()
+      try {
+        let count = 25
+        const pane = f.register({ id: 'agents', placement: 'views', title: 'Agents', summary: item('Agents'), render: () => listOf(count)() })
+        await flush(8)
+        for (const size of [25, 60, 3, 120]) {
+          for (; count !== size; count += count < size ? 1 : -1) pane.refresh()
+          expect(() => f.root.mayflyScreen.enterViews()).not.toThrow()
+          await flush(8)
+          expect(plain(lanePanel(f.root.mayflyScreen.views, 60)).join('\n')).toContain('Agent 0')
+          press(f, '\x1b')
+          await flush(8)
+          expect(f.runtime.surfaces.views.isEntered).toBe(false)
+        }
+      } finally { await f.dispose() }
+    })
+
+    it.each([60, 250])('compiles the current list before a switch between views focuses it (%i rows)', async (rows) => {
       const f = await fixture()
       try {
         let count = 7
@@ -453,7 +471,7 @@ describe('views lane through the direct pane renderer', () => {
         press(f, RIGHT)
         await flush(8)
         expect(f.runtime.surfaces.views.active).toBe('jobs')
-        for (count = 8; count <= 60; count += 1) agents.refresh()
+        for (count = 8; count <= rows; count += 1) agents.refresh()
         await flush(8)
         expect(() => press(f, LEFT)).not.toThrow()
         await flush(8)
