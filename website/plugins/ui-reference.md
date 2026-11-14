@@ -1095,8 +1095,8 @@ Mayfly frontend instance 保留文本 draft，并向 `onEvent.observe` 发出带
 revision 的 `value-change`，用于可选的异步校验；插件不应把每次输入回声为 snapshot。
 权威 data snapshot 改变时，model 协调未修改值、草稿和冲突。文本字段聚焦后保持
 导航态，直接输入或 Enter 才进入编辑；编辑态的 Enter 提交该字段并移到下一个字段，
-textarea 用 Alt+Enter（或 Ctrl+J）插入换行。设置 `enterSubmits: actionId` 后，表单任一字段中的
-Enter 都会执行该 action，包括 select、multiselect 与 toggle（此时 Space 打开选项列表或切换开关）；
+textarea 用 Alt+Enter（或 Ctrl+J）插入换行。设置 `enterSubmits: actionId` 后，表单中 input、number 与 secret 字段的
+Enter 会执行该 action，而 select、multiselect 仍用 Enter 打开选项列表，toggle 仍用 Enter 切换开关，textarea 不会因 Enter 触发 `enterSubmits`；
 只有一个字段且设置了 `submitActionId` 的表单同样以 Enter 提交。Escape 结束编辑并保留草稿，
 再按一次 Escape 才离开 surface。聚焦的 textarea 会展开成一个框来显示各行。
 number 字段会在值后显示 `unit`；聚焦时读作 `‹ 45 › s  5–120`，Left/Right 按 `step` 步进并限制在

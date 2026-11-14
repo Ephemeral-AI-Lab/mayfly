@@ -1316,9 +1316,9 @@ function formEnterAction(form: FormNode, field: MayflyFormField): string | undef
   return form.fields.findLast(isEnterSubmittableField)?.id === field.id ? action : undefined
 }
 
-/** The action `ui.save` runs for a form: its own submit action, the action Enter submits through, or the action that submits it. */
+/** The action `ui.save` runs for a form: its own submit action, the primary action that submits it, or the action Enter submits through. */
 function formSaveTarget(form: FormNode, pagePath: MayflyPagePath, interaction: UiSurfaceModel | undefined): string | undefined {
-  return form.submitActionId ?? form.enterSubmits ?? interaction?.saveActionFor({ pagePath, formId: form.id })
+  return form.submitActionId ?? interaction?.saveActionFor({ pagePath, formId: form.id }) ?? form.enterSubmits
 }
 
 /** The ids an action scope can name for the focused control: itself, the list, form, tabs, or actions group holding it, and a scroll's own id. */

@@ -238,13 +238,24 @@ describe('ui.save', () => {
     await vi.waitFor(() => expect(submitted()).toHaveLength(4))
   })
 
-  it('runs the form submit action, and the action Enter submits through, before searching the actions', async () => {
-    const own = open(profile({ submitActionId: 'commit' }, ui.actions({ id: 'bar', items: [{ id: 'commit', label: 'Commit', hidden: true, submit: [{ pagePath: [], formId: 'form' }] }] })))
+  it('runs the form submit action, the primary action that submits it, or the action Enter submits through', async () => {
+    const own = open(profile({ submitActionId: 'commit' }, ui.actions({ id: 'bar', items: [
+      { id: 'publish', label: 'Publish', intent: 'primary', submit: [{ pagePath: [], formId: 'form' }] },
+      { id: 'commit', label: 'Commit', hidden: true, submit: [{ pagePath: [], formId: 'form' }] },
+    ] })))
     own.press(CTRL_S)
     await vi.waitFor(() => expect(own.submitted()).toHaveLength(1))
-    const enter = open(profile({ enterSubmits: 'send' }, ui.actions({ id: 'bar', items: [{ id: 'send', label: 'Send', hidden: true, submit: [{ pagePath: [], formId: 'form' }] }] })))
+    expect((own.submitted()[0] as Extract<MayflyUiEvent, { readonly kind: 'submit' }>).submission.actionId).toBe('commit')
+    const auxiliary = open(profile({ enterSubmits: 'add-item' }, ui.actions({ id: 'bar', items: [
+      { id: 'add-item', label: 'Add item', hidden: true, submit: [{ pagePath: [], formId: 'form' }] },
+      { id: 'save', label: 'Save', intent: 'primary', hidden: true, submit: [{ pagePath: [], formId: 'form' }] },
+    ] })))
+    auxiliary.press('y', CTRL_S)
+    await vi.waitFor(() => expect(auxiliary.submitted()).toHaveLength(1))
+    expect((auxiliary.submitted()[0] as Extract<MayflyUiEvent, { readonly kind: 'submit' }>).submission.actionId).toBe('save')
+    const enter = open(profile({ enterSubmits: 'send' }, ui.actions({ id: 'bar', items: [{ id: 'send', label: 'Send', hidden: true }] })))
     enter.press(CTRL_S)
-    await vi.waitFor(() => expect(enter.submitted()).toHaveLength(1))
+    await vi.waitFor(() => expect(enter.events).toContainEqual(expect.objectContaining({ kind: 'activate', actionId: 'send' })))
   })
 
   it('prefers the primary action that submits the form, and does nothing when none does', async () => {
