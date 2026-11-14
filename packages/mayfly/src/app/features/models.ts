@@ -307,6 +307,7 @@ export class RemoteModelsController extends RemoteFeatureController {
     const view = () => ModelPicker({
       title: this.context.t('Select a model'), description: this.context.t('Your pick becomes the default for new sessions.'),
       thinking: this.context.t('Thinking'), empty: this.context.t('No models advertised'),
+      refresh: this.context.t('Refresh'), refreshHint: this.context.t('refresh'),
       live: rows.find(row => row.current)?.key,
       rows: rows.map(row => ({
         id: row.key, label: `${row.providerLabel}/${row.model.name || row.model.id}`, group: row.providerLabel,

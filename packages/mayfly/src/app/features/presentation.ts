@@ -87,8 +87,8 @@ export class CordisRemoteLocalPresentation implements RemoteLocalPresentation {
 
   setLocale(locale: string): void {
     if (this.disposed) return
-    if (!REMOTE_LANGUAGES.some(language => language.id === locale)) throw new Error(`Unknown locale "${locale}"`)
-    this.context.ctx.get('mayflyLocale')?.setPreference(locale as 'en' | 'zh')
+    if (locale !== 'system' && !REMOTE_LANGUAGES.some(language => language.id === locale)) throw new Error(`Unknown locale "${locale}"`)
+    this.context.ctx.get('mayflyLocale')?.setPreference(locale === 'system' ? undefined : locale as 'en' | 'zh')
   }
 
   /** Serialize provider swaps so a stale theme cannot replace a newer choice. */

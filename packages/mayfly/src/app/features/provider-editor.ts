@@ -43,6 +43,12 @@ export function mountRemoteProviderEditor(context: RemoteFeatureContext, options
   let discovered: readonly LlmDiscoveredModel[] = []
   const customModels = new Map<string, CustomModel>()
   let mounted: RemoteBrowserPanel | undefined
+  const customAddress: MayflyFormAddress = { pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], formId: 'custom-model' }
+  const toModelFacts = (match: ReturnType<NonNullable<Awaited<ReturnType<typeof loadModelsDevIndex>>>['lookup']>): CustomModel => ({
+    ...match?.contextWindow === undefined ? {} : { contextWindow: match.contextWindow },
+    ...match?.maxTokens === undefined ? {} : { maxTokens: match.maxTokens },
+    ...match?.efforts !== undefined ? { reasoningEfforts: Object.fromEntries(match.efforts.map(id => [id, id])) } : match?.nonReasoning === true ? { reasoningEfforts: false } : {},
+  })
   const configuredIds = (profile = current.profile): readonly string[] => (profile?.models ?? []).flatMap(model => typeof model.id === 'string' ? [model.id] : [])
   const source = () => [{ resourceId: ns, revision: current.descriptor.revision }, { resourceId: 'credential-observation', revision: credentialRevision }]
   const node = () => {
@@ -53,24 +59,24 @@ export function mountRemoteProviderEditor(context: RemoteFeatureContext, options
     return panel({ title: t('Configure {route}', { route }), escapeLabel: 'cancel', body: ui.stack.column([
       tabs({ tabs: { id: 'provider-pages', activeId: 'models', items: [{ id: 'models', label: t('Models') }, { id: 'connection', label: t('Connection') }, { id: 'credentials', label: t('Credentials') }] }, pages: {
         models: ui.stack.column([
-          ui.list({ id: 'advertised-models', role: 'choose', mode: 'multiple', selectedIds: [...new Set([...configuredIds(), ...customModels.keys()])], items: ids.map(id => {
+          ui.list({ id: 'advertised-models', role: 'choose', mode: 'multiple', acceptVerb: 'none', filterable: true, filterMode: 'slash', selectedIds: [...new Set([...configuredIds(), ...customModels.keys()])], items: ids.map(id => {
             const stored = profile.models?.find(model => model.id === id)
             const contextWindow = customModels.get(id)?.contextWindow ?? (typeof stored?.contextWindow === 'number' ? stored.contextWindow : undefined) ?? discovered.find(model => model.id === id)?.contextWindow
             return { id, label: id, ...contextWindow === undefined ? {} : { detail: `${contextWindow} tokens` } }
           }), empty: ui.empty({ title: t('No models discovered') }) }),
           ...discoveryState === 'running' ? [ui.loader({ message: t('discovering models…') })] : discoveryState === 'failed' ? [ui.text(t('model discovery unavailable — add models by id below'), { tone: 'muted' })] : [],
           ui.form({ id: 'provider', fields: [{ kind: 'select', id: 'reasoning', label: t('Default thinking effort'), value: profile.reasoning !== undefined && (LEVELS as readonly string[]).includes(profile.reasoning) ? profile.reasoning : 'default', options: [{ id: 'default', label: t('Provider default') }, ...LEVELS.map(id => ({ id, label: id }))], disabled: !current.writable }] }),
-          ui.form({ id: 'custom-model', fields: [{ kind: 'input', id: 'model-id', label: t('+ model id'), value: '', placeholder: t('model id'), disabled: !current.writable }] }),
-          ui.actions({ id: 'model-actions', items: [{ id: 'add-model', label: t('Add model'), hintLabel: t('Add model'), key: 'ctrl+a', hidden: true, submit: [{ pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], formId: 'custom-model' }], ...readonly }, { id: 'discover', label: t('Discover models'), hintLabel: t('Discover models'), key: 'ctrl+r', hidden: true, ...readonly }] }),
+          ui.form({ id: 'custom-model', enterSubmits: 'add-model', fields: [{ kind: 'input', id: 'model-id', label: t('+ model id'), value: '', placeholder: t('model id'), disabled: !current.writable }] }),
+          ui.actions({ id: 'model-actions', items: [{ id: 'add-model', label: t('Add model'), hintLabel: t('Add model'), key: 'alt+a', hidden: true, submit: [customAddress], ...readonly }, { id: 'discover', label: t('Discover models'), hintLabel: t('Discover models'), key: 'ctrl+r', hidden: true, ...readonly }] }),
         ], { gap: 1 }),
         connection: ui.form({ id: 'provider', fields: [{ kind: 'input', id: 'name', label: t('Provider Name'), value: profile.displayName ?? route, required: true, disabled: !current.writable }, ...known ? [] : [{ kind: 'input' as const, id: 'baseURL', label: t('Base URL'), value: profile.baseURL ?? '', required: true, disabled: !current.writable }]] }),
         credentials: ui.stack.column([
           ui.fields([{ label: t('Credential'), value: [{ text: current.ref }] }, { label: t('Status'), value: [{ text: t(current.credential.configured ? 'Configured' : 'Not configured') }] }]),
           ui.form({ id: 'provider', fields: [{ kind: 'secret', id: 'key', label: t('API key'), value: '', placeholder: t('Leave unchanged'), disabled: !current.credential.writable }] }),
-          ui.actions({ id: 'credential-actions', items: [{ id: 'clear-key', label: t('Clear stored API key'), hintLabel: t('delete'), key: 'ctrl+x', hidden: true, intent: 'danger', disabled: !current.credential.writable || !current.credential.configured, confirm: t('Clear the stored API key?') }] }),
+          ui.actions({ id: 'credential-actions', items: [{ id: 'clear-key', label: t('Clear stored API key'), hintLabel: t('delete'), key: 'alt+x', hidden: true, intent: 'danger', disabled: !current.credential.writable || !current.credential.configured, confirm: t('Clear the stored API key?') }] }),
         ]),
       } }),
-      ui.actions({ id: 'provider-actions', items: [{ id: 'save', label: t('Save'), hintLabel: t('save'), semantic: 'save', hidden: true, intent: 'primary', submit: [address('connection'), address('models'), address('credentials')], selections: [{ pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], controlId: 'advertised-models' }], ...readonly }, { id: 'delete', label: t('Delete provider'), hintLabel: t('delete'), key: 'ctrl+x', hidden: true, intent: 'danger', ...readonly, confirm: { title: t('Delete provider "{route}"?', { route }), detail: t('Remove the provider configuration and its stored API key.'), confirmLabel: t('Delete provider'), tone: 'danger' } }] }),
+      ui.actions({ id: 'provider-actions', items: [{ id: 'save', label: t('Save'), hintLabel: t('save'), semantic: 'save', hidden: true, intent: 'primary', submit: [address('connection'), address('models'), customAddress, address('credentials')], selections: [{ pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], controlId: 'advertised-models' }], ...readonly }, { id: 'delete', label: t('Delete provider'), hintLabel: t('delete'), key: 'ctrl+x', hidden: true, intent: 'danger', ...readonly, confirm: { title: t('Delete provider "{route}"?', { route }), detail: t('Remove the provider configuration and its stored API key.'), confirmLabel: t('Delete provider'), tone: 'danger' } }] }),
     ], { gap: 1 }) })
   }
   const snapshot = () => ({ node: node(), source: source() })
@@ -117,12 +123,12 @@ export function mountRemoteProviderEditor(context: RemoteFeatureContext, options
       if (event.kind !== 'submit' && event.kind !== 'activate') return { kind: 'completed' }
       if (event.kind === 'submit' && event.submission.actionId === 'add-model') {
         const modelId = String(event.submission.forms.flatMap(form => form.fields).find(field => field.id === 'model-id')?.value ?? '').trim()
-        const field = { pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], formId: 'custom-model', fieldId: 'model-id' }
+        const field = { ...customAddress, fieldId: 'model-id' }
         if (modelId === '') return { kind: 'invalid', errors: [{ ...field, message: t('Enter a model ID') }] }
-        if (customModels.has(modelId)) return { kind: 'invalid', errors: [{ ...field, message: t('Already listed') }] }
+        if (customModels.has(modelId) || configuredIds().includes(modelId) || discovered.some(model => model.id === modelId)) return { kind: 'invalid', errors: [{ ...field, message: t('Already listed') }] }
         const match = (await loadModelsDevIndex(context.ctx, AbortSignal.any([signal, operation.signal])))?.lookup(modelId)
         if (!operation.valid() || signal.aborted) return { kind: 'cancelled' }
-        customModels.set(modelId, { ...match?.contextWindow === undefined ? {} : { contextWindow: match.contextWindow }, ...match?.maxTokens === undefined ? {} : { maxTokens: match.maxTokens }, ...match?.efforts !== undefined ? { reasoningEfforts: Object.fromEntries(match.efforts.map(id => [id, id])) } : match?.nonReasoning === true ? { reasoningEfforts: false } : {} })
+        customModels.set(modelId, toModelFacts(match))
         return { kind: 'accepted', ...snapshot(), feedback: { severity: 'success', message: t('Model "{model}" added — save to persist', { model: modelId }) } }
       }
       refreshGeneration += 1
@@ -146,17 +152,25 @@ export function mountRemoteProviderEditor(context: RemoteFeatureContext, options
           if (event.actionId === 'delete') { await remoteValue(client.remote.settings.mutate(ns, [{ op: 'unset', path: [...path] }], expected)); settingsRemoved = true }
           if (!operation.valid() || signal.aborted) return { kind: 'cancelled' }
           if (!current.credential.writable) {
+            if (event.actionId === 'delete') return { kind: 'completed', dismiss: true, feedback: { severity: 'warning', message: t('Provider removed; its external credential remains unchanged') } }
             const updated = await read()
             if (updated !== undefined) current = updated
             if (!operation.valid() || signal.aborted) return { kind: 'cancelled' }
-            return { kind: 'accepted', ...snapshot(), feedback: { severity: 'warning', message: t(event.actionId === 'delete' ? 'Provider removed; its external credential remains unchanged' : 'The external credential cannot be cleared here') } }
+            return { kind: 'accepted', ...snapshot(), feedback: { severity: 'warning', message: t('The external credential cannot be cleared here') } }
           }
           await remoteValue(client.remote.credentials.unset(openedRef))
           if (!operation.valid() || signal.aborted) return { kind: 'cancelled' }
+          if (event.actionId === 'delete') return { kind: 'completed', dismiss: true, feedback: { severity: 'success', message: t('Provider removed') } }
           const updated = await read()
           if (updated !== undefined) current = updated
           if (!operation.valid() || signal.aborted) return { kind: 'cancelled' }
-          return { kind: 'accepted', ...snapshot(), feedback: { severity: 'success', message: t(event.actionId === 'delete' ? 'Provider removed' : 'Stored API key cleared') } }
+          return { kind: 'accepted', ...snapshot(), feedback: { severity: 'success', message: t('Stored API key cleared') } }
+        }
+        const pendingModelId = String(event.submission.forms.find(form => form.formId === 'custom-model')?.fields.find(field => field.id === 'model-id')?.value ?? '').trim()
+        if (pendingModelId !== '' && !customModels.has(pendingModelId) && !configuredIds().includes(pendingModelId) && !discovered.some(model => model.id === pendingModelId)) {
+          const match = (await loadModelsDevIndex(context.ctx, AbortSignal.any([signal, operation.signal])))?.lookup(pendingModelId)
+          if (!operation.valid() || signal.aborted) return { kind: 'cancelled' }
+          customModels.set(pendingModelId, toModelFacts(match))
         }
         const ops: SettingsPathOpView[] = []
         let key: string | undefined
@@ -171,8 +185,9 @@ export function mountRemoteProviderEditor(context: RemoteFeatureContext, options
             ops.push({ op: 'set', path: [...path, 'baseURL'], value: normalizeRemoteProviderBaseURL(current.profile.api ?? 'openai-completions', field.value) })
           } else if (page === 'models' && field.id === 'reasoning' && typeof field.value === 'string') ops.push(field.value === 'default' ? { op: 'unset', path: [...path, 'reasoning'] } : { op: 'set', path: [...path, 'reasoning'], value: field.value })
         }
-        const selected = event.submission.selections?.find(selection => selection.controlId === 'advertised-models')?.selectedIds
+        const rawSelected = event.submission.selections?.find(selection => selection.controlId === 'advertised-models')?.selectedIds
         const configured = configuredIds()
+        const selected = pendingModelId === '' ? rawSelected : [...new Set([...rawSelected ?? configured, pendingModelId])]
         if (selected !== undefined && !(customModels.size === 0 && selected.length === configured.length && selected.every(id => configured.includes(id)))) ops.push({ op: 'set', path: [...path, 'models'], value: selected.map(id => { const found = discovered.find(model => model.id === id); return { ...found?.contextWindow === undefined ? {} : { contextWindow: found.contextWindow }, ...found?.maxTokens === undefined ? {} : { maxTokens: found.maxTokens }, ...current.profile!.models?.find(model => model.id === id), ...customModels.get(id), id } }) as SettingValue })
         if (key !== undefined && (!current.credential.writable || expectedCredential !== credentialRevision)) return { kind: 'conflict', ...snapshot(), message: t('The credential changed elsewhere; review before saving') }
         if (ops.length > 0 && !current.writable) return { kind: 'failed', message: t('Settings are read-only') }

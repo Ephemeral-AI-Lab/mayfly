@@ -313,6 +313,11 @@ export class RemoteAccountController extends RemoteFeatureController {
     panel = openRemoteBrowser(this.context, {
       id, scope: { kind: 'app', targetId: 'account/deepseek-account' },
       isCurrent: () => flow.valid(), view,
+      back: () => {
+        if (!flow.snapshot.manual || flow.snapshot.stage !== 'waiting' || flow.snapshot.browser === 'failed') return false
+        flow.setManual(false)
+        return true
+      },
       action: async (event, context): Promise<MayflyUiActionReply> => {
         if (context.signal.aborted || !flow.valid()) return { kind: 'cancelled' }
         try {

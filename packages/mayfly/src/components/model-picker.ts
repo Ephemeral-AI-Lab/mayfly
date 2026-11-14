@@ -48,6 +48,9 @@ interface ModelPickerFacts {
   readonly live?: string | undefined
   /** The empty state's title (`No models advertised`). */
   readonly empty: string
+  /** The hidden refresh action's label and hint (`Refresh` / `refresh`). */
+  readonly refresh: string
+  readonly refreshHint: string
 }
 
 /**
@@ -94,6 +97,10 @@ export function ModelPicker(facts: ModelPickerFacts): MayflySurfaceNode {
       id: 'selection', role: 'browse', acceptVerb: 'choose', numbered: 'focus', selectedIds: facts.live === undefined ? [] : [facts.live], filterable: true,
       items: facts.rows.map(row => rowItem(row, facts.thinking)),
       empty: ui.empty({ title: facts.empty }),
+    }),
+    footer: ui.actions({
+      id: 'model-picker-actions',
+      items: [{ id: 'refresh', label: facts.refresh, hintLabel: facts.refreshHint, key: 'ctrl+r', hidden: true }],
     }),
   })
 }

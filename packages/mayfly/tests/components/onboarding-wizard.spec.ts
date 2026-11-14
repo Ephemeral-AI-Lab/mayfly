@@ -32,6 +32,7 @@ it('starts on Preferences without a driven step and never selects a permission t
   })
   const address = { pagePath: [{ controlId: 'onboarding', itemId: 'preferences' }], formId: 'preferences-form' }
   expect(model.activeTab({ pagePath: [], controlId: 'onboarding' })).toBe('preferences')
+  expect(model.form(address)?.definition.enterSubmits).toBeUndefined()
   expect(model.form(address)?.fields.permission?.value).toBeNull()
   expect(model.form(address)?.fields.language?.value).toBe('en')
   model.edit({ ...address, fieldId: 'permission' }, 'read-only')

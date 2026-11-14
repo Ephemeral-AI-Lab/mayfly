@@ -80,9 +80,9 @@ export function signInBody(facts: SignInFacts, labels: SignInLabels, ids: SignIn
     ui.child(ui.text(labels.expires(clock(left)), { tone: 'muted' }), { shrink: 0 }),
     ui.child(ui.progress({ value: Math.max(0, left), max: Math.max(1, facts.totalMs ?? left), style: 'rule', width: 16, tone: left < 60_000 ? 'warning' : 'primary' }), { grow: 1 }),
   ], { gap: 1 })]
-  const keys = (items: readonly { readonly id: string, readonly label: string, readonly key?: string, readonly submit?: boolean }[]): MayflyUiNode => ui.actions({
+  const keys = (items: readonly { readonly id: string, readonly label: string, readonly key?: string, readonly semantic?: 'copy' | 'refresh', readonly submit?: boolean }[]): MayflyUiNode => ui.actions({
     id: ids.keys,
-    items: items.map(item => ({ id: item.id, label: item.label, hidden: true, ...item.key === undefined ? {} : { key: item.key }, ...item.submit === true ? { submit: [{ pagePath: ids.pagePath, formId: ids.form }] } : {} })),
+    items: items.map(item => ({ id: item.id, label: item.label, hidden: true, ...item.key === undefined ? {} : { key: item.key }, ...item.semantic === undefined ? {} : { semantic: item.semantic }, ...item.submit === true ? { submit: [{ pagePath: ids.pagePath, formId: ids.form }] } : {} })),
   })
   const callback = (visible: boolean): MayflyUiNode | MayflyUiChild => {
     const form = ui.form({
@@ -102,6 +102,7 @@ export function signInBody(facts: SignInFacts, labels: SignInLabels, ids: SignIn
       ui.text(facts.endedText ?? '', { tone: 'warning' }),
       ui.spacer(),
       ui.list({ id: ids.retryList, role: 'choose', autofocus: true, selectedIds: [], items: [{ id: 'retry', label: labels.retry }], acceptActionId: ids.retry }),
+      keys([{ id: ids.retry, label: labels.retry }]),
     ])
     case 'waiting': break
   }
@@ -114,8 +115,8 @@ export function signInBody(facts: SignInFacts, labels: SignInLabels, ids: SignIn
       ...countdown,
       ...withForm(false),
       keys([
-        { id: ids.copy, label: labels.copyLink, key: 'ctrl+y' },
-        { id: ids.restart, label: labels.newLink, key: 'ctrl+r' },
+        { id: ids.copy, label: labels.copyLink, semantic: 'copy' },
+        { id: ids.restart, label: labels.newLink, semantic: 'refresh' },
         ...facts.callbackPort === undefined ? [] : [{ id: ids.other, label: labels.otherMachineKey, key: 'p' }],
       ]),
     ])
@@ -127,7 +128,7 @@ export function signInBody(facts: SignInFacts, labels: SignInLabels, ids: SignIn
     ...countdown,
     ...facts.callbackPort === undefined ? [] : [ui.spacer(), callback(true)],
     keys([
-      { id: ids.copy, label: labels.copyLink, key: 'ctrl+y' },
+      { id: ids.copy, label: labels.copyLink, key: 'alt+c' },
       { id: ids.restart, label: labels.newLink, key: 'ctrl+r' },
       ...facts.callbackPort === undefined ? [] : [{ id: ids.deliver, label: labels.deliver, submit: true }],
     ]),

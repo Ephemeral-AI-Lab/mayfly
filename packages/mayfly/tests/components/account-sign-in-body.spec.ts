@@ -1,7 +1,8 @@
 /** The account sign-in body at each moment: link, browser, countdown, paste-back, and end.
  * @module @ephemeral-ai/mayfly/tests/components/account-sign-in-body
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { UiSurfaceModel } from '../../src/core/ui-interaction-surface.ts'
 import {
   clock,
   signInBody,
@@ -85,14 +86,25 @@ describe('signInBody', () => {
     expect(connected).not.toContain(ids.form)
   })
 
-  it('ends with the reason and the retry chooser', () => {
+  it('ends with the reason and the retry chooser', async () => {
     const ended = body({ stage: 'ended', endedText: 'The link expired' })
     expect(ended).toContain('The link expired')
     expect(ended).toContain(`"id":"${ids.retryList}"`)
     expect(ended).toContain('"id":"retry"')
     expect(ended).toContain(`"acceptActionId":"${ids.retry}"`)
+    expect(ended).toContain(`"id":"${ids.retry}"`)
     expect(ended).toContain('"autofocus":true')
     expect(body({ stage: 'ended' })).toContain('"content":""')
+    const prepare = vi.fn(async () => ({ reply: { kind: 'completed' as const }, publish: () => true }))
+    const model = new UiSurfaceModel('sign-in', {
+      id: 'sign-in', revision: 1,
+      node: { kind: 'surface', title: 'Sign in', chrome: 'overlay', escapeLabel: 'cancel', child: signInBody(facts({ stage: 'ended', endedText: 'The link expired' }), labels, ids) },
+      source: [], scope: { kind: 'app', targetId: 'sign-in' }, update: { reason: 'replace' }, definition: { onEvent: {} },
+      events: { prepare },
+    })
+    model.emit({ kind: 'selection-accept', pagePath: [], controlId: ids.retryList, selectedIds: ['retry'] })
+    await vi.waitFor(() => { expect(prepare).toHaveBeenCalledWith({ kind: 'activate', pagePath: [], controlId: ids.retry, actionId: ids.retry }, expect.anything()) })
+    model.dispose()
   })
 
   it('waits with the link and its countdown while a browser is open', () => {
@@ -104,7 +116,10 @@ describe('signInBody', () => {
     expect(waiting).toContain('"tone":"primary"')
     expect(waiting).toContain('"width":16')
     expect(waiting).toContain(`"id":"${ids.copy}"`)
+    expect(waiting).toContain('"semantic":"copy"')
     expect(waiting).toContain(`"id":"${ids.restart}"`)
+    expect(waiting).toContain('"semantic":"refresh"')
+    expect(waiting).not.toContain('ctrl+y')
     expect(waiting).not.toContain(`"id":"${ids.other}"`)
     expect(waiting).not.toContain(ids.form)
   })
@@ -148,7 +163,10 @@ describe('signInBody', () => {
     expect(manual).toContain(`"id":"${ids.deliver}"`)
     expect(manual).toContain('"submit":[{"pagePath":[],"formId":"sign-in-callback"}]')
     expect(manual).toContain(`"id":"${ids.copy}"`)
+    expect(manual).toContain('"key":"alt+c"')
     expect(manual).toContain(`"id":"${ids.restart}"`)
+    expect(manual).toContain('"key":"ctrl+r"')
+    expect(manual).not.toContain('ctrl+y')
     expect(manual).not.toContain(labels.otherMachine)
   })
 

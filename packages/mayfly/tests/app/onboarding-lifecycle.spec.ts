@@ -5,6 +5,7 @@ import type { MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFeatureSelection } from '../../src/app/features/contracts.ts'
+import { UiSurfaceModel } from '../../src/core/ui-interaction-surface.ts'
 import * as Browser from '../../src/app/panels/browser.ts'
 import { ONBOARDING_WIZARD, ONBOARDING_PREFERENCES, ONBOARDING_CONNECT, ONBOARDING_READY, ONBOARDING_PREFERENCES_FORM, ONBOARDING_CONNECT_LIST, ONBOARDING_KEY_FORM, ONBOARDING_KEY_FIELD, ONBOARDING_SIGN_IN } from '../../src/components/onboarding-wizard.ts'
 import { RemoteOnboardingController } from '../../src/app/features/onboarding.ts'
@@ -407,15 +408,32 @@ describe('RemoteOnboardingController shared wizard operations', () => {
     expect(await f.dispatch(preferences(overrides))).toMatchObject({ kind: 'failed', message })
     expect(f.remote.settings.mutate).not.toHaveBeenCalled()
   })
-  it('persists serialized live language/theme observations before accepting the final form', async () => {
+  it('persists serialized live language/theme/startup/permission observations and settles un-submitted Step 1 edits on Ready', async () => {
     const f = await fixture()
     await f.open()
+    expect(f.text()).not.toContain('"enterSubmits":"onboarding.next.preferences"')
     await f.dispatch({ kind: 'value-change', controlId: 'language', formId: ONBOARDING_PREFERENCES_FORM, value: 'zh', draftRevision: 1, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
     await f.dispatch({ kind: 'value-change', controlId: 'theme', formId: ONBOARDING_PREFERENCES_FORM, value: 'tide', draftRevision: 2, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
+    await f.dispatch({ kind: 'value-change', controlId: 'startup', formId: ONBOARDING_PREFERENCES_FORM, value: 'splash', draftRevision: 3, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
+    await f.dispatch({ kind: 'value-change', controlId: 'permission', formId: ONBOARDING_PREFERENCES_FORM, value: 'plan', draftRevision: 4, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
+    f.browser().observe!({ kind: 'value-change', controlId: 'startup', formId: ONBOARDING_PREFERENCES_FORM, value: 'invalid', draftRevision: 5, pagePath: [] })
+    f.browser().observe!({ kind: 'value-change', controlId: 'permission', formId: ONBOARDING_PREFERENCES_FORM, value: 'invalid', draftRevision: 6, pagePath: [] })
     await f.dispatch(preferences())
     expect(f.presentation.applyTheme.mock.calls.map(call => call[0])).toEqual(['dark', 'tide', 'tide'])
     expect(f.presentation.setLocale.mock.calls.map(call => call[0])).toEqual(['zh', 'zh', 'zh'])
     expect(f.text()).toContain('connect-options')
+    const bypassed = await fixture()
+    await bypassed.open()
+    expect(await bypassed.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))).toMatchObject({ kind: 'accepted', navigate: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_READY }] })
+    expect(await bypassed.raw(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [{ id: 'language', value: 'en' }, { id: 'theme', value: 'dark' }, { id: 'startup', value: 'invalid' }, { id: 'permission', value: 'plan' }] }]))).toMatchObject({ kind: 'failed', message: 'Choose what to show on start' })
+    expect(await bypassed.raw(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [{ id: 'language', value: 'en' }, { id: 'theme', value: 'dark' }, { id: 'startup', value: 'splash' }, { id: 'permission', value: 'plan' }] }]))).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(bypassed.remote.settings.mutate).toHaveBeenCalledWith('mayfly', [{ op: 'set', path: ['startup'], value: 'splash' }], 7)
+    expect(bypassed.remote.settings.mutate).toHaveBeenCalledWith('permission', [{ op: 'set', path: ['defaultPreset'], value: 'plan' }], 7)
+    const untouched = await fixture()
+    await untouched.open()
+    expect(await untouched.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))).toMatchObject({ kind: 'accepted' })
+    expect(await untouched.raw(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [{ id: 'language', value: 'en' }, { id: 'theme', value: 'dark' }, { id: 'startup', value: 'conversation' }, { id: 'permission', value: 'default' }] }]))).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(untouched.remote.settings.mutate).not.toHaveBeenCalled()
   })
 
   it.each(['queued', 'language', 'theme', 'persisted-theme', 'failure', 'late-failure'] as const)('retires %s live preference observations without starting newer Host writes', async boundary => {
@@ -650,13 +668,24 @@ describe('RemoteOnboardingController shared wizard operations', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(f.account.startSignIn).toHaveBeenCalledOnce()
   })
-  it('explicit back cancels the displayed account attempt and restores the Connect choices', async () => {
+  it('explicit back exits manual paste mode first, then cancels the displayed account attempt and restores Connect choices, and Enter on ended retry restarts sign-in', async () => {
     const f = await fixture()
     await f.open()
     await f.dispatch(submit(ONBOARDING_CONNECT, [], 'account'))
     await vi.waitFor(() => { expect(f.io.openBrowser).toHaveBeenCalledOnce() })
+    await f.raw({ kind: 'activate', controlId: ONBOARDING_SIGN_IN.keys, actionId: ONBOARDING_SIGN_IN.other, pagePath: ONBOARDING_SIGN_IN.pagePath })
+    expect(f.text()).toContain('"autofocus":true')
     await f.dispatch({ kind: 'dismiss', pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_CONNECT }] } as MayflyUiActionEvent)
-    await vi.waitFor(() => { expect(f.account.cancelSignIn).toHaveBeenCalledExactlyOnceWith('attempt-1') })
+    expect(f.account.cancelSignIn).not.toHaveBeenCalled()
+    expect(f.text()).toContain('Waiting for you to sign in in your browser')
+    f.stream.emit(accountView('expired'))
+    await vi.waitFor(() => { expect(f.text()).toContain('The sign-in link expired — try again') })
+    const surface = new UiSurfaceModel(ID, f.current(ID))
+    surface.emit({ kind: 'selection-accept', controlId: ONBOARDING_SIGN_IN.retryList, pagePath: ONBOARDING_SIGN_IN.pagePath, selectedIds: ['retry'] })
+    await vi.waitFor(() => { expect(f.account.startSignIn).toHaveBeenCalledTimes(2) })
+    surface.dispose()
+    await f.dispatch({ kind: 'dismiss', pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_CONNECT }] } as MayflyUiActionEvent)
+    await vi.waitFor(() => { expect(f.account.cancelSignIn).toHaveBeenCalledWith('attempt-1') })
     expect(f.text()).toContain('connect-options')
     expect(f.ctx.mayflyOverlays.list()).toHaveLength(1)
     expect(f.stream.signals[0]!.aborted).toBe(true)

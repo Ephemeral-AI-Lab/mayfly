@@ -30,6 +30,7 @@ const LABELS: Readonly<Record<string, string>> = {
 const OPTION_LABELS: Readonly<Record<string, (value: string, t: MayflyTranslate) => string>> = {
   'mayfly.theme': themeLabel,
   'mayfly.startup': (value, t) => t(value === 'splash' ? 'Splash' : 'Conversation'),
+  'mayfly.language': (value, t) => value === 'en' ? 'English' : value === 'zh' ? '简体中文' : value === 'system' ? t('Auto') : value,
 }
 
 interface SettingBinding { readonly path: readonly string[], readonly field: MayflyFormField, readonly encoded: boolean }
