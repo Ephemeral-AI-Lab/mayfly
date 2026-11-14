@@ -15,14 +15,35 @@ const reference = JSON.parse(readFileSync(new URL('./fixtures/trace-rc2.json', i
   models: Record<'list' | 'wideDetail' | 'narrowDetail' | 'empty', unknown>
 }
 
+function withCopyAll(model: unknown): unknown {
+  const surface = model as { readonly child: unknown } & Record<string, unknown>
+  return {
+    ...surface,
+    child: {
+      kind: 'stack',
+      direction: 'column',
+      children: [
+        { node: surface.child },
+        {
+          node: {
+            kind: 'actions',
+            id: 'trace-actions',
+            items: [{ id: 'copy-all', label: 'Copy all', hintLabel: 'copy all', key: 'a', hidden: true }],
+          },
+        },
+      ],
+    },
+  }
+}
+
 describe('shared reference trace model', () => {
   it('matches the immutable reference whole node graphs for list, detail and narrow-page states', () => {
     expect(reference.reference).toBe('f148e7045cc22a66e62c0cd5203f8eeca1368081')
     const t = (key: string) => key
-    expect(tracePanelModel(reference.sessionId, reference.items, t)).toEqual(reference.models.list)
-    expect(tracePanelModel(reference.sessionId, reference.items, t, { selected: reference.items[1], document: reference.document })).toEqual(reference.models.wideDetail)
-    expect(tracePanelModel(reference.sessionId, reference.items, t, { selected: reference.items[1], document: reference.document, narrow: 'detail', escapeLabel: 'back' })).toEqual(reference.models.narrowDetail)
-    expect(tracePanelModel(reference.sessionId, [], t)).toEqual(reference.models.empty)
+    expect(tracePanelModel(reference.sessionId, reference.items, t)).toEqual(withCopyAll(reference.models.list))
+    expect(tracePanelModel(reference.sessionId, reference.items, t, { selected: reference.items[1], document: reference.document })).toEqual(withCopyAll(reference.models.wideDetail))
+    expect(tracePanelModel(reference.sessionId, reference.items, t, { selected: reference.items[1], document: reference.document, narrow: 'detail', escapeLabel: 'back' })).toEqual(withCopyAll(reference.models.narrowDetail))
+    expect(tracePanelModel(reference.sessionId, [], t)).toEqual(withCopyAll(reference.models.empty))
     expect(tracePanelModel(reference.sessionId, reference.items, undefined, { selected: reference.items[0] })).toBeDefined()
     expect(traceDetailBody(reference.items[0]!, 'native document')).toBeDefined()
   })

@@ -435,11 +435,20 @@ describe('Job shared renderer facts', () => {
     const f = await fixture(false)
     const rows = [job(), job({ id: 'older' as JobView['id'], startedAt: 0, status: 'stopping', progress: '' }), job({ id: 'done' as JobView['id'], status: 'completed', finishedAt: 5_000, detail: 'done' }), job({ id: 'killed' as JobView['id'], status: 'killed' }), job({ id: 'failed' as JobView['id'], status: 'failed', detail: '' }), job({ id: 'ended' as JobView['id'], status: 'completed' })]
     const state = { jobs: rows, now: 6_000 }
-    const nodes = [remoteJobsPanel(state, t), ...rows.map(row => remoteJobDetailsNode(row, t)), ...rows.flatMap(row => [
-      remoteJobOutputNode(row, { chunks: [], dropped: false }, t),
-      remoteJobOutputNode(row, { chunks: [ui.chunk('actual 你好\n'.repeat(10))], dropped: true }, t),
-    ])]
+    const nodes = [
+      remoteJobsPanel(state, t),
+      remoteJobsPanel({ ...state, error: 'Stream degraded' }, t),
+      ...rows.map(row => remoteJobDetailsNode(row, t)),
+      ...rows.flatMap(row => [
+        remoteJobOutputNode(row, { chunks: [], dropped: false }, t),
+        remoteJobOutputNode(row, { chunks: [], dropped: false, error: 'Follow failed' }, t),
+        remoteJobOutputNode(row, { chunks: [ui.chunk('actual 你好\n'.repeat(10))], dropped: true }, t),
+      ]),
+    ]
     for (const node of nodes) for (const width of [1, 8, 20, 40, 80, 120]) expect(f.render(node, width).every(line => visibleWidth(line) <= width)).toBe(true)
+    expect(JSON.stringify(remoteJobsPanel({ jobs: [], now: 0, error: 'failed' }, t))).toContain('jobs-refresh')
+    expect(JSON.stringify(remoteJobsPanel({ ...state, error: 'Stream degraded' }, t))).toContain('Stream degraded')
+    expect(JSON.stringify(remoteJobOutputNode(job(), { chunks: [], dropped: false, error: 'Follow failed' }, t))).toContain('Follow failed')
     expect(formatRemoteJobDuration(0, -1)).toBe('0s')
     expect(formatRemoteJobDuration(0, 60_000)).toBe('1m')
     expect(formatRemoteJobDuration(0, 3_600_000)).toBe('1h')

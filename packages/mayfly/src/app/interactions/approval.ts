@@ -11,7 +11,7 @@ import type { MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 import type { HostClient, SessionRef } from '../../client/types.ts'
 import type { RemoteFeatureContext } from '../features.ts'
 import { editLocalText, resolveExternalEditorCommand } from '../local/external-editor.ts'
-import { DecisionCard } from '../../components/decision-card.ts'
+import { DECISION, DecisionCard } from '../../components/decision-card.ts'
 import { readDecision } from './decision-actions.ts'
 import { onApprovalRequest, type ApprovalOutcome, type ApprovalRequest } from './official.ts'
 import { requestOverlay, type RemoteRequestOverlay } from './request-overlay.ts'
@@ -196,7 +196,14 @@ class RemoteApprovalController {
       armMs: decisionArmMs,
       view: () => card(entry.request, this.entries.length > 1 ? this.options.t('{index} of {total} waiting', { index: 1, total: this.entries.length }) : undefined, this.options.t),
       answer,
-      onAction: (event, context) => event.kind === 'activate' && event.actionId === 'open' ? this.openDocument(entry, context.signal) : undefined,
+      onAction: (event, context) => {
+        if (event.kind === 'activate' && event.actionId === 'open') return this.openDocument(entry, context.signal)
+        const read = readDecision(event)
+        if (read?.action === 'send' && read.note === '') {
+          return { kind: 'invalid', errors: [{ pagePath: [], formId: DECISION.note, fieldId: DECISION.field, message: this.options.t('Write what to change first') }] }
+        }
+        return undefined
+      },
       cancelled: reason => reason === 'dismiss' ? { outcome: 'rejected' as const } : DELEGATE,
     })
     void entry.overlay.result.then(

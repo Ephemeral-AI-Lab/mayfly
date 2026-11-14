@@ -1,7 +1,7 @@
 /** The rc.2 `/trace` timeline and copy commands over passive native Host observations. @module */
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import { TRACE_BREAKPOINT, tracePanelModel, formatTraceAll, formatTraceItem, type TraceItem } from '../../interaction/trace-model.ts'
-import type { MayflyTranslate, MayflyUiActionEvent, MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
+import type { MayflyTranslate, MayflyUiActionEvent, MayflyUiActionReply, MayflyUiObservationEvent } from '@ephemeral-ai/mayfly-ui'
 import type { RemoteFeatureSelection } from '../features.ts'
 import { mayflyHostRemote } from '../../hosts/host-mount.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
@@ -22,6 +22,8 @@ const zh: Readonly<Record<string, string>> = {
   'Trace detail': '跟踪详情',
   'Surface': '界面',
   'Copy trace item': '复制跟踪项',
+  'Copy all': '复制全部',
+  'copy all': '全部复制',
   'no trace events yet': '暂无跟踪事件',
   'copied trace item #{seq}': '已复制跟踪项 #{seq}',
   'copied {count} trace events': '已复制 {count} 条跟踪事件',
@@ -87,15 +89,16 @@ class RemoteTraceController {
   private publish(): void { this.browser!.refresh() }
 
   private open(current: RemoteFeatureSelection, signal: AbortSignal): void {
-    this.selected = undefined
+    this.selected = this.items[0]
     this.document = undefined
     this.narrow = 'list'
     const generation = this.lifecycle.currentGeneration()
     const owner = new AbortController()
+    const panelSignal = AbortSignal.any([signal, owner.signal])
     this.browser = openRemoteBrowser(this.context.base, {
       id: ROOT,
       scope: { kind: 'session', sessionId: current.ref.sessionId },
-      signal: AbortSignal.any([signal, owner.signal]),
+      signal: panelSignal,
       isCurrent: () => this.lifecycle.owns(generation) && isRemoteFeatureSelection(this.context.base.hosts.current(), current.client, current.ref),
       view: () => tracePanelModel(String(current.ref.sessionId), this.items, this.t, {
         selected: this.selected,
@@ -103,6 +106,17 @@ class RemoteTraceController {
         narrow: this.narrow,
         escapeLabel: this.narrow === 'detail' && this.columns() < TRACE_BREAKPOINT ? 'back' : 'close',
       }),
+      observe: (event: MayflyUiObservationEvent) => {
+        if (event.kind !== 'focus-change' || event.controlId !== 'trace-events' || event.itemId === undefined) return
+        const item = this.items.find(candidate => String(candidate.seq) === event.itemId)
+        if (item === undefined || item.seq === this.selected?.seq) return
+        this.selected = item
+        this.document = undefined
+        this.publish()
+        void this.readDetail(current, item, panelSignal, false).then(reply => {
+          if (reply.kind === 'failed') this.context.base.notice.set(reply.message, 'error')
+        })
+      },
       action: (event, context) => this.act(current, event, AbortSignal.any([context.signal, owner.signal])),
       back: () => {
         if (this.narrow !== 'detail' || this.columns() >= TRACE_BREAKPOINT) return false
@@ -112,6 +126,27 @@ class RemoteTraceController {
       },
       onClosed: () => { owner.abort(); this.browser = undefined },
     })
+    if (this.selected !== undefined && !panelSignal.aborted) {
+      void this.readDetail(current, this.selected, panelSignal, false).then(reply => {
+        if (reply.kind === 'failed') this.context.base.notice.set(reply.message, 'error')
+      })
+    }
+  }
+
+  private async readDetail(current: RemoteFeatureSelection, item: TraceItem, signal: AbortSignal, openNarrow: boolean): Promise<MayflyUiActionReply> {
+    const ticket = ++this.detailTicket
+    const operation = this.operation(current, signal)
+    try {
+      const detail = await remoteValue(mayflyHostRemote(current.client).traceDetail({ sessionId: current.ref.sessionId, seq: item.seq, eventSeqs: item.eventSeqs }, operation.signal))
+      if (!operation.valid() || ticket !== this.detailTicket) return { kind: 'cancelled' }
+      this.selected = item
+      this.document = JSON.stringify(detail.rawEvents, null, 2)
+      if (openNarrow && this.columns() < TRACE_BREAKPOINT) this.narrow = 'detail'
+      this.publish()
+      return { kind: 'completed' }
+    } catch (error) {
+      return operation.valid() && ticket === this.detailTicket ? { kind: 'failed', message: this.t('could not read trace: {error}', { error: remoteErrorMessage(error) }) } : { kind: 'cancelled' }
+    } finally { operation.dispose() }
   }
 
   private async copy(current: RemoteFeatureSelection, item: TraceItem | undefined, items: readonly TraceItem[], signal: AbortSignal): Promise<TraceCopyReply> {
@@ -138,19 +173,7 @@ class RemoteTraceController {
     if (event.kind !== 'selection-accept' || event.controlId !== 'trace-events') return { kind: 'completed' }
     const item = this.items.find(item => String(item.seq) === event.selectedIds[0])
     if (item === undefined) return { kind: 'completed' }
-    const ticket = ++this.detailTicket
-    const operation = this.operation(current, signal)
-    try {
-      const detail = await remoteValue(mayflyHostRemote(current.client).traceDetail({ sessionId: current.ref.sessionId, seq: item.seq, eventSeqs: item.eventSeqs }, operation.signal))
-      if (!operation.valid() || ticket !== this.detailTicket) return { kind: 'cancelled' }
-      this.selected = item
-      this.document = JSON.stringify(detail.rawEvents, null, 2)
-      if (this.columns() < TRACE_BREAKPOINT) this.narrow = 'detail'
-      this.publish()
-      return { kind: 'completed' }
-    } catch (error) {
-      return operation.valid() && ticket === this.detailTicket ? { kind: 'failed', message: this.t('could not read trace: {error}', { error: remoteErrorMessage(error) }) } : { kind: 'cancelled' }
-    } finally { operation.dispose() }
+    return await this.readDetail(current, item, signal, true)
   }
 
   readonly execute = async (rawInput: string, signal: AbortSignal): Promise<void> => {

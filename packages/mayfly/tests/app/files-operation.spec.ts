@@ -205,7 +205,22 @@ describe('native Files command composition', () => {
     expect(contains(f.view(), 'preview line')).toBe(true)
     await f.activate('preview')
     expect(contains(f.view(), 'preview line')).toBe(false)
+    const observe = f.browser().observe!
+    observe({ kind: 'tab-change', controlId: 'files', tabId: 'all', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'other', itemId: '4/1', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'files', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'files', itemId: '4/0', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'files', itemId: 'absent', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'files', itemId: '4/1', pagePath: [] })
+    await tick()
+    expect(await f.activate('copy')).toEqual({ kind: 'completed', feedback: { severity: 'success', message: 'Path copied' } })
+    expect(f.copy).toHaveBeenLastCalledWith('/native/4/1')
+    observe({ kind: 'focus-change', controlId: 'files-narrow', itemId: '4/0', pagePath: [] })
+    await tick()
+    expect(await f.activate('copy')).toEqual({ kind: 'completed', feedback: { severity: 'success', message: 'Path copied' } })
+    expect(f.copy).toHaveBeenLastCalledWith('/native/4/0')
     f.unmount()
+    observe({ kind: 'focus-change', controlId: 'files', itemId: '4/1', pagePath: [] })
   })
 
   it('keeps unavailable metadata, missing clipboard and absent native Open capability explicit', async () => {

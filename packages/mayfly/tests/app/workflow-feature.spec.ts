@@ -118,8 +118,9 @@ async function fixture({ selected = true, capable = true, access, roster = [] }:
   } as unknown as HostClient
   const selection = { ref: { host: client.key, sessionId }, client, binding: {}, access } as RemoteFeatureSelection
   let current: RemoteFeatureSelection | undefined = selected ? selection : undefined
+  const leaveViews = vi.fn()
   const options = {
-    ctx, components: fakeMayflyComponents(), colors: plainColors(), screen: { views },
+    ctx, components: fakeMayflyComponents(), colors: plainColors(), screen: { views, leaveViews },
     hosts: {
       list: () => [client], current: () => current,
       subscribe: (listener: () => void) => { topology.add(listener); return () => { topology.delete(listener) } },
@@ -145,7 +146,7 @@ async function fixture({ selected = true, capable = true, access, roster = [] }:
   const refresh = (): Promise<void> => dispatch({ kind: 'activate', controlId: 'workflow-actions', actionId: 'workflow-refresh', pagePath: [] })
   await flush()
   return {
-    ctx, native, capabilities, streams, state, options, dispose, node, render, dispatch, refresh, registration, act, open, jobList, jobKill, rosters, views,
+    ctx, native, capabilities, streams, state, options, dispose, node, render, dispatch, refresh, registration, act, open, jobList, jobKill, rosters, views, leaveViews,
     summary: () => ctx.mayflyPanes.list().find(pane => pane.id === 'mayfly.view.workflow')?.summary ?? null,
     enter: async (value = true) => { views.isEntered = value; views.active = value ? 'mayfly.view.workflow' : undefined; for (const listener of views.listeners) listener(); await flush() },
     rows: (width = 80) => render(node(), width),
@@ -487,9 +488,13 @@ describe('the Workflow view', () => {
     const accept = (controlId: string, selectedIds: string[]): MayflyUiEvent => ({ kind: 'selection-accept', pagePath: [], controlId, selectedIds } as MayflyUiEvent)
     await expect(f.act(accept(WORKFLOW_VIEW_LIST_ID, ['child-1']))).resolves.toEqual({ kind: 'completed' })
     expect(f.open).toHaveBeenCalledWith('child-1', expect.any(AbortSignal))
+    expect(f.leaveViews).toHaveBeenCalledOnce()
+    f.open.mockResolvedValueOnce({ kind: 'failed', message: 'busy' })
+    await expect(f.act(accept(WORKFLOW_VIEW_LIST_ID, ['child-1']))).resolves.toEqual({ kind: 'failed', message: 'busy' })
+    expect(f.leaveViews).toHaveBeenCalledOnce()
     await expect(f.act(accept(WORKFLOW_VIEW_LIST_ID, []))).resolves.toEqual({ kind: 'completed' })
     await expect(f.act(accept('other', ['child-1']))).resolves.toEqual({ kind: 'completed' })
-    expect(f.open).toHaveBeenCalledOnce()
+    expect(f.open).toHaveBeenCalledTimes(2)
   })
 })
 

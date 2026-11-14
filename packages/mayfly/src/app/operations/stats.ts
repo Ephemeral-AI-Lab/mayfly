@@ -175,13 +175,15 @@ class RemoteStatsController {
         }
       })()
     }
-    const loadAccount = (): void => {
+    const loadAccount = (force = false): void => {
       const provider = route()
       if (provider === undefined) return
-      const cached = this.accountCache?.route === provider ? this.accountCache : undefined
-      const failed = cached?.balance?.status === 'unavailable' && !['signed-out', 'no-key'].includes(cached.balance.reason)
-      if (cached !== undefined && !failed && Date.now() - cached.at < ACCOUNT_FRESH_MS) return
-      if (accountLoading && accountRoute === provider) return
+      if (!force) {
+        const cached = this.accountCache?.route === provider ? this.accountCache : undefined
+        const failed = cached?.balance?.status === 'unavailable' && !['signed-out', 'no-key'].includes(cached.balance.reason)
+        if (cached !== undefined && !failed && Date.now() - cached.at < ACCOUNT_FRESH_MS) return
+        if (accountLoading && accountRoute === provider) return
+      }
       accountGeneration?.abort()
       const mine = new AbortController()
       accountGeneration = mine
@@ -231,8 +233,11 @@ class RemoteStatsController {
             return { kind: 'completed', feedback: { severity: 'success', message: `${this.t('copied the stats summary')}${method === 'osc52' ? this.t(' via terminal escape sequence (unverified)') : ''}` } }
           } catch (error) { return valid() && !context.signal.aborted ? { kind: 'failed', message: this.t('could not copy: {error}', { error: remoteErrorMessage(error) }) } : { kind: 'cancelled' } }
         }
-        if (event.actionId === 'refresh') void readSession()
-        else if (event.actionId === 'range') range = RANGES[(RANGES.indexOf(range) + 1) % RANGES.length]!
+        if (event.actionId === 'refresh') {
+          void readSession()
+          if (tab === 'history' || tab === 'models') startIndex()
+          else if (tab === 'account') loadAccount(true)
+        } else if (event.actionId === 'range') range = RANGES[(RANGES.indexOf(range) + 1) % RANGES.length]!
         else if (event.actionId === 'workspace') { allWorkspaces = !allWorkspaces; startIndex() }
         else return { kind: 'completed' }
         return { kind: 'accepted', node: node(), source: [] }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { MayflyTraceCatalogRequest, MayflyTraceDetailRequest, MayflyTraceDetail } from '@ephemeral-ai/mayfly-host/types'
-import type { MayflyOverlayEntry, MayflyUiActionEvent, MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
+import type { MayflyOverlayEntry, MayflyUiActionEvent, MayflyUiEventContext, MayflyUiObservationEvent } from '@ephemeral-ai/mayfly-ui'
 import { formatTraceAll, formatTraceItem, tracePanelModel } from '../../src/interaction/trace-model.ts'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { traceCatalog, traceDetail } from '../../../host/src/remote/trace-catalog.ts'
@@ -59,7 +59,7 @@ describe('canonical rc.2 trace command and ordinary overlay', () => {
     const items = await f.rows()
     expect(items).toHaveLength(62)
     expect(items.at(-2)).toMatchObject({ seq: 60, lastSeq: 61, eventSeqs: [60, 61], title: 'Thinking', summary: 'reasoning' })
-    expect(entry.node).toEqual(tracePanelModel('session', items, translate))
+    expect(entry.node).toEqual(tracePanelModel('session', items, translate, { selected: items[0], document: JSON.stringify(f.events.slice(0, 1), null, 2), narrow: 'list', escapeLabel: 'close' }))
     expect(f.catalog).toHaveBeenCalledWith({ sessionId: 'session' }, expect.any(AbortSignal))
     expect(f.readSession).toHaveBeenCalledWith('session')
     expect(f.activate).not.toHaveBeenCalled()
@@ -93,7 +93,7 @@ describe('canonical rc.2 trace command and ordinary overlay', () => {
     expect(f.node()).toEqual(tracePanelModel('session', items, translate, { selected: items.at(-2), document: JSON.stringify(f.events.slice(60, 62), null, 2), narrow: 'detail', escapeLabel: 'back' }))
     expect(await f.act(dismiss)).toEqual({ kind: 'completed', dismiss: false })
     expect(f.node()).toEqual(tracePanelModel('session', items, translate, { selected: items.at(-2), document: JSON.stringify(f.events.slice(60, 62), null, 2), narrow: 'list', escapeLabel: 'close' }))
-    await f.act(choose('61')); expect(f.nativeTrace).toHaveBeenCalledTimes(1)
+    await f.act(choose('61')); expect(f.nativeTrace).toHaveBeenCalledTimes(2)
     await f.act(choose('62')); f.screen.columns = 100
     f.ctx.mayflyLocale.setPreference('zh')
     expect(JSON.stringify(f.node())).toContain('界面')
@@ -116,7 +116,7 @@ describe('canonical rc.2 trace command and ordinary overlay', () => {
     await expect(f.open('user')).rejects.toThrow('usage: /trace [copy <seq>|copy all]')
     await expect(f.open('copy 61')).rejects.toThrow('trace event #61 was not found')
     await f.open()
-    expect(await f.act(activated('copy'))).toMatchObject({ kind: 'completed', feedback: { message: 'copied 62 trace events' } })
+    expect(await f.act(activated('copy'))).toMatchObject({ kind: 'completed', feedback: { message: 'copied trace item #0' } })
     f.copy.mockResolvedValueOnce(undefined)
     expect(await f.act(activated('copy-all'))).toMatchObject({ kind: 'completed', feedback: { message: 'copied 62 trace events' } })
     await f.act(choose('60')); f.copy.mockResolvedValueOnce('osc52')
@@ -150,7 +150,34 @@ describe('canonical rc.2 trace command and ordinary overlay', () => {
     await f.open()
     f.detail.mockRejectedValueOnce('detail query failed')
     expect(await f.act(choose('60'))).toEqual({ kind: 'failed', message: 'could not read trace: detail query failed' })
-    expect(f.node()).toEqual(tracePanelModel('session', await f.rows(), translate))
+    const rows = await f.rows()
+    expect(f.node()).toEqual(tracePanelModel('session', rows, translate, { selected: rows[0], document: JSON.stringify(f.events.slice(0, 1), null, 2), narrow: 'list', escapeLabel: 'close' }))
+    const observe = (event: MayflyUiObservationEvent) => f.entry()!.definition.onEvent!.observe!(event, {} as never)
+    observe({ kind: 'tab-change', controlId: 'trace-events', tabId: 'all', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'other', itemId: '60', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'trace-events', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'trace-events', itemId: 'missing', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'trace-events', itemId: '0', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'trace-events', itemId: '60', pagePath: [] })
+    await tick()
+    expect(f.node()).toEqual(tracePanelModel('session', rows, translate, { selected: rows.at(-2), document: JSON.stringify(f.events.slice(60, 62), null, 2), narrow: 'list', escapeLabel: 'close' }))
+    expect(await f.act(activated('copy'))).toMatchObject({ kind: 'completed', feedback: { message: 'copied trace item #60' } })
+    f.detail.mockRejectedValueOnce('focus detail failed')
+    observe({ kind: 'focus-change', controlId: 'trace-events', itemId: '62', pagePath: [] })
+    await tick()
+    expect(f.options.notice.set).toHaveBeenCalledWith('could not read trace: focus detail failed', 'error')
+    f.ctx.mayflyOverlays.close('mayfly.trace')
+    f.detail.mockRejectedValueOnce('initial detail failed')
+    await f.open()
+    expect(f.options.notice.set).toHaveBeenCalledWith('could not read trace: initial detail failed', 'error')
+    f.ctx.mayflyOverlays.close('mayfly.trace')
+    const offWithdraw = f.ctx.mayflyOverlays.subscribe(delta => {
+      if (delta.kind === 'upsert' && delta.entry.id === 'mayfly.trace') f.ctx.mayflyOverlays.close('mayfly.trace')
+    })
+    const detailCalls = f.detail.mock.calls.length
+    await f.open()
+    offWithdraw()
+    expect(f.detail).toHaveBeenCalledTimes(detailCalls)
   })
 })
 

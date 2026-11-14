@@ -700,4 +700,22 @@ describe('marketplace pending refresh ownership', () => {
     loading.dispose(); pending.resolve(catalog()); await settled()
     expect(handle.refresh).toHaveBeenCalledTimes(refreshCount)
   })
+
+  it('clears the /plugin info named override when cursor focus moves so actions target the displayed row', async () => {
+    const beta: MarketEntry = {
+      ...entry,
+      id: 'beta', displayName: 'Beta plugin', description: 'Second plugin.',
+      install: { rows: [{ name: '@scope/beta', npm: { spec: '@scope/beta@1.0.0' } }] },
+      npm: { '@scope/beta': { latestVersion: '1.0.0' } },
+    }
+    mocks.catalog.mockResolvedValue(catalog([entry, beta]))
+    const test = fixture()
+    await test.execute('info alpha')
+    expect(textOf(browser().view())).toContain('Reads project files.')
+    observe({ kind: 'focus-change', controlId: 'plugins-browse', itemId: 'beta', pagePath: [] })
+    expect(textOf(browser().view())).toContain('Second plugin.')
+    expect(await perform('install')).toMatchObject({ kind: 'accepted' })
+    expect(test.manager.installBundle).toHaveBeenCalledWith('@scope/beta@1.0.0', { enabled: true })
+    test.dispose()
+  })
 })

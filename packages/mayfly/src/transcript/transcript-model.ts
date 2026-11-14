@@ -9,6 +9,7 @@
 
 import type { MayflyUiEvent, MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { latestTurnOf, queuedIdOf, STREAM, streamTarget, TranscriptStream, type StreamRow, type TranscriptViewFacts } from '../components/transcript-view.ts'
+import { ACTION_FILTER, ACTION_INTERRUPT, ACTION_MOVE_DOWN, ACTION_MOVE_UP } from '../core/key-actions.ts'
 import type { MayflyNodeSlot } from '../core/node-slot.ts'
 import type { MayflySearchLine } from '../core/search-line.ts'
 import type { MayflyScreenService } from '../core/screen.ts'
@@ -34,6 +35,12 @@ type Source = TranscriptModel | (() => TranscriptModel | null)
 
 /** The screen as the transcript uses it: the L1 contract and the conversation node slot. */
 export type TranscriptScreen = MayflyScreen & Pick<MayflyScreenService, 'mountNodeSlot' | 'mountSearchLine' | 'contentTail' | 'watchContentTail' | 'scrollContentTo' | 'enterViews'>
+
+/** Keymap surface consumed by the transcript controller to honor rebound stream actions. */
+export interface TranscriptKeymap {
+  resolve(action: string, fallback: readonly string[]): readonly string[]
+  subscribe?(listener: () => void): () => void
+}
 
 /** What the controller reads besides the models: the policy, the translator, and the messages queued behind the stream. */
 export interface TranscriptControllerOptions {
@@ -65,6 +72,8 @@ export interface TranscriptControllerOptions {
   readonly publishCost?: () => number
   /** Optional work sink for stream mapping and row construction; production passes none. */
   readonly counters?: MayflyWorkCounters
+  /** Optional keymap used to honor rebound stream actions; falls back to the screen's Cordis keymap when attached. */
+  readonly keymap?: TranscriptKeymap
 }
 
 /**
@@ -126,12 +135,6 @@ export function createTranscriptModel(
 }
 
 const EMPTY_RESULT: SearchResult = { hits: [], turnStart: new Map(), orders: new Map() }
-
-/** The keys the stream answers itself while it holds focus: the interrupt key's second meaning, and the two searches. */
-const BASE_KEYS = { 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp, e: STREAM.queuedEdit, s: STREAM.queuedSteer, d: STREAM.queuedCancel, u: STREAM.queuedUndo } as const
-
-/** Once a search is accepted the arrows walk its matches, and `n`/`N` go on and back in the direction it was made. */
-const SELECT_KEYS = { ...BASE_KEYS, up: STREAM.matchPrev, down: STREAM.matchNext, n: STREAM.matchAgain, 'shift+n': STREAM.matchBack } as const
 
 /** The corpus a search's hits were found in: the durable and live entry arrays, and the pattern. */
 interface SearchCorpus {
@@ -200,6 +203,8 @@ export class TranscriptController {
   private focused = false
   /** What the cursor stands on that has keys of its own, last told to `focusRow`. */
   private row: MayflyFocusRow
+  /** A queued message was cancelled in the focused stream and may still be undone with `u` after its row disappears. */
+  private canUndoCancel = false
   /** The cursor row last seen while the stream held focus: only a real move asks the content to reveal it. */
   private lastCursor: string | undefined
   /** The focused cursor moved out of view: the next content layout scrolls the least that shows it. */
@@ -221,6 +226,7 @@ export class TranscriptController {
     clearTimeout: (handle) => { if (this.options.clock === undefined) clearTimeout(handle as ReturnType<typeof setTimeout>); else this.options.clock.clearTimeout(handle) },
   }
   private offLayout: (() => void) | undefined
+  private offKeymap: (() => void) | undefined
   /** When the stream was last published, and the trailing publish a burst of changes waits for. */
   private lastPublishAt = Number.NEGATIVE_INFINITY
   /** How long the last publish took: the window after it grows with it. */
@@ -267,6 +273,7 @@ export class TranscriptController {
   show(key: string | undefined): void {
     if (key === this.active) return
     const switched = this.active !== undefined && key !== undefined
+    this.clearUndoCancel()
     this.closeSearch()
     // A marker belongs to the conversation it was made in, and the reader comes back to a view at its newest content.
     if (this.active !== undefined) this.views.get(this.active)?.fresh.reset()
@@ -421,7 +428,7 @@ export class TranscriptController {
     if (view !== undefined) view.disclosure = { ...view.disclosure, forced: new Set() }
     // The stream keeps the window it had around its cursor while the line holds the keys.
     this.slot.spotlight(true)
-    this.slot.setKeys(BASE_KEYS)
+    this.syncKeys()
     this.options.focusMode?.('search')
     this.publish()
   }
@@ -460,7 +467,7 @@ export class TranscriptController {
     this.searching = false
     search.line.dispose()
     this.slot?.spotlight(false)
-    this.slot?.setKeys(BASE_KEYS)
+    this.syncKeys()
     const view = this.activeView()
     if (view !== undefined) view.disclosure = { ...view.disclosure, forced: new Set() }
   }
@@ -495,7 +502,7 @@ export class TranscriptController {
     search.index = index
     search.phase = 'select'
     search.line.freeze()
-    this.slot?.setKeys(SELECT_KEYS)
+    this.syncKeys()
     this.resume = true
     this.options.focusMode?.('search-select')
     this.slot?.focus()
@@ -779,6 +786,48 @@ export class TranscriptController {
     this.offTick = undefined
   }
 
+  private resolveKeymap(): TranscriptKeymap | undefined {
+    return this.options.keymap
+      ?? (this.screen as { readonly ctx?: { get?: (name: 'mayflyKeymap') => TranscriptKeymap | undefined } } | undefined)?.ctx?.get?.('mayflyKeymap')
+  }
+
+  /** Effective slot keys: only consume queued-row keys while standing on a queued row, honoring registered keymap bindings. */
+  private currentKeys(): Readonly<Record<string, string>> {
+    const keymap = this.resolveKeymap()
+    const keys: Record<string, string> = {}
+    const bind = (id: string, fallback: readonly string[], action: string): void => {
+      for (const key of keymap === undefined ? fallback : keymap.resolve(id, fallback)) keys[key] = action
+    }
+    bind(ACTION_INTERRUPT, ['ctrl+c'], STREAM.copyRaw)
+    bind(ACTION_FILTER, ['/'], STREAM.findDown)
+    bind('mayfly.stream.find-up', ['?'], STREAM.findUp)
+    if (this.search === undefined && (this.row === 'queued' || this.row === 'steering')) {
+      bind('mayfly.stream.queued-edit', ['e'], STREAM.queuedEdit)
+      if (this.row === 'queued') bind('mayfly.stream.queued-steer', ['s'], STREAM.queuedSteer)
+      bind('mayfly.stream.queued-cancel', ['d'], STREAM.queuedCancel)
+      bind('mayfly.stream.queued-undo', ['u'], STREAM.queuedUndo)
+    } else if (this.search === undefined && this.canUndoCancel) {
+      bind('mayfly.stream.queued-undo', ['u'], STREAM.queuedUndo)
+    }
+    if (this.search?.phase === 'select') {
+      bind(ACTION_MOVE_UP, ['up'], STREAM.matchPrev)
+      bind(ACTION_MOVE_DOWN, ['down'], STREAM.matchNext)
+      bind('mayfly.stream.match-again', ['n'], STREAM.matchAgain)
+      bind('mayfly.stream.match-back', ['shift+n'], STREAM.matchBack)
+    }
+    return keys
+  }
+
+  private syncKeys(): void {
+    this.slot?.setKeys(this.currentKeys())
+  }
+
+  private clearUndoCancel(): void {
+    if (!this.canUndoCancel) return
+    this.canUndoCancel = false
+    this.syncKeys()
+  }
+
   private mount(): void {
     // attach assigns the screen immediately before this synchronous mount.
     const screen = this.screen!
@@ -787,7 +836,7 @@ export class TranscriptController {
       // The stream's keys are taught on the notification pane while it holds focus, not on a row of its own.
       hints: false,
       // `ctrl+c` is reserved for interrupting, so the stream answers it itself while it holds focus.
-      keys: BASE_KEYS,
+      keys: this.currentKeys(),
       onEvent: event => { this.onEvent(event) },
       // The notification row teaches the keys of the row the cursor stands on.
       cursor: { control: STREAM.list, onMove: (itemId) => { if (this.focused) this.cursorRow(itemId) } },
@@ -811,6 +860,7 @@ export class TranscriptController {
       onFocusChange: (focused) => {
         this.focused = focused
         if (!focused) {
+          this.clearUndoCancel()
           this.cursorRow(undefined)
           this.pendingReveal = false
           this.lastCursor = undefined
@@ -820,6 +870,7 @@ export class TranscriptController {
       // `Esc` or `Alt+↓` while a search holds the cursor ends the search and stays in the conversation.
       onLeave: () => { if (this.search === undefined) this.slot?.release(); else this.endSearch() },
     })
+    this.offKeymap = this.resolveKeymap()?.subscribe?.(() => { this.syncKeys() })
     // After each layout of the content the marker reads where it stands against the view.
     this.offLayout = screen.watchContentTail(() => {
       if (this.active !== undefined) this.views.get(this.active)?.fresh.layout()
@@ -852,19 +903,25 @@ export class TranscriptController {
   /** `e`, `s`, `d` on a queued message under the cursor, and `u` (which needs no row) for the one cancelled last. */
   private queuedKey(actionId: string): void {
     if (actionId === STREAM.queuedUndo) {
+      this.clearUndoCancel()
       this.options.rows?.queued('undo', undefined)
       return
     }
     const facts = this.active === undefined ? undefined : this.views.get(this.active)?.facts
     const cursor = this.slot?.cursor(STREAM.list)
     const id = cursor === undefined ? undefined : queuedIdOf(cursor)
-    if (id === undefined) return
+    const lane = id === undefined ? undefined : facts?.queuedLane(id)
+    if (id === undefined || lane === undefined) return
     // The next turn's lane only: a steering message is already read at the running turn's next step.
-    if (actionId === STREAM.queuedSteer && facts?.queuedLane(id) !== 'turn') return
+    if (actionId === STREAM.queuedSteer && lane !== 'turn') return
     // The message changes lane, which takes its row away for a moment: the cursor waits for the row to come back.
     if (actionId === STREAM.queuedSteer) {
       this.cursorIds = [cursor!]
       this.cursorRev += 1
+    }
+    if (actionId === STREAM.queuedCancel) {
+      this.canUndoCancel = true
+      this.syncKeys()
     }
     this.options.rows?.queued(actionId === STREAM.queuedEdit ? 'edit' : actionId === STREAM.queuedSteer ? 'steer' : 'cancel', id)
     // The message is in the prompt, ready to edit: the keyboard goes back to it.
@@ -899,6 +956,7 @@ export class TranscriptController {
     const row: MayflyFocusRow = lane === undefined ? undefined : lane === 'step' ? 'steering' : 'queued'
     if (row === this.row) return
     this.row = row
+    this.syncKeys()
     this.options.focusRow?.(row)
   }
 
@@ -954,8 +1012,11 @@ export class TranscriptController {
     this.stopWatchdog()
     this.stopTick()
     this.streaming = false
+    this.canUndoCancel = false
     this.pendingReveal = false
     this.lastCursor = undefined
+    this.offKeymap?.()
+    this.offKeymap = undefined
     this.offLayout?.()
     this.offLayout = undefined
     for (const view of this.views.values()) view.fresh.reset()

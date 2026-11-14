@@ -95,9 +95,10 @@ export function scheduleNode(records: readonly ScheduleRecord[] | undefined, now
     badge: Date.parse(record.scheduledAt) <= now ? t('Overdue') : t('Scheduled'),
     detail: `${formatReminderFrequency(record, t)}${'timeZone' in record ? ` · ${record.timeZone}` : ''} · ${formatReminderLocalTime(record.scheduledAt, locale)} · ${formatReminderRelative(record.scheduledAt, now, t)}`,
   }))
-  return panel({ title: t('Reminders'), escapeLabel: 'back', body: ui.stack.column([
+  return panel({ title: t('Reminders'), escapeLabel: 'close', body: ui.stack.column([
     ui.text(t('Reminders follow their original session, even when no Agent is running. Create or cancel reminders through the conversation.')),
-    ...(records === undefined ? [ui.empty({ title: t('Schedule unavailable'), description: t('The Schedule capability is a Host service; enable it in profile files.') })] : [ui.list({ id: 'reminders', role: 'browse', filterable: true, filterMode: 'slash', selectedIds: [], items, empty: ui.empty({ title: t('No active reminders') }) })]),
+    ...(records === undefined ? [ui.empty({ title: t('Schedule unavailable'), description: t('The Schedule capability is a Host service; enable it in profile files.') })] : [ui.list({ id: 'reminders', role: 'browse', acceptVerb: 'none', filterable: true, filterMode: 'slash', selectedIds: [], items, empty: ui.empty({ title: t('No active reminders') }) })]),
+    ui.actions({ id: 'schedule-actions', items: [{ id: 'refresh', label: t('Refresh'), hintLabel: t('refresh'), semantic: 'refresh', hidden: true }] }),
   ]) })
 }
 

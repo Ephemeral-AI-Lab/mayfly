@@ -253,8 +253,15 @@ class RemoteCatalogController {
     const item = this.resourceIndex === undefined ? undefined : this.resourceItems[this.resourceIndex]
     if (current === undefined || server === undefined || item === undefined || !this.resourcesEnabled()) return { kind: 'failed', message: this.t('The MCP server is no longer available') }
     const submitted = submission?.forms[0]?.fields.find(field => field.id === 'uri')?.value
-    const uri = typeof submitted === 'string' && submitted.trim() !== '' ? submitted : String(item.uri ?? item.uriTemplate ?? '')
-    if (uri.trim() === '') return { kind: 'failed', message: 'Enter a resource URI' }
+    const uri = submission !== undefined
+      ? (typeof submitted === 'string' ? submitted.trim() : '')
+      : String(item.uri ?? item.uriTemplate ?? '').trim()
+    if (uri === '') {
+      return { kind: 'invalid', errors: [{ pagePath: [], formId: 'resource-uri', fieldId: 'uri', message: 'Enter a resource URI' }] }
+    }
+    if (/\{[^{}]*\}/u.test(uri)) {
+      return { kind: 'invalid', errors: [{ pagePath: [], formId: 'resource-uri', fieldId: 'uri', message: 'Expand {…} placeholders in the resource URI' }] }
+    }
     const ticket = ++this.ticket
     const signal = AbortSignal.any([this.operationLifetime.signal, parent])
     try {
@@ -407,6 +414,7 @@ class RemoteCatalogController {
       scope: { kind: 'session', sessionId: current.ref.sessionId }, signal,
       isCurrent: () => !signal.aborted && isRemoteFeatureSelection(this.options.hosts.current(), current.client, current.ref),
       view: () => toolsBrowserNode(this.tools?.tools ?? [], this.focusedTool, this.toolDetailMode, this.toolsError === undefined, this.t),
+      observe: event => this.observeTools(event, signal),
       action: (event, context) => this.toolsAction(event, AbortSignal.any([signal, context.signal])),
       back: () => {
         if (!this.toolDetailMode) return false
@@ -417,6 +425,15 @@ class RemoteCatalogController {
       onClosed: () => { lifetime.abort(); this.toolsPanel = undefined },
     })
     void this.refresh(this.lifecycle.currentGeneration(), signal)
+  }
+
+  private observeTools(event: MayflyUiObservationEvent, signal: AbortSignal): void {
+    if (signal.aborted || event.kind !== 'focus-change') return
+    if (event.controlId !== 'tools' && event.controlId !== 'tools-narrow') return
+    if (event.itemId === undefined || event.itemId === this.focusedTool) return
+    if (this.tools?.tools.some(schema => schema.name === event.itemId) !== true) return
+    this.focusedTool = event.itemId
+    this.toolsPanel?.refresh()
   }
 
   private async toolsAction(event: MayflyUiActionEvent, parent: AbortSignal): Promise<MayflyUiActionReply> {

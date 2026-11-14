@@ -121,7 +121,8 @@ afterEach(async () => { for (const stop of cleanups.splice(0).reverse()) await s
 async function fixture(selected = true) {
   const f = await taskFixture(selected)
   const views = { isEntered: false, active: undefined as string | undefined, listeners: new Set<() => void>(), subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } } }
-  Object.assign(f.options, { screen: { views } })
+  const leaveViews = vi.fn()
+  Object.assign(f.options, { screen: { views, leaveViews } })
   const childListeners = new Set<() => void>()
   let children: SpawnedChildren | undefined
   const seam = {
@@ -138,7 +139,7 @@ async function fixture(selected = true) {
   const spawn = (next: readonly unknown[]) => { f.state.mayflyConversationFacts.set({ agentCalls: next }) }
   const enter = async (value = true, active = 'mayfly.view.agents') => { views.isEntered = value; views.active = value ? active : undefined; for (const listener of views.listeners) listener(); await tick() }
   const act = async (event: MayflyUiActionEvent, signal = new AbortController().signal) => await (f.registration.mock.calls[0]![0].onEvent!.action as (event: MayflyUiActionEvent, context: MayflyUiEventContext) => Promise<unknown>)(event, { signal } as MayflyUiEventContext)
-  return { ...f, views, seam, stop, pane, spawn, enter, act, childListeners,
+  return { ...f, views, leaveViews, seam, stop, pane, spawn, enter, act, childListeners,
     setChildren: (next: SpawnedChildren | undefined) => { children = next; for (const listener of childListeners) listener() } }
 }
 const stopEvent = (id?: string): MayflyUiActionEvent => ({ kind: 'activate', controlId: 'agents-view-actions', actionId: AGENTS_VIEW_STOP_ID, pagePath: [], ...id === undefined ? {} : { inputs: { actionId: AGENTS_VIEW_STOP_ID, draftRevision: 0, forms: [], selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID, selectedIds: [id] }] } } } as unknown as MayflyUiActionEvent)
@@ -243,6 +244,10 @@ describe('the Agents view owner', () => {
     const f = await fixture()
     await expect(f.act(accept(AGENTS_VIEW_LIST_ID, ['child-a']))).resolves.toEqual({ kind: 'completed' })
     expect(f.seam.open).toHaveBeenCalledWith('child-a', expect.any(AbortSignal))
+    expect(f.leaveViews).toHaveBeenCalledOnce()
+    f.seam.open.mockResolvedValueOnce({ kind: 'failed', message: 'unavailable' } as never)
+    await expect(f.act(accept(AGENTS_VIEW_LIST_ID, ['child-a']))).resolves.toEqual({ kind: 'failed', message: 'unavailable' })
+    expect(f.leaveViews).toHaveBeenCalledOnce()
     await expect(f.act(accept(AGENTS_VIEW_LIST_ID, []))).resolves.toEqual({ kind: 'completed' })
     await expect(f.act(accept('other', ['child-a']))).resolves.toEqual({ kind: 'completed' })
     await expect(f.act({ kind: 'activate', controlId: 'x', actionId: 'other', pagePath: [] } as never)).resolves.toEqual({ kind: 'completed' })
@@ -254,7 +259,7 @@ describe('the Agents view owner', () => {
     f.seam.stop.mockResolvedValueOnce({ kind: 'failed', message: 'no' } as never)
     await expect(f.act(stopEvent('child-a'))).resolves.toEqual({ kind: 'failed', message: 'no' })
     expect(f.seam.tree).toHaveBeenCalledOnce()
-    expect(f.seam.open).toHaveBeenCalledOnce()
+    expect(f.seam.open).toHaveBeenCalledTimes(2)
   })
 
   it('answers cancelled to an aborted caller and after unload, ignores late facts and reads, and disposes once', async () => {

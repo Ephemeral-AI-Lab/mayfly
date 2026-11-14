@@ -6,11 +6,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { decisionArmMs, freezeWire, type MayflyUiActionEvent } from '@ephemeral-ai/mayfly-ui'
+import { decisionArmMs, freezeWire, type MayflyUiActionEvent, type MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 import type { HostClient, SessionRef } from '../../client/types.ts'
 import type { RemoteFeatureContext } from '../features.ts'
+import { copyLocalText } from '../local/clipboard.ts'
+import { editLocalText, resolveExternalEditorCommand } from '../local/external-editor.ts'
 import { officialUserQuestions, type OfficialQuestionWait, type QuestionAnswer, type QuestionCallId, type QuestionRequest, type RemotePendingQuestion, type RemoteQuestionProjection } from './official.ts'
-import { planReviewAction, planReviewAnswer, planReviewCard, planReviewChoices } from './plan-review-panel.ts'
+import { planReviewAction, planReviewAnswer, planReviewCard, planReviewChoices, planReviewText } from './plan-review-panel.ts'
 import { questionnaireAnswer, questionnaireView } from './questionnaire.ts'
 import { requestOverlay, type RemoteRequestOverlay } from './request-overlay.ts'
 import { isRemoteFeatureSelection } from './selection.ts'
@@ -271,7 +273,9 @@ class RemoteQuestionController {
       onHidden: () => { card.hidden = true },
       view: () => review ? planReviewCard(this.options.t) : questionnaireView(card.questions, this.options.t, this.remaining(card)),
       answer: event => review ? planReviewAnswer(single, choices, event) : questionnaireAnswer(card.questions, event),
-      ...review ? { onAction: (event: MayflyUiActionEvent) => planReviewAction(event, this.options.t) } : {},
+      onAction: (event, context) => review
+        ? this.reviewAction(card, single, event, context.signal)
+        : event.kind === 'submit' ? Promise.resolve<MayflyUiActionReply>({ kind: 'failed', message: this.options.t('Select at least one option') }) : undefined,
       cancelled: reason => {
         if (review && reason === 'dismiss') return { answers: [{ id: single.id, selected: [choices.decline.label] }] }
         if (reason === 'dismiss') throw questionError('ASK_CANCELLED')
@@ -280,6 +284,38 @@ class RemoteQuestionController {
       },
     })
     if (!live) void this.answerContinued(card, card.overlay.result)
+  }
+
+  private async reviewAction(card: QuestionCard, question: Questions[number], event: MayflyUiActionEvent, signal: AbortSignal): Promise<MayflyUiActionReply | undefined> {
+    if (event.kind === 'activate' && event.actionId === 'copy') return this.copyPlan(card, question, signal)
+    if (event.kind === 'activate' && event.actionId === 'open') return this.openPlan(card, question, signal)
+    return planReviewAction(event, this.options.t)
+  }
+
+  private async copyPlan(card: QuestionCard, question: Questions[number], signal: AbortSignal): Promise<MayflyUiActionReply> {
+    const pending = (): boolean => !signal.aborted && !card.removed && this.isCurrent(card)
+    try {
+      const method = await copyLocalText(planReviewText(question), signal)
+      if (!pending()) return { kind: 'cancelled' }
+      const message = this.options.t('Copied plan') + (method === 'osc52' ? this.options.t(' via terminal escape sequence (unverified)') : '')
+      return { kind: 'completed', feedback: { severity: 'success', message } }
+    } catch {
+      return pending() ? { kind: 'failed', message: this.options.t('Could not copy') } : { kind: 'cancelled' }
+    }
+  }
+
+  private async openPlan(card: QuestionCard, question: Questions[number], signal: AbortSignal): Promise<MayflyUiActionReply> {
+    const command = resolveExternalEditorCommand(process.env, this.options.ctx.get('mayflyInteractionState')?.settingsSource().editorCommand ?? '')
+    if (command === undefined) return { kind: 'failed', message: this.options.t('no editor configured ($VISUAL/$EDITOR)') }
+    const pending = (): boolean => !signal.aborted && !card.removed && this.isCurrent(card)
+    try {
+      await this.options.screen.suspend(async () => {
+        if (pending()) await editLocalText(planReviewText(question), command, signal)
+      })
+      return pending() ? { kind: 'completed' } : { kind: 'cancelled' }
+    } catch {
+      return pending() ? { kind: 'failed', message: this.options.t('The editor could not be opened') } : { kind: 'cancelled' }
+    }
   }
 
   private async answerContinued(card: QuestionCard, result: Promise<QuestionAnswer | typeof DELEGATE>): Promise<void> {

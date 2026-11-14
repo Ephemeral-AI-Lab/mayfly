@@ -70,7 +70,7 @@ export class RemotePlainPanels implements RemoteAppPanels {
     const context = facts.contextTokens <= 0 ? this.t('no usage yet') : facts.contextWindow === undefined
       ? `${formatTokens(facts.contextTokens)} tokens`
       : `${contextPercent(facts.contextTokens, facts.contextWindow)}% (${formatTokens(facts.contextTokens)}/${formatTokens(facts.contextWindow)})`
-    this.open('status', () => panel({ title: this.t('Session status'), escapeLabel: 'back', body: ui.text([
+    this.open('status', () => panel({ title: this.t('Session status'), escapeLabel: 'close', body: ui.text([
       `Host: ${facts.ref?.host ?? 'none'}`, `Session: ${facts.ref?.sessionId ?? 'none'}`,
       `Directory: ${facts.cwd || 'unknown'}`, `Model: ${facts.model ?? 'default'} · ${facts.provider ?? 'default'}`,
       `Context: ${context}`, `State: ${facts.active ? facts.phase : 'idle'}`,
@@ -81,7 +81,7 @@ export class RemotePlainPanels implements RemoteAppPanels {
   showContext(source: RemoteContextPanelSource): void {
     const view = (): MayflyUiNode => {
       const facts = source.read()
-      return panel({ title: this.t('Context'), escapeLabel: 'back',
+      return panel({ title: this.t('Context'), escapeLabel: 'close',
         body: ui.stack.column([ui.child(ui.scroll(facts === undefined
           ? ui.text(this.t('Session information unavailable'), { tone: 'danger' })
           : usageNode(facts, this.t), { scrollbar: true }), { basis: 0, grow: 1, minSize: 1 })]),
@@ -108,7 +108,7 @@ export class RemotePlainPanels implements RemoteAppPanels {
   }
 
   showVersion(harness?: string): void {
-    this.open('version', () => panel({ title: this.t('Version'), escapeLabel: 'back', body: versionNode({ mayfly: MAYFLY_VERSION, harness: harness ?? this.t('not advertised by the Host') }) }))
+    this.open('version', () => panel({ title: this.t('Version'), escapeLabel: 'close', body: versionNode({ mayfly: MAYFLY_VERSION, harness: harness ?? this.t('not advertised by the Host') }) }))
   }
 
   showRename(title: string, save: (title: string) => Promise<void>, isCurrent: () => boolean, subscribe: (invalidate: () => void) => () => void): void {
@@ -137,7 +137,7 @@ export class RemotePlainPanels implements RemoteAppPanels {
   }
 
   showChangelog(): void {
-    this.open('changelog', () => panel({ title: this.t('Changelog'), escapeLabel: 'back',
+    this.open('changelog', () => panel({ title: this.t('Changelog'), escapeLabel: 'close',
       body: ui.stack.column([ui.child(ui.scroll(changelogNode(CHANGELOG_ENTRIES, this.t), { scrollbar: true }), { basis: 0, grow: 1, minSize: 1 })]),
     }))
   }

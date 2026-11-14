@@ -248,13 +248,13 @@ export class RemoteSessionsBrowserController implements RemoteSessionsBrowser {
         publish()
         return { kind: 'completed' }
       }
-      if (event.actionId === 'reload' || event.actionId === 'refresh') {
+      if (event.actionId === 'reload') {
         eventContext.report({ message: t('Loading workspace sessions…'), severity: 'info' })
         resetPage()
         await refresh(signal)
         return signal.aborted || !valid() ? { kind: 'cancelled' } : { kind: 'completed' }
       }
-      if (event.actionId === 'search-all') {
+      if (event.actionId === 'refresh' || event.actionId === 'search-all') {
         scope = SEARCH_ID
         resetPage()
         publish()

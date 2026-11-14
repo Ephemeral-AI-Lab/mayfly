@@ -134,8 +134,8 @@ export function serverPage(server: McpServerFacts, tab: ServerTab, resources: Re
     ui.child(configPage, { tab: { controlId: 'server-pages', itemId: 'config' }, grow: 1, minSize: 1 }),
     ui.child(resourcesPage, { tab: { controlId: 'server-pages', itemId: 'resources' }, grow: 1, minSize: 1 }),
     ui.actions({ id: 'server-actions', items: [
-      { id: 'resources', label: t('Resources'), hintLabel: t('resources'), key: 'v', hidden: true },
-      { id: 'templates', label: t('Templates'), hintLabel: t('templates'), key: 't', hidden: true },
+      { id: 'resources', label: t('Resources'), hintLabel: t('resources'), key: 'v', hidden: true, disabled: tab === 'resources' && resources !== undefined && !resources.templates },
+      { id: 'templates', label: t('Templates'), hintLabel: t('templates'), key: 't', hidden: true, disabled: tab === 'resources' && resources?.templates === true },
       ...tab === 'resources' && resources?.cursor !== undefined && !resources.loading ? [{ id: 'more', label: t('More'), hintLabel: t('more'), key: 'm', hidden: true }] : [],
       { id: 'refresh', label: t('Refresh'), hintLabel: t('refresh'), semantic: 'refresh', hidden: true },
     ] }),
