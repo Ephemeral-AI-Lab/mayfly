@@ -11,6 +11,8 @@ import { remoteCountSummary, remoteItemSummary, remoteViewList } from './view-it
 export const REMOTE_JOBS_LIST_ID = 'jobs-list'
 /** Job stop action id shared by the status view and detail browser. */
 export const REMOTE_JOB_STOP_ID = 'jobs-stop'
+/** Job refresh action id shared by the status view and error state. */
+export const REMOTE_JOB_REFRESH_ID = 'jobs-refresh'
 
 /** Whether a Job still has a non-terminal lifecycle state. */
 export function isRemoteJobLive(job: JobView): boolean {
@@ -86,19 +88,39 @@ function item(job: JobView, state: RemoteJobsState, t: MayflyTranslate): MayflyL
 
 /** Build the current selectable Jobs view with revision-independent row ids. */
 export function remoteJobsPanel(state: RemoteJobsState, t: MayflyTranslate): MayflyUiNode | null {
+  const refresh = {
+    id: REMOTE_JOB_REFRESH_ID,
+    label: t('Refresh'),
+    hidden: true,
+    semantic: 'refresh' as const,
+    hintLabel: t('refresh'),
+  }
   const jobs = sortRemoteJobs(state.jobs)
-  if (jobs.length === 0) return state.error === undefined ? null : ui.text(state.error, { tone: 'danger', overflow: 'wrap' })
+  if (jobs.length === 0) {
+    return state.error === undefined ? null : ui.stack.column([
+      ui.text(state.error, { tone: 'danger', overflow: 'wrap' }),
+      ui.actions({ id: 'jobs-actions', items: [refresh] }),
+    ])
+  }
   const actions = ui.actions({
     id: 'jobs-actions',
-    items: [{
-      id: REMOTE_JOB_STOP_ID,
-      label: t('stop'),
-      hidden: true,
-      semantic: 'delete',
-      hintLabel: t('stop'),
-      selections: [{ pagePath: [], controlId: REMOTE_JOBS_LIST_ID }],
-      confirm: { title: t('Stop this job?'), detail: t('The job is asked to end; its output stays readable.'), confirmLabel: t('Stop'), tone: 'danger' },
-    }],
+    items: [
+      {
+        id: REMOTE_JOB_STOP_ID,
+        label: t('stop'),
+        hidden: true,
+        semantic: 'delete',
+        hintLabel: t('stop'),
+        selections: [{ pagePath: [], controlId: REMOTE_JOBS_LIST_ID }],
+        confirm: { title: t('Stop this job?'), detail: t('The job is asked to end; its output stays readable.'), confirmLabel: t('Stop'), tone: 'danger' },
+      },
+      refresh,
+    ],
   })
-  return remoteViewList(REMOTE_JOBS_LIST_ID, jobs.map(job => item(job, state, t)), actions)
+  return remoteViewList(
+    REMOTE_JOBS_LIST_ID,
+    jobs.map(job => item(job, state, t)),
+    actions,
+    state.error === undefined ? [] : [ui.text(state.error, { tone: 'danger', overflow: 'wrap' })],
+  )
 }

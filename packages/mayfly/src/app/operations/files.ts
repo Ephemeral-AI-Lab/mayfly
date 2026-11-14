@@ -1,7 +1,7 @@
 /** Frozen Files browser over Host delivery metadata and native per-turn comparisons. @module */
 import { FilesBrowser, filesBrowserItems, filesBrowserRow, type FilesBrowserFacts, type FilesDeliveredFile, type FilesRow } from '../../interaction/files-browser-model.ts'
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
-import type { MayflyTranslate, MayflyUiActionEvent, MayflyUiActionReply, MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
+import type { MayflyTranslate, MayflyUiActionEvent, MayflyUiActionReply, MayflyUiEventContext, MayflyUiObservationEvent } from '@ephemeral-ai/mayfly-ui'
 import { mayflyHostRemote } from '../../hosts/host-mount.ts'
 import type { RemoteFeatureSelection } from '../features.ts'
 import { RemoteFeatureController, RemoteFeatureOperation, remoteErrorMessage, remoteValue } from '../features/official.ts'
@@ -60,6 +60,7 @@ class RemoteFilesBrowser {
       signal: operation.signal,
       isCurrent: () => operation.valid(),
       view: () => FilesBrowser(this.facts, t),
+      observe: event => this.observe(event),
       action: (event, owner) => this.action(event, owner),
       back: () => {
         if (!this.facts.detailMode) return false
@@ -79,6 +80,15 @@ class RemoteFilesBrowser {
   refocus(): boolean {
     if (!this.operation.valid()) return false
     return this.context.base.ctx.mayflyOverlays.focus(this.changes === undefined ? 'remote.operations.files' : 'remote.operations.changes')
+  }
+
+  private observe(event: MayflyUiObservationEvent): void {
+    if (!this.operation.valid() || event.kind !== 'focus-change') return
+    if (event.controlId !== 'files' && event.controlId !== 'files-narrow') return
+    if (event.itemId === undefined || event.itemId === this.facts.focusedId) return
+    if (filesBrowserRow(this.facts, event.itemId) === undefined) return
+    this.focus(event.itemId)
+    this.browser.refresh()
   }
 
   private refreshRows(): void {

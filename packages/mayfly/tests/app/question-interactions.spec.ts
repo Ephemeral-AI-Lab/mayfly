@@ -5,11 +5,18 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
 import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { mountActivityFeature } from '../../src/app/features/activity.ts'
+import { copyLocalText } from '../../src/app/local/clipboard.ts'
+import { editLocalText } from '../../src/app/local/external-editor.ts'
 import { plain } from './render-fixture.ts'
 import { questionFixture, sampleQuestion, callId, flushQuestions } from './question-feature-fixture.ts'
 
+vi.mock('../../src/app/local/clipboard.ts', () => ({ copyLocalText: vi.fn(async () => 'native') }))
+vi.mock('../../src/app/local/external-editor.ts', async importOriginal => {
+  const original = await importOriginal<typeof import('../../src/app/local/external-editor.ts')>()
+  return { ...original, editLocalText: vi.fn(async () => undefined) }
+})
 const fixtures: Awaited<ReturnType<typeof questionFixture>>[] = []
-afterEach(async () => { for (const fixture of fixtures.splice(0).reverse()) await fixture.cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
+afterEach(async () => { for (const fixture of fixtures.splice(0).reverse()) await fixture.cleanup(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks() })
 async function fixture() { const result = await questionFixture(); fixtures.push(result); return result }
 const continued = (id = callId) => ({ active: [{ callId: id, questions: [sampleQuestion], state: 'continued' }] })
 
@@ -328,6 +335,111 @@ describe('Remote question interactions', () => {
     const approved = f.request({ questions: [question] })
     f.model().emit({ kind: 'selection-accept', pagePath: [], controlId: 'decision.options', selectedIds: ['approve'] })
     await expect(approved).resolves.toEqual({ answers: [{ id: 'choice', selected: ['First'] }] })
+  })
+
+  it('copies and opens the plan review document with clipboard/editor fallbacks and stale-request fencing', async () => {
+    const f = await fixture()
+    const question = { ...sampleQuestion, detail: '## Plan markdown', intent: { kind: 'plan-review' as const, approve: 'First' } }
+    const first = f.request({ questions: [question] })
+    f.model().invoke('copy')
+    await flushQuestions()
+    expect(copyLocalText).toHaveBeenCalledWith('## Plan markdown', expect.any(AbortSignal))
+    expect(JSON.stringify(f.model().feedbackSnapshot())).toContain('Copied plan')
+    vi.mocked(copyLocalText).mockResolvedValueOnce('osc52')
+    f.model().invoke('copy')
+    await flushQuestions()
+    expect(JSON.stringify(f.model().feedbackSnapshot())).toContain('Copied plan via terminal escape sequence (unverified)')
+    vi.mocked(copyLocalText).mockRejectedValueOnce(new Error('no clipboard'))
+    f.model().invoke('copy')
+    await flushQuestions()
+    expect(JSON.stringify(f.model().feedbackSnapshot())).toContain('Could not copy')
+    vi.stubEnv('VISUAL', ''); vi.stubEnv('EDITOR', '')
+    f.model().invoke('open')
+    await flushQuestions()
+    expect(JSON.stringify(f.model().feedbackSnapshot())).toContain('no editor configured')
+    vi.stubEnv('VISUAL', 'fixture-editor')
+    f.model().invoke('open')
+    await vi.waitFor(() => { expect(editLocalText).toHaveBeenCalledWith('## Plan markdown', 'fixture-editor', expect.any(AbortSignal)) })
+    vi.mocked(editLocalText).mockRejectedValueOnce(new Error('editor boom'))
+    f.model().invoke('open')
+    await flushQuestions()
+    expect(JSON.stringify(f.model().feedbackSnapshot())).toContain('The editor could not be opened')
+    f.model().requestClose()
+    await expect(first).resolves.toEqual({ answers: [{ id: 'choice', selected: ['Second'] }] })
+
+    const fGap = await fixture()
+    await fGap.stopFrontend()
+    const gapAbort = new AbortController()
+    const gapPending = fGap.request({ questions: [question], signal: gapAbort.signal })
+    const entry = fGap.ctx.mayflyOverlays.list()[0]!
+    const opened = await entry.events.prepare({ kind: 'activate', actionId: 'open', controlId: 'decision.keys', pagePath: [] }, {
+      surfaceId: entry.id, revision: entry.revision, source: entry.source, operationId: 'plan-open', signal: gapAbort.signal, report: vi.fn(),
+    })
+    opened.publish()
+    expect(editLocalText).toHaveBeenCalledWith('## Plan markdown', 'fixture-editor', expect.any(AbortSignal))
+    gapAbort.abort()
+    await expect(gapPending).rejects.toMatchObject({ code: 'ASK_ABORTED' })
+
+    for (const outcome of ['resolve', 'reject'] as const) {
+      const fCopy = await fixture()
+      const abort = new AbortController()
+      const gate = Promise.withResolvers<'native' | 'osc52'>()
+      vi.mocked(copyLocalText).mockReturnValueOnce(gate.promise)
+      const pending = fCopy.request({ questions: [question], signal: abort.signal })
+      fCopy.model().invoke('copy')
+      await vi.waitFor(() => { expect(copyLocalText).toHaveBeenCalled() })
+      abort.abort()
+      await expect(pending).rejects.toMatchObject({ code: 'ASK_ABORTED' })
+      if (outcome === 'resolve') gate.resolve('native')
+      else gate.reject(new Error('late copy error'))
+      await flushQuestions()
+
+      vi.stubEnv('VISUAL', 'fixture-editor')
+      const fOpen = await fixture()
+      const openAbort = new AbortController()
+      const openGate = Promise.withResolvers<string | undefined>()
+      vi.mocked(editLocalText).mockReturnValueOnce(openGate.promise)
+      const openPending = fOpen.request({ questions: [question], signal: openAbort.signal })
+      fOpen.model().invoke('open')
+      await vi.waitFor(() => { expect(editLocalText).toHaveBeenCalled() })
+      openAbort.abort()
+      await expect(openPending).rejects.toMatchObject({ code: 'ASK_ABORTED' })
+      if (outcome === 'resolve') openGate.resolve(undefined)
+      else openGate.reject(new Error('late editor error'))
+      await flushQuestions()
+    }
+
+    vi.stubEnv('VISUAL', 'fixture-editor')
+    const fDeferred = await fixture()
+    const suspendGate = Promise.withResolvers<void>()
+    fDeferred.screen.suspend.mockImplementationOnce(async run => { await suspendGate.promise; return await run() })
+    const deferredPending = fDeferred.request({ questions: [question] })
+    fDeferred.model().invoke('open')
+    await vi.waitFor(() => { expect(fDeferred.screen.suspend).toHaveBeenCalledOnce() })
+    fDeferred.detach()
+    await expect(deferredPending).resolves.toEqual({ answers: [] })
+    vi.mocked(editLocalText).mockClear()
+    suspendGate.resolve()
+    await flushQuestions()
+    expect(editLocalText).not.toHaveBeenCalled()
+  })
+
+  it('validates multi-select questions before settling and ignores unrelated questionnaire actions', async () => {
+    const f = await fixture()
+    const pending = f.request({ questions: [{ id: 'multi', question: 'Pick one or more', multiSelect: true, options: [{ label: 'One' }, { label: 'Two' }] }] })
+    const entry = f.ctx.mayflyOverlays.list()[0]!
+    const emptySubmit = await entry.events.prepare({
+      kind: 'submit', pagePath: [], controlId: 'submit',
+      submission: { actionId: 'answer', draftRevision: 0, source: entry.source, forms: [], selections: [{ pagePath: [], controlId: 'options', selectedIds: [] }] },
+    }, { surfaceId: entry.id, revision: entry.revision, source: entry.source, operationId: 'empty-multi', signal: new AbortController().signal, report: vi.fn() })
+    expect(emptySubmit.reply).toEqual({ kind: 'failed', message: 'Select at least one option' })
+    const unrelated = await entry.events.prepare({
+      kind: 'activate', pagePath: [], controlId: 'options', actionId: 'unrelated',
+    }, { surfaceId: entry.id, revision: entry.revision, source: entry.source, operationId: 'unrelated', signal: new AbortController().signal, report: vi.fn() })
+    expect(unrelated.reply).toEqual({ kind: 'completed' })
+    f.model().updateChoice({ pagePath: [], controlId: 'options' }, { kind: 'select', ids: ['1'] })
+    f.model().invoke('questions.next.multi')
+    await expect(pending).resolves.toEqual({ answers: [{ id: 'multi', selected: ['Two'] }] })
   })
 
   it('keeps an unchanged connection and topology snapshot from retiring a pending waterfall', async () => {

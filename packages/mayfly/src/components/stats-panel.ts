@@ -2,8 +2,8 @@
  * The stats panel: four tabs over one `compose.statusPage`. Session is the live session as aligned rows; Account is the
  * provider of the current model (its key or sign-in, balance and links, read-only); History is the
  * activity heatmap (the weeks that fit), the date range, two columns of figures, and the token line; Models is the
- * tokens and cost per day as stacked columns, one colour per model, beside each model's share. The panel has no buttons: `r` cycles the range
- * (refreshes on Session), `w` switches the workspace scope, `c` copies the summary. Every text is final (translated by
+ * tokens and cost per day as stacked columns, one colour per model, beside each model's share. The panel has no buttons: `d` cycles the range,
+ * `r` refreshes on every tab, `w` switches the workspace scope, `c` copies the summary. Every text is final (translated by
  * the command that publishes the facts).
  *
  * @module components/stats-panel
@@ -153,22 +153,26 @@ const status = (facts: StatsIndexFacts): MayflyUiNode[] => [
   ...facts.note === undefined ? [] : [ui.richText([{ text: facts.note, tone: 'muted' }], { overflow: 'truncate' })],
 ]
 
-function keysNode(id: string, keys: StatsKeys): MayflyUiNode {
+function keysNode(id: string, keys: StatsKeys, refresh: string): MayflyUiNode {
   return ui.actions({ id, items: [
-    { id: 'range', label: keys.range, key: 'r', hidden: true },
+    { id: 'range', label: keys.range, key: 'd', hidden: true },
     { id: 'workspace', label: keys.workspace, key: 'w', hidden: true },
+    { id: 'refresh', label: refresh, semantic: 'refresh', hidden: true },
     { id: 'copy', label: keys.copy, semantic: 'copy', hidden: true },
   ] })
 }
 
-function sessionPage(facts: SessionTabFacts): MayflyUiNode {
+function sessionPage(facts: SessionTabFacts, copy: string): MayflyUiNode {
   return scrolled('stats-session-scroll', facts.unavailable === undefined
     ? ui.stack.column([
       ui.child(ui.fields(facts.rows)),
       ...facts.byModel.length === 0 ? [] : [ui.child(ui.spacer()), ...facts.byModelTitle === undefined ? [] : [ui.child(ui.richText([{ text: facts.byModelTitle, styles: ['strong'] }]))], ui.child(ui.fields(facts.byModel))],
     ])
     : ui.text(facts.unavailable, { tone: 'danger', overflow: 'wrap' }),
-  ui.actions({ id: 'stats-keys-session', items: [{ id: 'refresh', label: facts.refresh, semantic: 'refresh', hidden: true }] }))
+  ui.actions({ id: 'stats-keys-session', items: [
+    { id: 'refresh', label: facts.refresh, semantic: 'refresh', hidden: true },
+    { id: 'copy', label: copy, semantic: 'copy', hidden: true },
+  ] }))
 }
 
 function heatmap(facts: HistoryTabFacts, variant: HeatmapVariant): MayflyUiNode {
@@ -205,21 +209,23 @@ const PAGE_HEIGHTS = [
  * A tab page: the content in a viewport of at most the panel's page height that scrolls beyond it, the hidden keys beside
  * it. The panel keeps one height whichever tab is on show: core pads every page to the tallest (its tab-page hold).
  */
-function scrolled(id: string, content: MayflyUiNode, keys?: MayflyUiNode): MayflyUiNode {
+function scrolled(id: string, content: MayflyUiNode, keys: MayflyUiNode): MayflyUiNode {
   return ui.stack.column([
     ...PAGE_HEIGHTS.map(({ height, ...when }) => ui.child(ui.scroll(content, { id, height, expandedHeight: height, fit: true, scrollbar: true }), { when })),
-    ...keys === undefined ? [] : [ui.child(keys)],
+    ui.child(keys),
   ])
 }
 
-function accountPage(facts: AccountTabFacts): MayflyUiNode {
+function accountPage(facts: AccountTabFacts, refresh: string): MayflyUiNode {
   return scrolled('stats-account-scroll', ui.stack.column([
     ui.child(ui.fields(facts.rows)),
     ...status(facts).map(node => ui.child(node)),
-  ]))
+  ]), ui.actions({ id: 'stats-keys-account', items: [
+    { id: 'refresh', label: refresh, semantic: 'refresh', hidden: true },
+  ] }))
 }
 
-function historyPage(facts: HistoryTabFacts): MayflyUiNode {
+function historyPage(facts: HistoryTabFacts, refresh: string): MayflyUiNode {
   const variants = [...facts.variants].sort((a, b) => b.minWidth - a.minWidth)
   return scrolled('stats-history-scroll', ui.stack.column([
     ...variants.map((variant, index) => ui.child(heatmap(facts, variant), {
@@ -230,7 +236,7 @@ function historyPage(facts: HistoryTabFacts): MayflyUiNode {
     ui.child(ui.spacer(), { when: ROOMY }),
     ...facts.empty === undefined ? figures(facts) : [ui.child(ui.text(facts.empty, { tone: 'muted', overflow: 'wrap' }))],
     ...status(facts).map(node => ui.child(node)),
-  ]), keysNode('stats-keys-history', facts.keys))
+  ]), keysNode('stats-keys-history', facts.keys, refresh))
 }
 
 function modelBlock(model: ModelBlock): MayflyUiNode {
@@ -264,7 +270,7 @@ function charts(facts: ModelsTabFacts): MayflyUiChild[] {
   ]
 }
 
-function modelsPage(facts: ModelsTabFacts): MayflyUiNode {
+function modelsPage(facts: ModelsTabFacts, refresh: string): MayflyUiNode {
   const pairs: ModelBlock[][] = []
   for (let index = 0; index < facts.models.length; index += 2) pairs.push(facts.models.slice(index, index + 2))
   return scrolled('stats-models-scroll', ui.stack.column([
@@ -276,12 +282,12 @@ function modelsPage(facts: ModelsTabFacts): MayflyUiNode {
       ...facts.models.map(model => ui.child(modelBlock(model), { when: { maxWidth: TWO_COLUMNS_FROM - 1 } })),
     ] : [ui.child(ui.text(facts.empty, { tone: 'muted', overflow: 'wrap' }))],
     ...status(facts).map(node => ui.child(node)),
-  ]), keysNode('stats-keys-models', facts.keys))
+  ]), keysNode('stats-keys-models', facts.keys, refresh))
 }
 
 /**
  * The stats surface.
- * @param facts - the three tabs' facts.
+ * @param facts - the four tabs' facts.
  * @returns the overlay surface.
  */
 export function StatsPanel(facts: StatsFacts): MayflySurfaceNode {
@@ -295,10 +301,10 @@ export function StatsPanel(facts: StatsFacts): MayflySurfaceNode {
       { id: 'models', label: facts.tabs.models },
     ] },
     pages: {
-      session: sessionPage(facts.session),
-      account: accountPage(facts.account),
-      history: historyPage(facts.history),
-      models: modelsPage(facts.models),
+      session: sessionPage(facts.session, facts.history.keys.copy),
+      account: accountPage(facts.account, facts.session.refresh),
+      history: historyPage(facts.history, facts.session.refresh),
+      models: modelsPage(facts.models, facts.session.refresh),
     },
   }) })
 }

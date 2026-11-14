@@ -164,6 +164,7 @@ describe('reference Goal status actions', () => {
     const f = await fixture()
     const node = JSON.stringify(f.node())
     expect(node).toContain('goal-pause:1'); expect(node).toContain('Clear the goal?')
+    expect(node).toContain('"id":"goal-clear:1","label":"clear","hidden":true,"semantic":"delete"')
     expect(node).not.toContain('goal-complete'); expect(node).not.toContain('Maximum rounds')
     expect(await f.dispatch(activated('goal-edit:1'))).toEqual({ kind: 'completed' })
     expect(f.editPrompt).toHaveBeenCalledWith('/goal edit Finish the actual task', expect.any(Function))

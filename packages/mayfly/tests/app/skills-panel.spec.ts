@@ -6,7 +6,7 @@ import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
 import { MayflyComponentsService, type MayflyComponentsDeps } from '../../src/core/components.ts'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import type { MayflySemanticColors } from '../../src/core/types.ts'
-import type { MayflyUiActionEvent, MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
+import type { MayflyUiActionEvent, MayflyUiNode, MayflyUiObservationEvent } from '@ephemeral-ai/mayfly-ui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EditorSkills } from '../../src/app/editor/skills.ts'
 import type { MayflyHostRemote, MayflySkillCatalog } from '../../src/hosts/host-contract.ts'
@@ -220,6 +220,17 @@ describe('shared native skills browser', () => {
   it('keeps a wide selection in the shared browser and ignores unrelated actions', async () => {
     const f = await fixture()
     await f.panel.show()
+    const overlay = f.ctx.mayflyOverlays.list()[0]!
+    const observe = (event: MayflyUiObservationEvent) => overlay.definition.onEvent!.observe!(event, {} as never)
+    observe({ kind: 'tab-change', controlId: 'skills', tabId: 'all', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'other', itemId: 'publish', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'skills', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'skills', itemId: 'review', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'skills', itemId: 'missing', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'skills', itemId: 'publish', pagePath: [] })
+    expect(f.text()).toContain('Publish a release')
+    observe({ kind: 'focus-change', controlId: 'skills-narrow', itemId: 'review', pagePath: [] })
+    expect(f.text()).toContain('Use after an implementation is ready')
     const selected = await f.action({ kind: 'selection-accept', controlId: 'skills', selectedIds: ['review'], pagePath: [] })
     expect(selected).toMatchObject({ reply: { kind: 'completed' } })
     expect(f.text()).toContain('"title":"Skills"')
@@ -229,6 +240,9 @@ describe('shared native skills browser', () => {
     expect(unrelated).toMatchObject({ reply: { kind: 'completed' } })
     expect(f.text()).toBe(before)
     expect(f.host.listSkills).toHaveBeenCalledOnce()
+    f.select(wire('two').selected)
+    observe({ kind: 'focus-change', controlId: 'skills', itemId: 'publish', pagePath: [] })
+    expect(f.text()).toBe(before)
   })
 
   it('fences an initial list result after explicit close or a same-id Host replacement', async () => {

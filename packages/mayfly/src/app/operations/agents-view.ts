@@ -143,7 +143,10 @@ class RemoteAgentsViewController {
     if (this.disposed || context.signal.aborted) return { kind: 'cancelled' }
     if (event.kind === 'selection-accept' && event.controlId === AGENTS_VIEW_LIST_ID) {
       const id = event.selectedIds[0]
-      return id === undefined ? { kind: 'completed' } : await this.seam.open(id, context.signal)
+      if (id === undefined) return { kind: 'completed' }
+      const reply = await this.seam.open(id, context.signal)
+      if (reply.kind === 'completed') this.options.screen.leaveViews()
+      return reply
     }
     if (event.kind !== 'activate' || event.actionId !== AGENTS_VIEW_STOP_ID) return { kind: 'completed' }
     const id = event.inputs?.selections?.find(selection => selection.controlId === AGENTS_VIEW_LIST_ID)?.selectedIds[0]

@@ -71,7 +71,7 @@ export type GoalVerb = 'resume' | 'pause' | 'edit' | 'clear'
 
 /**
  * The `/goal` subcommands as single letters, none drawn as a button: `r` resume (a goal that waits: paused, blocked, or
- * active but disarmed, while rounds remain), `p` pause (an armed one), `e` edit (the objective, in the prompt), and `c`
+ * active but disarmed, while rounds remain), `p` pause (an armed one), `e` edit (the objective, in the prompt), and `x`
  * clear (behind the shared Yes/No). The hint row names the ones that apply.
  * @param goal - the goal the panel shows.
  * @param t - translator for the words.
@@ -87,14 +87,21 @@ function goalKeys(goal: Shown, t: MayflyTranslate): MayflyUiNode {
       ...resumable ? [keyed('resume', 'r', t('resume'))] : [],
       ...!waiting ? [keyed('pause', 'p', t('pause'))] : [],
       keyed('edit', 'e', t('edit')),
-      { ...keyed('clear', 'c', t('clear')), confirm: { title: t('Clear the goal?'), detail: t('Its history stays in the session log.'), confirmLabel: t('Clear'), tone: 'danger' } },
+      {
+        id: actionId('clear', goal.revision),
+        label: t('clear'),
+        hidden: true,
+        semantic: 'delete',
+        hintLabel: t('clear'),
+        confirm: { title: t('Clear the goal?'), detail: t('Its history stays in the session log.'), confirmLabel: t('Clear'), tone: 'danger' },
+      },
     ],
   })
 }
 
 /**
  * The panel: the whole objective and a blocked goal's code and reason, in the fixed-length scroll every item shares, with
- * no heading, count, or time, and the goal's keys (`r`, `p`, `e`, `c`) beside the scroll. There is no
+ * no heading, count, or time, and the goal's keys (`r`, `p`, `e`, `x`) beside the scroll. There is no
  * panel once the goal has completed.
  * @param state - the goal.
  * @param t - translator for the words.

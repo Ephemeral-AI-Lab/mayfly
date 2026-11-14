@@ -51,7 +51,7 @@ export class RemotePreferencesController extends RemoteFeatureController {
       keymap?.applyOverrides(resolved.keybindings)
       const language = remoteProperty(mayfly.value, 'language')
       const theme = remoteProperty(mayfly.value, 'theme')
-      if (typeof language === 'string' && REMOTE_LANGUAGES.some(option => option.id === language)) this.context.presentation.setLocale(language)
+      if (typeof language === 'string' && (language === 'system' || REMOTE_LANGUAGES.some(option => option.id === language))) this.context.presentation.setLocale(language)
       const defaultChanged = typeof theme === 'string' && (this.lastHostTheme?.client !== client || this.lastHostTheme.theme !== theme)
       const themeChanged = defaultChanged && theme !== this.context.presentation.snapshot.theme
       if (themeChanged && this.context.presentation.themes.some(option => option.key === theme)) {
@@ -168,7 +168,7 @@ export class RemotePreferencesController extends RemoteFeatureController {
       this.context.presentation.setLocale(locale)
       if (client === undefined) return
       await this.persist(client, 'mayfly', [{ op: 'set', path: ['language'], value: locale }], operation?.signal)
-      if (operation?.valid()) await this.persist(client, 'locale', [{ op: 'set', path: ['preference'], value: locale }], operation?.signal)
+      if (operation?.valid()) await this.persist(client, 'locale', [locale === 'system' ? { op: 'unset', path: ['preference'] } : { op: 'set', path: ['preference'], value: locale }], operation?.signal)
     } finally { operation?.dispose() }
   }
 

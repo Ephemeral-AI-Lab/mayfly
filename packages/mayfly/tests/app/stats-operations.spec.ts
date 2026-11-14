@@ -135,8 +135,13 @@ describe('rc.2 Remote statistics', () => {
     f.copy.mockResolvedValueOnce('osc52')
     expect(await f.act('copy')).toMatchObject({ kind: 'completed', feedback: { message: 'copied the stats summary via terminal escape sequence (unverified)' } })
     expect(f.copy.mock.calls.at(-1)![0]).toContain('Sessions: 1')
+    expect(await f.act('refresh')).toMatchObject({ kind: 'accepted' }); await tick()
     f.tab('models'); await tick(); await f.act('copy'); expect(f.copy.mock.calls.at(-1)![0]).toContain('p/m')
-    f.tab('account'); expect(f.render(f.panel().options.view()).join('\n')).toContain('Provider')
+    expect(await f.act('refresh')).toMatchObject({ kind: 'accepted' }); await tick()
+    f.tab('account'); await tick(); expect(f.render(f.panel().options.view()).join('\n')).toContain('Provider')
+    const accountCalls = seams.account.mock.calls.length
+    expect(await f.act('refresh')).toMatchObject({ kind: 'accepted' }); await tick()
+    expect(seams.account).toHaveBeenCalledTimes(accountCalls + 1)
     f.tab('session'); await f.act('copy'); expect(f.copy.mock.calls.at(-1)![0]).toContain('Working directory: ~/work')
   })
 

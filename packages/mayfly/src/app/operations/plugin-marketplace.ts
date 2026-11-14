@@ -442,6 +442,7 @@ function createMarketplace(context: RemoteOperationsContext, client: HostClient)
     const panelSignal = AbortSignal.any([signal, owner.signal, lifetime.signal])
     let activeTab: MarketTab = initialTab
     let groupMode: GroupMode = 'category'
+    let namedId = options.focusId
     const focused: Partial<Record<MarketTab, string>> = {}
     if (options.focusId !== undefined) focused[initialTab] = options.focusId
     let narrow: 'list' | 'detail' = options.detail === true ? 'detail' : 'list'
@@ -473,15 +474,15 @@ function createMarketplace(context: RemoteOperationsContext, client: HostClient)
       const tabs = MARKET_TABS.map(tab => tabFacts(e, all, tab, groupMode, focusRequest?.tab === tab ? focusRequest : undefined))
       const ordered = groupRows(tabRows(all, activeTab), groupMode)
       const row = ordered.find(item => item.id === focused[activeTab]) ?? ordered[0]
-      // A named row may live outside the active tab's visible rows; show it when the caller names one.
-      const named = options.focusId === undefined ? undefined : findRow(options.focusId)
+      // A named row may live outside the active tab's visible rows until focus or tab navigation moves on.
+      const named = namedId === undefined ? undefined : findRow(namedId)
       const shown = named ?? row
       return PluginMarketplace({
         title, subtitle: subtitle(catalog), tabs, activeTab,
         detail: shown === undefined ? undefined : detailFacts(e, shown, shown.entry === undefined ? undefined : sources.get(shown.entry.id)),
         noDetail: t('No plugin selected'),
         detailHeight: detailRows(),
-        focusedRowId: row?.id,
+        focusedRowId: named !== undefined ? (ordered.some(item => item.id === named.id) ? named.id : undefined) : row?.id,
         narrow,
         escapeLabel: narrow === 'detail' && columns() < MARKET_BREAKPOINT ? 'back' : 'close',
         keys: {
@@ -532,6 +533,7 @@ function createMarketplace(context: RemoteOperationsContext, client: HostClient)
     }
 
     const activeRowId = (): string | undefined => {
+      if (namedId !== undefined) return rows().find(item => item.id === namedId)?.id
       const ordered = groupRows(tabRows(rows(), activeTab), groupMode)
       return ordered.find(item => item.id === focused[activeTab])?.id ?? ordered[0]?.id
     }
@@ -551,12 +553,20 @@ function createMarketplace(context: RemoteOperationsContext, client: HostClient)
       observe: (event: MayflyUiObservationEvent) => {
           if (event.kind === 'tab-change') {
             const tab = MARKET_TABS.find(id => id === event.tabId)
-            if (tab !== undefined && tab !== activeTab) { activeTab = tab; narrow = 'list'; publish() }
+            if (tab !== undefined && (tab !== activeTab || namedId !== undefined)) {
+              namedId = undefined
+              activeTab = tab
+              narrow = 'list'
+              publish()
+            }
           } else if (event.kind === 'focus-change' && event.itemId !== undefined) {
             const tab = MARKET_TABS.find(id => listId(id) === event.controlId)
-            if (tab !== undefined && focused[tab] !== event.itemId) {
+            if (tab !== undefined && (focused[tab] !== event.itemId || (tab === activeTab && namedId !== undefined))) {
               focused[tab] = event.itemId
-              if (tab === activeTab) publish()
+              if (tab === activeTab) {
+                namedId = undefined
+                publish()
+              }
             }
           }
         },
@@ -574,6 +584,7 @@ function createMarketplace(context: RemoteOperationsContext, client: HostClient)
           if (event.kind === 'selection-accept') {
             const selected = event.selectedIds[0] === undefined ? undefined : findRow(event.selectedIds[0])
             if (selected !== undefined) {
+              namedId = undefined
               focused[activeTab] = selected.id
               narrow = 'detail'
               publish()

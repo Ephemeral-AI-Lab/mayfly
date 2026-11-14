@@ -23,13 +23,16 @@ export function questionnaireView(questions: Questions, t: MayflyTranslate, rema
 
 export function questionnaireAnswer(questions: Questions, event: MayflyUiEvent): QuestionAnswer | undefined {
   if (event.kind !== 'submit') return undefined
-  return { answers: questions.map(question => {
+  const answers: QuestionAnswer['answers'][number][] = []
+  for (const question of questions) {
     const path = pathOf(questions, question.id)
     const selection = event.submission.selections?.find(entry => entry.controlId === QUESTION_LIST && entry.pagePath.length === path.length && entry.pagePath.every((segment, index) => segment.controlId === path[index]!.controlId && segment.itemId === path[index]!.itemId))
     const ids = selection?.selectedIds ?? []
     const custom = selection?.inputs?.[QUESTION_OTHER]
-    const typed = typeof custom === 'string' && custom.length > 0
+    const typed = typeof custom === 'string' && custom.trim().length > 0
     const selected = (question.options ?? []).filter((_, index) => ids.includes(String(index))).map(option => option.label)
-    return { id: question.id, selected: typed && question.multiSelect !== true ? [] : selected, ...typed ? { custom } : {} }
-  }) }
+    if (question.multiSelect === true && (question.options?.length ?? 0) > 0 && selected.length === 0 && !typed) return undefined
+    answers.push({ id: question.id, selected: typed && question.multiSelect !== true ? [] : selected, ...typed ? { custom } : {} })
+  }
+  return { answers }
 }

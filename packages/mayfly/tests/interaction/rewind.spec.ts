@@ -74,6 +74,7 @@ describe('rewindNode', () => {
     expect(node).toContain('↳ Second response · rewinds 2 messages')
     expect(node).toContain('rewinds 1 message')
     expect(node).toContain('The original session stays available in /sessions.')
+    expect(node).toContain('"filterMode":"slash"')
     expect(node).toContain('"selectedIds":["10"]')
     expect(JSON.stringify(rewindNode([]))).toContain('"selectedIds":[]')
   })

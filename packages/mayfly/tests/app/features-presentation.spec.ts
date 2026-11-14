@@ -73,6 +73,8 @@ describe('Remote local presentation lifecycle', () => {
     expect(listener).toHaveBeenCalledTimes(2)
     test.presentation.setLocale('zh')
     expect(test.locale.setPreference).toHaveBeenCalledWith('zh')
+    test.presentation.setLocale('system')
+    expect(test.locale.setPreference).toHaveBeenCalledWith(undefined)
     test.presentation.dispose()
     test.presentation.dispose()
     expect(test.offLocale).toHaveBeenCalledOnce()

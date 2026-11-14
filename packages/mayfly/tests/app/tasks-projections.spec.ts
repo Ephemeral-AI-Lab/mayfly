@@ -194,6 +194,9 @@ describe('native Schedule reads and observations', () => {
     expect(JSON.stringify(f.status())).toContain('Reminders 1')
     await f.run('schedule'); await tick()
     expect(panelText(f)).toContain('Reminders')
+    expect(panelText(f)).toContain('"escapeLabel":"close"')
+    expect(panelText(f)).toContain('"acceptVerb":"none"')
+    expect(panelText(f)).toContain('"id":"refresh"')
     expect(f.panels.at(-1)!.options.isCurrent()).toBe(true)
     const refreshes = f.panels.at(-1)!.refresh.mock.calls.length
     await vi.advanceTimersByTimeAsync(1_000)

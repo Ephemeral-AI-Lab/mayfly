@@ -24,6 +24,7 @@ export async function questionFixture() {
   const ctx = new Context()
   const provider = await ctx.plugin({ name: 'question-test-ui', apply: uiProvider })
   const front = await ctx.plugin(frontend)
+  let frontStopped = false
   ctx.mayflyLocale.setPreference('en')
   const topology = new Set<() => void>(), states = new Set<() => void>(), locales = new Set<() => void>()
   let listener!: QuestionListener
@@ -61,8 +62,9 @@ export async function questionFixture() {
   } as unknown as SessionBinding
   let attached: readonly HostClient[] = [client]
   let selection: RemoteFeatureSelection | undefined = { client, binding, ref: { host: client.key, sessionId: scope } }
+  const screen = { suspend: vi.fn(async <T>(run: () => Promise<T>) => await run()) }
   const options = {
-    ctx, screen: {}, components: fakeMayflyComponents(), colors: plainColors(),
+    ctx, screen, components: fakeMayflyComponents(), colors: plainColors(),
     hosts: { list: () => attached, current: () => selection, subscribe: (callback: () => void) => { topology.add(callback); return () => { topology.delete(callback) } } },
     t: (key: string, values?: Readonly<Record<string, string | number>>) => key.replace(/\{(\w+)\}/gu, (_match, name: string) => String(values?.[name] ?? `{${name}}`)),
     notice: { set: vi.fn() }, subscribeLocale: (callback: () => void) => { locales.add(callback); return () => { locales.delete(callback) } },
@@ -85,7 +87,7 @@ export async function questionFixture() {
   }
   const notify = () => { for (const callback of [...topology]) callback() }
   return {
-    ctx, options, client, binding, questions, inbox, session, topology, states, locales, offRequest, waits, decisionWaits, plans, attachWait, answer, next, request, model, submit, dispose, notify,
+    ctx, options, screen, client, binding, questions, inbox, session, topology, states, locales, offRequest, waits, decisionWaits, plans, attachWait, answer, next, request, model, submit, dispose, notify,
     scope: (next: SessionId | undefined) => { scope = next },
     setSelection: (value: RemoteFeatureSelection | undefined) => { selection = value; notify() },
     deselect: () => { selection = undefined; notify() },
@@ -94,7 +96,8 @@ export async function questionFixture() {
     detach: () => { attached = []; selection = undefined; notify() },
     reconnect: () => { generation += 1; for (const callback of [...states]) callback() },
     locale: (locale: 'zh' | 'en') => { ctx.mayflyLocale.setPreference(locale); for (const callback of [...locales]) callback() },
-    cleanup: async () => { dispose(); for (const wait of waits) wait.dispose(); await front.dispose(); await provider.dispose(); await ctx.fiber.dispose() },
+    stopFrontend: async () => { if (!frontStopped) { frontStopped = true; await front.dispose() } },
+    cleanup: async () => { dispose(); for (const wait of waits) wait.dispose(); if (!frontStopped) await front.dispose(); await provider.dispose(); await ctx.fiber.dispose() },
   }
 }
 

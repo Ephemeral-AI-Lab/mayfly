@@ -77,29 +77,39 @@ export class EditorSkillsPanel {
     const handle = this.options.ctx.mayflyOverlays.open({
       id: 'mayfly.skills', presentation: 'editor', capturing: true, dismissal: 'discard',
       scope: { kind: 'session', sessionId: selected.ref.sessionId },
-      onEvent: { action: async (event, context) => {
-        if (context.signal.aborted || !isCurrent()) return { kind: 'cancelled', dismiss: true }
-        if (event.kind === 'dismiss') {
-          if (detailMode) { detailMode = false; refresh(); return { kind: 'completed', dismiss: false } }
-          this.close()
-          this.options.restoreFocus()
-          return { kind: 'completed' }
-        }
-        if (event.kind === 'selection-accept' && (event.controlId === 'skills' || event.controlId === 'skills-narrow')) {
-          const name = event.selectedIds[0]
-          if (name === undefined || !this.options.skills.list().some(skill => skill.name === name)) return { kind: 'cancelled' }
-          focused = name
-          if (event.controlId === 'skills-narrow') detailMode = true
+      onEvent: {
+        observe: event => {
+          if (!isCurrent() || event.kind !== 'focus-change') return
+          if (event.controlId !== 'skills' && event.controlId !== 'skills-narrow') return
+          if (event.itemId === undefined || event.itemId === focused) return
+          if (!this.options.skills.list().some(skill => skill.name === event.itemId)) return
+          focused = event.itemId
           refresh()
-          return { kind: 'completed' }
-        }
-        if (event.kind === 'activate' && event.actionId === 'refresh') {
-          await this.options.skills.refresh(AbortSignal.any([lifetime.signal, context.signal]))
+        },
+        action: async (event, context) => {
           if (context.signal.aborted || !isCurrent()) return { kind: 'cancelled', dismiss: true }
-          refresh()
-        }
-        return { kind: 'completed' }
-      } },
+          if (event.kind === 'dismiss') {
+            if (detailMode) { detailMode = false; refresh(); return { kind: 'completed', dismiss: false } }
+            this.close()
+            this.options.restoreFocus()
+            return { kind: 'completed' }
+          }
+          if (event.kind === 'selection-accept' && (event.controlId === 'skills' || event.controlId === 'skills-narrow')) {
+            const name = event.selectedIds[0]
+            if (name === undefined || !this.options.skills.list().some(skill => skill.name === name)) return { kind: 'cancelled' }
+            focused = name
+            if (event.controlId === 'skills-narrow') detailMode = true
+            refresh()
+            return { kind: 'completed' }
+          }
+          if (event.kind === 'activate' && event.actionId === 'refresh') {
+            await this.options.skills.refresh(AbortSignal.any([lifetime.signal, context.signal]))
+            if (context.signal.aborted || !isCurrent()) return { kind: 'cancelled', dismiss: true }
+            refresh()
+          }
+          return { kind: 'completed' }
+        },
+      },
     }, view())
     this.handle = handle
     const offSkills = this.options.skills.subscribe(refresh)

@@ -198,16 +198,33 @@ describe('native settings projections', () => {
 })
 
 describe('labelled settings options', () => {
-  it('labels theme and startup options through their translators instead of raw values', () => {
-    const schema = Schema.object({ theme: Schema.union(['auto', 'light']), startup: Schema.union(['splash', 'conversation']) })
+  it('labels theme, startup, and language options through their translators instead of raw values', () => {
+    const schema = Schema.object({
+      theme: Schema.union(['auto', 'light']),
+      startup: Schema.union(['splash', 'conversation']),
+      language: Schema.union(['system', 'en', 'zh']),
+    })
     const t = (key: string): string => `[${key}]`
     const projection = settingsProjection({
       ns: 'mayfly' as never, revision: 0, applies: 'live', autoGenerate: false,
-      schema: schema.toJSON(), value: { theme: 'auto', startup: 'splash' },
+      schema: schema.toJSON(), value: { theme: 'auto', startup: 'splash', language: 'fr' },
     }, true, {}, t)
     const theme = projection.bindings.get(settingsField('theme').fieldId)!.field
     expect('options' in theme ? theme.options : []).toEqual(expect.arrayContaining([{ id: '"auto"', label: '[Auto]' }]))
     const startup = projection.bindings.get(settingsField('startup').fieldId)!.field
     expect('options' in startup ? startup.options : []).toEqual(expect.arrayContaining([{ id: '"splash"', label: '[Splash]' }]))
+    const language = projection.bindings.get(settingsField('language').fieldId)!.field
+    expect('options' in language ? language.options : []).toEqual([
+      { id: '"system"', label: '[Auto]' },
+      { id: '"en"', label: 'English' },
+      { id: '"zh"', label: '简体中文' },
+      { id: '"fr"', label: 'fr' },
+    ])
+    const customLangSchema = Schema.object({ language: Schema.union(['system', 'en', 'zh', 'de']) })
+    const customLang = settingsProjection({
+      ns: 'mayfly' as never, revision: 0, applies: 'live', autoGenerate: false,
+      schema: customLangSchema.toJSON(), value: { language: 'system' },
+    }, true, {}, t).bindings.get(settingsField('language').fieldId)!.field
+    expect('options' in customLang ? customLang.options : []).toContainEqual({ id: '"de"', label: 'de' })
   })
 })

@@ -21,7 +21,7 @@ function terminal(attempt: AccountPanelAttempt): boolean {
 }
 
 /** The one-line outcome of a finished attempt; the platform error code picks the reason. */
-function outcomeText(attempt: AccountPanelAttempt, t: (key: string) => string): string {
+export function accountOutcomeText(attempt: AccountPanelAttempt, t: (key: string) => string): string {
   if (attempt.phase === 'cancelled') return t('Sign-in cancelled')
   if (attempt.phase === 'expired' || attempt.errorCode === 'expired') return t('The sign-in link expired — try again')
   if (attempt.errorCode === 'network' || attempt.errorCode === 'no-response') return t('Could not reach DeepSeek — check the connection and try again')
@@ -70,7 +70,8 @@ export function buildAccountPanel(
   const linked = live && attempt.authorizeUrl !== undefined
   // A cancelled, expired or failed attempt is over: sign-in is offered again.
   const retry = attempt !== null && !live && attempt.phase !== 'succeeded'
-  const frame = (child: MayflyUiNode): MayflyUiNode => panel({ title: t('DeepSeek Account'), escapeLabel: 'back', body: child })
+  const escapeLabel = live && options.pasteOpen === true && options.focusPaste !== true ? 'back' : 'close'
+  const frame = (child: MayflyUiNode): MayflyUiNode => panel({ title: t('DeepSeek Account'), escapeLabel, body: child })
 
   if (live) {
     const left = attempt.expiresAt === undefined ? undefined : attempt.expiresAt - options.now
@@ -115,7 +116,7 @@ export function buildAccountPanel(
   }
 
   return frame(ui.stack.column([
-    ...retry ? [ui.text(outcomeText(attempt, t), { tone: 'warning' }), ui.spacer()] : [],
+    ...retry ? [ui.text(accountOutcomeText(attempt, t), { tone: 'warning' }), ui.spacer()] : [],
     ui.text(canSignIn
       ? t('Sign in with your DeepSeek account — models are billed to it and need no API key.')
       : t('Sign in from a DeepSeek Harness Desktop or Web host on this machine — the stored login is shared across hosts. Account models then need no API key.'), { tone: 'muted' }),

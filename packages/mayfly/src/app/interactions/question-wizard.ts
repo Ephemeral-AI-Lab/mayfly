@@ -45,7 +45,7 @@ function body(question: QuestionFacts, stepId: string, labels: QuestionLabels): 
     ...question.detail === undefined ? [] : [ui.scroll(ui.markdown(question.detail), { scrollbar: true })],
     ui.list({
       id: QUESTION_LIST, role: 'choose', autofocus: true, selectedIds: [], items,
-      numbered: options.length > 0, ...multiple ? { mode: 'multiple' as const, marks: true } : {},
+      numbered: options.length > 0, ...multiple ? { mode: 'multiple' as const, marks: true, minSelected: 1 } : {},
       acceptActionId: wizardNext(QUESTION_WIZARD, stepId),
     }),
   ])

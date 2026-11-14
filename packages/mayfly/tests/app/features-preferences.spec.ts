@@ -170,6 +170,13 @@ describe('Remote reference theme and language pickers', () => {
       [test.client, 'mayfly', [{ op: 'set', path: ['language'], value: 'zh' }], { descriptor: 7, fields: 'fields' }, expect.any(AbortSignal)],
       [test.client, 'locale', [{ op: 'set', path: ['preference'], value: 'zh' }], { descriptor: 7, fields: 'fields' }, expect.any(AbortSignal)],
     ])
+    test.settings.mutate.mockClear()
+    await test.controller.applyLocale(test.client, 'system')
+    expect(test.presentation.setLocale).toHaveBeenCalledWith('system')
+    expect(test.settings.mutate.mock.calls).toEqual([
+      [test.client, 'mayfly', [{ op: 'set', path: ['language'], value: 'system' }], { descriptor: 7, fields: 'fields' }, expect.any(AbortSignal)],
+      [test.client, 'locale', [{ op: 'unset', path: ['preference'] }], { descriptor: 7, fields: 'fields' }, expect.any(AbortSignal)],
+    ])
   })
 
   it('keeps local choices working with zero Hosts and refuses stale action or unknown rows', async () => {
@@ -283,6 +290,10 @@ describe('Host settings to Frontend readonly presentation bridge', () => {
     expect(test.keymap.applyOverrides).toHaveBeenCalledWith({ 'ui.copy': { keys: ['ctrl+k'] } })
     expect(test.presentation.applyTheme).toHaveBeenCalledWith('tide')
     expect(test.presentation.setLocale).toHaveBeenCalledWith('zh')
+    test.presentation.setLocale.mockClear()
+    test.setSettings({ writable: true, hasDocument: true, namespaces: [namespace('mayfly', { revision: 8, value: { language: 'system', theme: 'tide' } })] })
+    await test.controller.applyHostPreferences(test.client)
+    expect(test.presentation.setLocale).toHaveBeenCalledExactlyOnceWith('system')
     expect(test.settings.mutate).not.toHaveBeenCalled()
   })
 

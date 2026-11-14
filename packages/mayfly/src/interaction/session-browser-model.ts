@@ -32,7 +32,7 @@ export function SessionBrowser(facts: SessionBrowserFacts, t: MayflyTranslate): 
     ui.list({ id: 'sessions', role: 'browse', tree: facts.awaitingSearch, filterable: true, filterMode: 'slash', selectedIds: [], autofocus: !facts.globalSearch, items: facts.items, empty: ui.empty({ title: t(facts.busy ? 'Waiting for sessions…' : facts.globalSearch && facts.awaitingSearch ? 'Enter text to search all workspaces' : 'No sessions') }) }),
     ui.actions({ id: 'session-actions', items: [
       { id: 'search', label: 'Search contents', hintLabel: 'search', hidden: true, disabled: facts.busy, read: [{ pagePath: [], formId: 'content-search' }] },
-      { id: 'refresh', label: t('All sessions'), hintLabel: t('all sessions'), key: 'a', hidden: true, disabled: facts.busy },
+      { id: 'refresh', label: t('All sessions'), hintLabel: t('all sessions'), key: 'a', hidden: true, disabled: facts.busy || facts.globalSearch },
       { id: 'reload', label: t('Refresh'), hintLabel: t('refresh'), semantic: 'refresh', hidden: true, disabled: facts.busy },
       { id: 'search-all', label: t('Search all contents'), hintLabel: t('search all'), semantic: 'search', hidden: true, disabled: facts.busy },
     ] }),
