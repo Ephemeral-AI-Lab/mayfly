@@ -393,3 +393,26 @@ describe('ViewsLane keys', () => {
     expect(b.panel.target.invalidate).not.toHaveBeenCalled()
   })
 })
+
+describe('ViewsLane refresh before focus', () => {
+  it('refreshes the active view ahead of focusing it, on entering and on switching, and never on release', () => {
+    const { lane } = harness()
+    const order: string[] = []
+    const make = (id: string, priority: number) => {
+      const made = panel([`${id} body`])
+      Object.defineProperty(made.target, 'focused', { get: () => false, set: (value: boolean) => { order.push(`${id}.focused=${String(value)}`) } })
+      const registration = lane.register({ id, priority, summary: summary(id), refresh: () => { order.push(`${id}.refresh`) } })
+      registration.setPanel(made.component, made.target)
+    }
+    make('a', 1)
+    make('b', 2)
+    lane.enter('a')
+    expect(order).toEqual(['a.focused=false', 'a.refresh', 'a.focused=true'])
+    order.length = 0
+    lane.enter('b')
+    expect(order).toEqual(['a.focused=false', 'b.refresh', 'b.focused=true'])
+    order.length = 0
+    lane.leave()
+    expect(order).toEqual(['b.focused=false'])
+  })
+})

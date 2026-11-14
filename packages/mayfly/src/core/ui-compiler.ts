@@ -2743,14 +2743,18 @@ export class MayflyUiSurfaceRuntime {
     if (previous !== undefined && previous.state === state && previous.size === size) return previous.rows
     const cursor = state === undefined ? 0 : choiceVisiblePosition(state)
     const start = Math.max(0, Math.min(count - size, cursor - Math.floor(size / 2)))
-    const window = Array.from({ length: size }, (_, offset) => {
+    const window = Array.from({ length: size }, (_, offset): readonly VirtualListEntry[] => {
       const index = state === undefined ? start + offset : choiceVisibleIndex(state, start + offset)!
-      if (state !== undefined) return { index, position: start + offset, ...choiceRow(state, index), item: admittedListItem(node.items, index)! }
+      if (state !== undefined) {
+        // A hidden view's compiled node can trail its choice state until the recompile lands: rows it does not hold wait for it.
+        const item = admittedListItem(node.items, index)
+        return item === undefined ? [] : [{ index, position: start + offset, ...choiceRow(state, index), item }]
+      }
       // Without a frontend model the list is a plain roving list: rows open only as they were declared.
       const item = admittedListItem(node.items, index)!
       const always = item.bodyAlways === true
-      return { index, position: start + offset, item, depth: 0, last: false, expandable: !always && item.body !== undefined, open: always || (item.body !== undefined && item.expanded === true) }
-    })
+      return [{ index, position: start + offset, item, depth: 0, last: false, expandable: !always && item.body !== undefined, open: always || (item.body !== undefined && item.expanded === true) }]
+    }).flat()
     countWork(this.options?.counters, 'itemsWalked', window.length)
     this.listWindows.set(node, { state, size, rows: window })
     return window

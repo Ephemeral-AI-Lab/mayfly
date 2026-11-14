@@ -34,6 +34,11 @@ interface ViewContribution {
   readonly id: string
   readonly priority?: number
   readonly summary: ViewSummary | null
+  /**
+   * Bring the panel up to date with its owner's latest state. The lane calls it, synchronously, before the panel takes
+   * focus: a hidden view keeps its last compiled panel, and focusing that stale panel against newer state would fail.
+   */
+  readonly refresh?: () => void
 }
 
 /** One live view as the lane keeps it. */
@@ -47,6 +52,7 @@ interface ViewState {
   focusTarget: MayflyFocusable | null
   /** Paints the panel to learn its height with no clock armed, while another view is on show. */
   measure: PanelMeasure | undefined
+  readonly refresh: (() => void) | undefined
 }
 
 /** Paint a panel to learn its size: it arms no clock and leaves no mark (`MayflyUiSurfaceRuntime.measure`). */
@@ -208,6 +214,7 @@ export class ViewsLane implements MayflyViewsSource {
       panel: null,
       focusTarget: null,
       measure: undefined,
+      refresh: contribution.refresh,
     }
     this.views.set(state.id, state)
     this.changed()
@@ -381,6 +388,8 @@ export class ViewsLane implements MayflyViewsSource {
 
   /** Mirror the component's focus onto the active panel's focus target. */
   syncFocus(focused: boolean): void {
+    // Focus lands on a current panel: the compile a hidden view skipped happens before the panel takes it.
+    if (focused) this.activeView()?.refresh?.()
     const target = this.activeView()?.focusTarget
     if (target !== null && target !== undefined) target.focused = focused
   }

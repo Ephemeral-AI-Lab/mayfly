@@ -420,4 +420,46 @@ describe('views lane through the direct pane renderer', () => {
       await f.dispose()
     }
   })
+
+  describe('a hidden list that grew past its last compiled length', () => {
+    const rowsOf = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `row-${String(index)}`, label: `Agent ${String(index)}` }))
+    const listOf = (count: number) => (): MayflyUiNode => ui.stack.column([
+      ui.list({ id: 'members', role: 'browse', items: rowsOf(count), maxRows: 7, acceptVerb: 'open', autofocus: true }),
+    ])
+
+    it('compiles the current list before entering from the prompt takes focus', async () => {
+      const f = await fixture()
+      try {
+        let count = 7
+        const pane = f.register({ id: 'agents', placement: 'views', title: 'Agents', summary: item('Agents'), render: () => listOf(count)() })
+        await flush(8)
+        for (count = 8; count <= 60; count += 1) pane.refresh()
+        await flush(8)
+        expect(() => f.root.mayflyScreen.enterViews()).not.toThrow()
+        expect(f.runtime.surfaces.views.isEntered).toBe(true)
+        await flush(8)
+        expect(plain(lanePanel(f.root.mayflyScreen.views, 60)).join('\n')).toContain('Agent 0')
+      } finally { await f.dispose() }
+    })
+
+    it('compiles the current list before a switch between views focuses it', async () => {
+      const f = await fixture()
+      try {
+        let count = 7
+        const agents = f.register({ id: 'agents', placement: 'views', title: 'Agents', priority: 1, summary: item('Agents'), render: () => listOf(count)() })
+        f.register({ id: 'jobs', placement: 'views', title: 'Jobs', priority: 2, summary: item('Jobs'), render: actions('j', 'Open job') })
+        await flush(8)
+        expect(f.root.mayflyScreen.enterViews()).toBe(true)
+        press(f, RIGHT)
+        await flush(8)
+        expect(f.runtime.surfaces.views.active).toBe('jobs')
+        for (count = 8; count <= 60; count += 1) agents.refresh()
+        await flush(8)
+        expect(() => press(f, LEFT)).not.toThrow()
+        await flush(8)
+        expect(f.runtime.surfaces.views.active).toBe('agents')
+        expect(plain(lanePanel(f.root.mayflyScreen.views, 60)).join('\n')).toContain('Agent 0')
+      } finally { await f.dispose() }
+    })
+  })
 })

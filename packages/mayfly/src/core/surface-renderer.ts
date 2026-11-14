@@ -434,6 +434,7 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
         id: entry.id,
         ...(entry.definition.priority === undefined ? {} : { priority: entry.definition.priority }),
         summary: entry.summary!, // the service publishes null for a view without one
+        refresh: () => { if (record.renderedRevision !== record.interaction.revision) renderPane(record) },
       })
     }
     schedulePane(record)
