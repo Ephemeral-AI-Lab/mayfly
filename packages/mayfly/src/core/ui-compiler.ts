@@ -3034,6 +3034,8 @@ class CompiledSurface implements MayflyEditorShellComponent {
   private readonly root: Component
   private viewport: MayflyUiViewport
   private runtimeFailure: string | undefined
+  /** A failure of focus or input handling, shown by the next frame instead of ending the process. */
+  private inputFailure: string | undefined
   private readonly surfaceRuntime: MayflyUiSurfaceRuntime
   private readonly generation: number
   private readonly hintRowsFor: ((width: number) => string[]) | undefined
@@ -3091,9 +3093,26 @@ class CompiledSurface implements MayflyEditorShellComponent {
     this.frameResult = undefined
     this.surfaceRuntime.touch()
     if (!this.surfaceRuntime.current(this.generation)) return
-    this.surfaceRuntime.setFocused(value)
-    if (!value && this.editor !== undefined) this.editor.focused = false
-    reconcile(this.state)
+    try {
+      this.surfaceRuntime.setFocused(value)
+      if (!value && this.editor !== undefined) this.editor.focused = false
+      reconcile(this.state)
+    } catch (error) { this.fault(error) }
+  }
+
+  /**
+   * Keep a failure of focus or input inside this surface. Focus and keys arrive from the terminal's input callback, outside
+   * every frame's own guard, so an escaping error would end the whole frontend. The next frame shows the failure instead,
+   * like a failed paint, and the surface stays usable once the cause is gone.
+   * @param error - what the focus or input step threw.
+   * @returns the message the next frame shows.
+   */
+  private fault(error: unknown): string {
+    const message = renderFailure(error)
+    this.inputFailure = message
+    this.frameResult = undefined
+    this.surfaceRuntime.touch()
+    return message
   }
 
   hasControls(): boolean {
@@ -3109,7 +3128,9 @@ class CompiledSurface implements MayflyEditorShellComponent {
    */
   private reportFocusMove(): void {
     const interaction = this.surfaceRuntime.interaction
-    const active = this.state.controls()[this.state.lastIndex]
+    // This read runs after the frame's own guard, and that frame walked the same controls: it already showed the failure.
+    let active: ControlDescriptor | undefined
+    try { active = this.state.controls()[this.state.lastIndex] } catch { return }
     if (interaction === undefined || active === undefined) return
     const key = JSON.stringify([active.identity.pagePath, active.identity.controlId, active.identity.itemId])
     const previous = this.paintedFocus
@@ -3121,25 +3142,37 @@ class CompiledSurface implements MayflyEditorShellComponent {
 
   captureFocusIdentity(): MayflyFocusIdentity | undefined {
     if (!this.surfaceRuntime.current(this.generation)) return undefined
-    this.viewport = safeViewport(this.options.getViewport)
-    const controls = reconcile(this.state)
-    const active = controls[this.state.lastIndex]
-    /* a live focus facade is created only for a tree with controls. */
-    if (active === undefined) return undefined
-    const tabControlId = controlGroups(controls)
-      .filter(group => group.kind === 'tabs')[this.state.lastTabGroupIndex]
-      ?.entries[0]?.control.identity.controlId
-    const identity: MayflyFocusIdentity = (active.kind === 'text' || active.kind === 'select')
-      && this.state.editingKey === active.key
-      ? { ...active.identity, editing: true }
-      : active.identity
-    return tabControlId === undefined ? identity : { ...identity, tabControlId }
+    try {
+      this.viewport = safeViewport(this.options.getViewport)
+      const controls = reconcile(this.state)
+      const active = controls[this.state.lastIndex]
+      /* a live focus facade is created only for a tree with controls. */
+      if (active === undefined) return undefined
+      const tabControlId = controlGroups(controls)
+        .filter(group => group.kind === 'tabs')[this.state.lastTabGroupIndex]
+        ?.entries[0]?.control.identity.controlId
+      const identity: MayflyFocusIdentity = (active.kind === 'text' || active.kind === 'select')
+        && this.state.editingKey === active.key
+        ? { ...active.identity, editing: true }
+        : active.identity
+      return tabControlId === undefined ? identity : { ...identity, tabControlId }
+    } catch (error) {
+      this.fault(error)
+      return undefined
+    }
   }
 
   restoreFocusIdentity(identity: MayflyFocusIdentity): boolean {
     this.frameResult = undefined
     this.surfaceRuntime.touch()
     if (!this.surfaceRuntime.current(this.generation)) return false
+    try { return this.restoreFocusAt(identity) } catch (error) {
+      this.fault(error)
+      return false
+    }
+  }
+
+  private restoreFocusAt(identity: MayflyFocusIdentity): boolean {
     this.viewport = safeViewport(this.options.getViewport)
     const controls = this.state.controls()
     const index = controls.findIndex(control => sameFocusIdentity(control.identity, identity))
@@ -3188,19 +3221,25 @@ class CompiledSurface implements MayflyEditorShellComponent {
 
   [LAYOUT_NODE](): LayoutNode {
     if (!this.surfaceRuntime.current(this.generation)) return { type: 'vstack', entries: [], gap: 0, align: 'stretch' }
-    this.viewport = safeViewport(this.options.getViewport)
-    this.syncEpoch(this.viewport, this.surfaceRuntime.interaction?.revision, this.options.keymap?.revision, this.options.contextHints?.revision?.(), this.options.completionsOpen?.() === true)
-    this.prepareNativeLayout()
-    this.viewport = safeViewport(this.options.getViewport)
-    this.surfaceRuntime.beginAnimationFrame()
-    countWork(this.runtimeOptions.counters, 'layoutPasses')
-    reconcile(this.state)
-    beginLayoutPass(this.state)
-    return getLayoutNode(this.root) ?? {
-      type: 'vstack',
-      entries: [{ component: this.root, basis: 'auto', grow: 1, shrink: 1 }],
-      gap: 0,
-      align: 'stretch',
+    try {
+      this.viewport = safeViewport(this.options.getViewport)
+      this.syncEpoch(this.viewport, this.surfaceRuntime.interaction?.revision, this.options.keymap?.revision, this.options.contextHints?.revision?.(), this.options.completionsOpen?.() === true)
+      this.prepareNativeLayout()
+      this.viewport = safeViewport(this.options.getViewport)
+      this.surfaceRuntime.beginAnimationFrame()
+      countWork(this.runtimeOptions.counters, 'layoutPasses')
+      reconcile(this.state)
+      beginLayoutPass(this.state)
+      return getLayoutNode(this.root) ?? {
+        type: 'vstack',
+        entries: [{ component: this.root, basis: 'auto', grow: 1, shrink: 1 }],
+        gap: 0,
+        align: 'stretch',
+      }
+    } catch (error) {
+      // The layout pass has no frame to show a failure in, so the failure is the surface's content.
+      const failure = new ErrorComponent(this.fault(error), this.options.colors)
+      return { type: 'vstack', entries: [{ component: failure, basis: 'auto', grow: 0, shrink: 1 }], gap: 0, align: 'stretch' }
     }
   }
 
@@ -3211,6 +3250,9 @@ class CompiledSurface implements MayflyEditorShellComponent {
     this.surfaceRuntime.beginAnimationFrame()
     countWork(this.runtimeOptions.counters, 'layoutPasses')
     try {
+      const failed = this.inputFailure
+      this.inputFailure = undefined
+      if (failed !== undefined) throw new Error(failed)
       this.state.layoutPass = false
       this.viewport = maxRows === undefined
         ? safeViewport(this.options.getViewport)
@@ -3419,6 +3461,7 @@ class CompiledSurface implements MayflyEditorShellComponent {
       expandedKey: this.state.expandedKey,
       viewport: this.viewport,
       runtimeFailure: this.runtimeFailure,
+      inputFailure: this.inputFailure,
       editorFocused: editor.focused,
     }
     try {
@@ -3440,6 +3483,7 @@ class CompiledSurface implements MayflyEditorShellComponent {
       this.state.expandedKey = focus.expandedKey
       this.viewport = focus.viewport
       this.runtimeFailure = focus.runtimeFailure
+      this.inputFailure = focus.inputFailure
       editor.focused = focus.editorFocused
     }
   }
@@ -3518,6 +3562,8 @@ class CompiledSurface implements MayflyEditorShellComponent {
       // The grammar always ends in its catch-all, including a surface without controls.
       const binding = grammar.find(candidate => matchesBinding(candidate.match, data, this.options.keymap))!
       this.apply(binding.intent, data, controls, active)
+    } catch (error) {
+      this.fault(error)
     } finally {
       if (!this.inputIdle) this.surfaceRuntime.touch()
     }

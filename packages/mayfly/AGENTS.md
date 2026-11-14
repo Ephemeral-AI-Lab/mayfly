@@ -47,6 +47,11 @@ runtime imports and composition payload.
   Workflow frames use the official `RemoteSnapshotStream` baseline protocol.
   Replacement waits for the previous consumer to drain; retired callbacks and
   attach/subscribe calls after disposal cannot publish or retain listeners.
+- A compiled surface keeps focus, key, focus-identity and layout failures inside
+  itself: the next frame shows them like a failed paint, and nothing escapes into
+  the terminal input callback. `runRemoteFrontend` reports an error nothing caught
+  (`uncaughtException`, `unhandledRejection`) as a redacted notification and keeps
+  running; the listeners retire with the frontend. Do not add catch-and-ignore.
 - `src/app/` owns the standalone application, editor, local commands,
   banner, footer, plain panels, and terminal lifecycle. Session facts stay in
   the footer; command results and operation failures use the reference

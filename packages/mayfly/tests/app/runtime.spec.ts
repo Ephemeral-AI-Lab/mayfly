@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
     onPresentation: () => void
   } | undefined,
   noticeSet: vi.fn(),
+  keyReport: vi.fn(),
   editorDispose: vi.fn(),
   editorFocus: vi.fn(),
   panelDispose: vi.fn(),
@@ -233,7 +234,7 @@ vi.mock('../../src/core/index.ts', () => ({
   inject: [],
   apply: (ctx: any) => {
     if (mocks.coreError !== undefined) throw mocks.coreError
-    ctx.provide('mayflyUiInteraction', { createNotificationOwner: () => ({ report: vi.fn(), clearAll: vi.fn(), dispose: vi.fn() }) })
+    ctx.provide('mayflyUiInteraction', { createNotificationOwner: () => ({ report: mocks.keyReport, clearAll: vi.fn(), dispose: vi.fn() }) })
     ctx.provide('mayflyScreen', {
       rows: 30,
       editorRowsFromBottom: 4,
@@ -254,7 +255,7 @@ vi.mock('../../src/frontend/index.ts', () => ({
 vi.mock('../../src/core/theme-dark.ts', () => ({ name: 'theme-dark', apply: () => {}, Config: undefined, inject: [] }))
 vi.mock('@ephemeral-ai/mayfly-ui/provider', () => ({ name: 'ui-provider', apply: () => {}, Config: undefined, inject: [] }))
 
-import { runRemoteFrontend } from '../../src/app/runtime.ts'
+import { faultMessage, runRemoteFrontend } from '../../src/app/runtime.ts'
 
 const startupUrl = 'http://127.0.0.1:3080/?token=secret'
 
@@ -409,5 +410,41 @@ describe('runRemoteFrontend', () => {
       mocks.coreError = undefined
     }
     expect(mocks.apps).toEqual([])
+  })
+
+  describe('an error nothing caught', () => {
+    const listenerSince = (event: 'uncaughtException' | 'unhandledRejection', before: Set<unknown>) =>
+      (process as NodeJS.EventEmitter).listeners(event).find(listener => !before.has(listener)) as ((error: unknown) => void) | undefined
+
+    it('is shown as a notification, redacted, and the frontend keeps running until it exits', async () => {
+      mocks.apps.length = 0
+      mocks.editorActions = undefined
+      mocks.keyReport.mockClear()
+      const before = { exception: new Set<unknown>(process.listeners('uncaughtException')), rejection: new Set<unknown>(process.listeners('unhandledRejection')) }
+      const running = runRemoteFrontend({ startupUrl })
+      await vi.waitFor(() => { expect(mocks.editorActions).toBeDefined() })
+      const onException = listenerSince('uncaughtException', before.exception)!
+      const onRejection = listenerSince('unhandledRejection', before.rejection)!
+      expect(onException).toBe(onRejection)
+      onException(new Error(`fetch ${startupUrl} failed with secret`))
+      expect(mocks.keyReport).toHaveBeenCalledWith('runtime-fault', { kind: 'app', targetId: 'runtime-fault' }, { message: 'Internal error: fetch [redacted] failed with [redacted]', severity: 'error' }, 'runtime-fault')
+      mocks.editorActions!.exit()
+      await running
+      expect(listenerSince('uncaughtException', before.exception)).toBeUndefined()
+      expect(listenerSince('unhandledRejection', before.rejection)).toBeUndefined()
+      // A late error after the frontend stopped is no longer reported.
+      mocks.keyReport.mockClear()
+      onException(new Error('late'))
+      expect(mocks.keyReport).not.toHaveBeenCalled()
+    })
+
+    it('reads a message safely and redacts whatever form the startup URL takes', () => {
+      expect(faultMessage('plain failure', startupUrl)).toBe('plain failure')
+      expect(faultMessage({ nothing: true }, startupUrl)).toBe('unknown error')
+      expect(faultMessage(new Error('token=secret%20x'), 'http://h/?token=secret x')).toBe('token=[redacted]')
+      expect(faultMessage(new Error('no token in http://h/'), 'http://h/')).toBe('no token in [redacted]')
+      expect(faultMessage(new Error('opaque-value leaked'), 'opaque-value')).toBe('[redacted] leaked')
+      expect(faultMessage(new Error('anything'), '')).toBe('anything')
+    })
   })
 })

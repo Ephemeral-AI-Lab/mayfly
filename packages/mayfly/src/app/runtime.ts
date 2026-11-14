@@ -4,6 +4,7 @@ import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import * as MayflyUiProvider from '@ephemeral-ai/mayfly-ui/provider'
 import * as Core from '../core/index.ts'
+import { ownDataErrorMessage } from '../core/error-message.ts'
 import * as ThemeDark from '../core/theme-dark.ts'
 import * as Frontend from '../frontend/index.ts'
 import { currentMayflySettings } from '../frontend/settings.ts'
@@ -85,6 +86,8 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
   }
   const sigint = (): void => { stop() }
   const sigterm = (): void => { stop() }
+  /** Reports an error nothing else caught; installed once the notification owner exists. */
+  let contained: ((error: unknown) => void) | undefined
   process.once('SIGINT', sigint)
   process.once('SIGTERM', sigterm)
   try {
@@ -94,6 +97,14 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     await ctx.plugin(Core)
     const keyNotifications = ctx.mayflyUiInteraction.createNotificationOwner('mayfly.remote.keys')
     ctx.effect(() => () => { keyNotifications.dispose() })
+    // An error that escapes every guard (a key handler, a continuation nobody awaits) is shown and the frontend keeps
+    // running: the Host owns the work and the Session, so ending the terminal over one stray error helps nobody.
+    contained = error => {
+      if (lifetime.signal.aborted) return
+      keyNotifications.report('runtime-fault', { kind: 'app', targetId: 'runtime-fault' }, { message: `Internal error: ${faultMessage(error, options.startupUrl)}`, severity: 'error' }, 'runtime-fault')
+    }
+    process.on('uncaughtException', contained)
+    process.on('unhandledRejection', contained)
     let app: RemoteApp | undefined
     ctx.effect(() => ctx.mayflyKeymap.register(INTERACTION_KEY_ACTIONS
       .filter(action => action.id !== 'mayfly.interaction.cycle-mode' && action.id !== 'mayfly.interaction.cycle-model')
@@ -504,6 +515,10 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     for (const mountedApp of apps) mountedApp.dispose()
     process.removeListener('SIGINT', sigint)
     process.removeListener('SIGTERM', sigterm)
+    if (contained !== undefined) {
+      process.removeListener('uncaughtException', contained)
+      process.removeListener('unhandledRejection', contained)
+    }
     transcriptContext?.dispose()
     startup?.dispose()
     operations?.dispose()
@@ -523,6 +538,19 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     await Promise.allSettled(clients.map(client => apps[0]!.registry.detach(client.key)))
     await ctx.fiber.dispose()
   }
+}
+
+/** What an uncaught error shows: its own message with the startup credentials redacted. */
+export function faultMessage(error: unknown, startupUrl: string): string {
+  const secrets = [startupUrl]
+  try {
+    const url = new URL(startupUrl)
+    const token = url.searchParams.get('token')
+    secrets.push(url.href)
+    if (token !== null) secrets.push(token, encodeURIComponent(token))
+  } catch { /* an opaque startup URL is redacted whole */ }
+  const message = ownDataErrorMessage(error) ?? (typeof error === 'string' ? error : 'unknown error')
+  return secrets.filter(secret => secret !== '').reduce((text, secret) => text.replaceAll(secret, '[redacted]'), message)
 }
 
 function sameRef(left: SessionRef | undefined, right: SessionRef): boolean {
