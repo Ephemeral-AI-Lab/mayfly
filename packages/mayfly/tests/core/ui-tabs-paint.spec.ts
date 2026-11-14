@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { ui, type MayflyTabItem } from '../../../ui/src/index.ts'
 import type { MayflySemanticColors } from '../../src/core/types.ts'
-import { isRail, paintTabs, tabsShape, type TabsFocus } from '../../src/core/ui-tabs-paint.ts'
+import { isRail, paintTabs, type TabsFocus } from '../../src/core/ui-tabs-paint.ts'
 import { UiRowCache } from '../../src/core/ui-row-cache.ts'
 import { createWorkCounters } from '../../src/core/ui-work-counters.ts'
 import { visibleWidth } from '../../src/core/width.ts'
@@ -156,19 +156,11 @@ describe('the rail', () => {
 })
 
 describe('the shape of a rail', () => {
-  it('is a rail only from 60 columns, and only a vertical, non-wizard strip', () => {
-    expect(isRail(rail(), 60)).toBe(true)
-    expect(isRail(rail(), 59)).toBe(false)
-    expect(isRail(ui.tabs({ id: 's', activeId: 'a', items: [{ id: 'a', label: 'A' }] }), 120)).toBe(false)
-    expect(isRail({ orientation: 'vertical', mode: 'wizard' }, 120)).toBe(false)
-  })
-
-  it('draws below 60 columns as the horizontal strip, keeping the node when nothing changes', () => {
-    const node = rail()
-    expect(tabsShape(node, 80)).toBe(node)
-    expect(tabsShape(node, 59)).toMatchObject({ orientation: 'horizontal', items: node.items })
-    const strip = ui.tabs({ id: 's', activeId: 'a', items: [{ id: 'a', label: 'A' }] })
-    expect(tabsShape(strip, 20)).toBe(strip)
+  it('keeps an explicit vertical, non-wizard strip vertical at every width', () => {
+    expect(isRail(rail())).toBe(true)
+    expect(paintTabs(rail(), 18, idle, bare)).toHaveLength(7)
+    expect(isRail(ui.tabs({ id: 's', activeId: 'a', items: [{ id: 'a', label: 'A' }] }))).toBe(false)
+    expect(isRail({ orientation: 'vertical', mode: 'wizard' })).toBe(false)
   })
 })
 

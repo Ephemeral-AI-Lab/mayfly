@@ -65,11 +65,11 @@ describe('completions', () => {
     press(ENTER, '~/w')
     expect(render()).toContain('⇥ ~/work/mayfly')
     expect(render()).toContain('  ~/work/website')
-    expect(hint()).toBe('  Enter next · Tab complete · Esc done')
+    expect(hint()).toBe('  Enter next · Ctrl+S save · Tab complete · Esc done')
     press(TAB)
     expect(draft('dir').value).toBe('~/work/mayfly')
     // Nothing is left to complete: Tab now leaves the field like it does anywhere else.
-    expect(hint()).toBe('  Enter next · Esc done')
+    expect(hint()).toBe('  Enter next · Ctrl+S save · Esc done')
     expect(render()).not.toContain('⇥')
     press(TAB)
     expect(render()).toContain('→ Other')
@@ -78,12 +78,12 @@ describe('completions', () => {
   it('lets Tab leave a field whose text matches no suggestion, and offers no completion on a number', () => {
     const { press, hint, render } = open(directory)
     press(ENTER, 'zzz')
-    expect(hint()).toBe('  Enter next · Esc done')
+    expect(hint()).toBe('  Enter next · Ctrl+S save · Esc done')
     press(TAB)
     expect(render()).toContain('→ Other')
     const numeric = open(ui.stack.column([ui.form({ id: 'form', fields: [{ kind: 'number', id: 'n', label: 'N', value: 3 }] }), save()]))
     numeric.press(ENTER)
-    expect(numeric.hint()).toBe('  Enter next · Esc done')
+    expect(numeric.hint()).toBe('  Enter next · Ctrl+S save · Esc done')
   })
 
   it('completes the one suggestion that starts with what is typed', () => {
@@ -139,30 +139,52 @@ describe('Enter and Space on a form that Enter submits', () => {
     save(),
   ])
 
-  it('submits on Enter from a select, and Space opens its picker', async () => {
+  it('submits on Enter from an input while Enter and Space on a select always open its picker', async () => {
     const { press, hint, submitted, render, draft } = open(answers)
-    press(DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · ←/→ adjust · Enter continue · Esc close')
-    press(ENTER)
+    expect(hint()).toBe('  ↑/↓ fields · Enter submit · Ctrl+S save · Esc close')
+    press(ENTER, ENTER)
     await vi.waitFor(() => expect(submitted()).toHaveLength(1))
-    press(' ')
-    expect(hint()).toBe('  ↑/↓ options · Enter apply · Esc cancel')
+    press(DOWN)
+    expect(hint()).toBe('  ←/→ adjust · Enter pick · Ctrl+S save · Esc close')
+    press(ENTER)
+    expect(submitted()).toHaveLength(1)
+    expect(hint()).toBe('  ↑/↓ options · Enter apply · Ctrl+S save · Esc cancel')
     expect(render()).toContain('→ ● US')
     press(DOWN, ENTER)
     expect(draft('region').value).toBe('eu')
+    press(' ', UP, ENTER)
+    expect(draft('region').value).toBe('us')
   })
 
-  it('submits on Enter from a multiselect and a toggle, and Space flips the toggle', async () => {
+  it('opens a multiselect picker and flips a toggle on both Enter and Space without submitting', () => {
     const { press, hint, submitted, draft } = open(answers)
     press(DOWN, DOWN)
-    press(ENTER)
-    await vi.waitFor(() => expect(submitted()).toHaveLength(1))
+    expect(hint()).toBe('  ↑/↓ fields · Enter pick · Ctrl+S save · Esc close')
+    press(ENTER, ' ', ENTER)
+    expect(draft('tags').value).toEqual(['a'])
+    expect(submitted()).toHaveLength(0)
     press(DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · Enter continue · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter toggle · Ctrl+S save · Esc close')
     press(' ')
     expect(draft('on').value).toBe(true)
     press(ENTER)
-    await vi.waitFor(() => expect(submitted()).toHaveLength(2))
+    expect(draft('on').value).toBe(false)
+    expect(submitted()).toHaveLength(0)
+  })
+
+  it('matches the last enabled text/number/secret field for submitOnLastField despite trailing non-text or disabled fields', async () => {
+    const { press, submitted } = open(ui.stack.column([
+      ui.form({ id: 'form', submitActionId: 'save', submitOnLastField: true, fields: [
+        { kind: 'input', id: 'first', label: 'First', value: 'a' },
+        { kind: 'secret', id: 'token', label: 'Token', value: 'sk' },
+        { kind: 'input', id: 'locked', label: 'Locked', value: 'z', disabled: true },
+        { kind: 'textarea', id: 'notes', label: 'Notes', value: '' },
+        { kind: 'toggle', id: 'on', label: 'On', value: false },
+      ] }),
+      save(),
+    ]))
+    press(DOWN, ENTER, ENTER)
+    await vi.waitFor(() => expect(submitted()).toHaveLength(1))
   })
 
   it('keeps Enter for the picker and the flip when the form does not submit on Enter', () => {
@@ -185,7 +207,7 @@ describe('Enter and Space on a form that Enter submits', () => {
       ui.actions({ id: 'bar', items: [{ id: 'save', label: 'Save', hidden: true, submit: [{ pagePath: [], formId: 'form' }] }] }),
     ]))
     expect(render()).not.toContain('Save')
-    expect(hint()).toBe('  Enter submit · Esc close')
+    expect(hint()).toBe('  Enter submit · Ctrl+S save · Esc close')
     press(ENTER, ENTER)
     await vi.waitFor(() => expect(submitted()).toHaveLength(1))
   })
@@ -373,23 +395,23 @@ describe('the hint row in each form state', () => {
 
   it('words each state the way the kit does', () => {
     const { press, hint } = open(kinds)
-    expect(hint()).toBe('  ↑/↓ fields · Enter edit · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter edit · Ctrl+S save · Esc close')
     press(ENTER)
-    expect(hint()).toBe('  Enter next · Esc done')
+    expect(hint()).toBe('  Enter next · Ctrl+S save · Esc done')
     press(ESC, DOWN, DOWN, ENTER)
-    expect(hint()).toBe('  Enter next · Alt+Enter newline · Esc done')
+    expect(hint()).toBe('  Enter next · Ctrl+S save · Alt+Enter newline · Esc done')
     press(ESC, DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · ←/→ step · Enter edit · Esc close')
+    expect(hint()).toBe('  ←/→ step · Enter submit · Ctrl+S save · Esc close')
     press(RIGHT)
-    expect(hint()).toBe('  ←/→ step · Enter edit · Delete use inherited · Esc close')
+    expect(hint()).toBe('  Enter submit · Delete use inherited · Ctrl+S save · Esc close')
     press(DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · ←/→ adjust · Enter pick · Esc close')
+    expect(hint()).toBe('  ←/→ adjust · Enter pick · Ctrl+S save · Esc close')
     press(DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · Enter pick · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter pick · Ctrl+S save · Esc close')
     press(ENTER)
-    expect(hint()).toBe('  Space toggle · Enter apply · Esc cancel')
+    expect(hint()).toBe('  Space toggle · Enter apply · Ctrl+S save · Esc cancel')
     press(ESC, DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · Enter continue · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter toggle · Ctrl+S save · Esc close')
   })
 
   it('names Delete reset for an edited field and keeps it narrow-safe', () => {

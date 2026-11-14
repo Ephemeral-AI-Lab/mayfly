@@ -199,7 +199,7 @@ export async function apply(ctx: Context): Promise<void> {
       owner.effect(() => runtime.tui.addInputListener((data) => {
         // The first F2-F5 press, wherever focus is, tells the keymap the host may not deliver Alt.
         keymap.notePlainKey(data)
-        return owner.mayflyScreen.capturesInput === true || !keymap.dispatch(data) ? undefined : { consume: true }
+        return owner.mayflyScreen.capturesInput === true || !keymap.dispatch(data, owner.mayflyScreen.activeScope) ? undefined : { consume: true }
       }))
     },
   })

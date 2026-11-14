@@ -62,8 +62,8 @@ describe('responsive declaration admission', () => {
     expect(materializeDeferredUiNode(overlapping[1]!.node)).toMatchObject({ ok: false, message: expect.stringContaining('duplicated') })
   })
 
-  it('contains a hostile frozen-state probe instead of throwing through lazy admission', () => {
-    const source = new Proxy({ kind: 'text', content: 'safe' }, { isExtensible: () => { throw new Error('frozen-state trap') } })
+  it('contains a hostile object trap instead of throwing through lazy admission', () => {
+    const source = new Proxy({ kind: 'text', content: 'safe' }, { getPrototypeOf: () => { throw new Error('prototype trap') } })
     const tree = admitted({ kind: 'stack', direction: 'row', children: [{ node: source, when: wide }] })
     expect(materializeDeferredUiNode(tree.children[0]!.node)).toMatchObject({ ok: false, code: 'MAYFLY_INVALID_CONTRIBUTION', message: 'Mayfly UI validation failed safely' })
   })
@@ -105,20 +105,22 @@ describe('responsive declaration admission', () => {
     for (const node of siblings(ui.stack.column([list(), action()]), conditions)) expect(materializeDeferredUiNode(node)).toMatchObject({ ok: true })
   })
 
-  it('refuses distinct declarations, overlapping ranges, and mutable repeated source objects', () => {
+  it('accepts distinct declarations and plain wire trees across exclusive ranges while refusing overlapping ranges', () => {
     const source = list()
-    for (const tree of [
+    for (const exclusive of [
       ui.stack.row([ui.child(list(), { when: narrow }), ui.child(list(), { when: wide })]),
-      ui.stack.row([ui.child(source, { when: { minWidth: 40 } }), ui.child(source, { when: { maxWidth: 100 } })]),
       { kind: 'stack', direction: 'row', children: (() => {
-        const mutable = { kind: 'list', id: 'rows', role: 'browse', items: [] }
-        return [{ node: mutable, when: narrow }, { node: mutable, when: wide }]
+        const plainWire = { kind: 'list', id: 'rows', role: 'browse', items: [] }
+        return [{ node: plainWire, when: narrow }, { node: { ...plainWire }, when: wide }]
       })() },
     ]) {
-      const children = admitted(tree).children
+      const children = admitted(exclusive).children
       expect(materializeDeferredUiNode(children[0]!.node)).toMatchObject({ ok: true })
-      expect(materializeDeferredUiNode(children[1]!.node)).toMatchObject({ ok: false, message: expect.stringContaining('duplicated') })
+      expect(materializeDeferredUiNode(children[1]!.node)).toMatchObject({ ok: true })
     }
+    const overlapping = admitted(ui.stack.row([ui.child(source, { when: { minWidth: 40 } }), ui.child(source, { when: { maxWidth: 100 } })])).children
+    expect(materializeDeferredUiNode(overlapping[0]!.node)).toMatchObject({ ok: true })
+    expect(materializeDeferredUiNode(overlapping[1]!.node)).toMatchObject({ ok: false, message: expect.stringContaining('duplicated') })
   })
 
   it('does not share declarations across different parent stacks, depths, or scroll contexts', () => {
@@ -149,14 +151,22 @@ describe('responsive declaration admission', () => {
     expect(materializeDeferredUiNode(children[2]!.node)).toMatchObject({ ok: true })
   })
 
-  it('rejects duplicate controls and keys inside one branch and does not share further responsive subtrees', () => {
+  it('rejects duplicate controls and keys inside one branch while allowing nested responsive subtrees across exclusive branches', () => {
     for (const source of [ui.stack.column([list(), list()]), ui.stack.column([action(), action()])]) {
       for (const node of siblings(source)) expect(materializeDeferredUiNode(node)).toMatchObject({ ok: false })
     }
     const source = ui.stack.column([list(), ui.child(ui.text('later'), { when: narrow })])
     const nodes = siblings(source)
     expect(materializeDeferredUiNode(nodes[0]!)).toMatchObject({ ok: true })
-    expect(materializeDeferredUiNode(nodes[1]!)).toMatchObject({ ok: false, message: expect.stringContaining('duplicated') })
+    expect(materializeDeferredUiNode(nodes[1]!)).toMatchObject({ ok: true })
+
+    // Nested `when` inside the SAME outer branch conflicts with its enclosing outer branch.
+    const nestedSame = admitted(ui.stack.row([ui.child(ui.stack.column([list(), ui.child(list(), { when: narrow })]), { when: wide })])).children
+    const outer = materializeDeferredUiNode(nestedSame[0]!.node)
+    expect(outer).toMatchObject({ ok: true })
+    if (outer?.ok && outer.value.kind === 'stack') {
+      expect(materializeDeferredUiNode(outer.value.children[1]!.node)).toMatchObject({ ok: false, message: expect.stringContaining('duplicated') })
+    }
   })
 
   it('restores controls, action keys, filter policy, and nested deferred state after a rejected branch', () => {

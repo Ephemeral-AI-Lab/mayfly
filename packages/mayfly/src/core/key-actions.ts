@@ -135,6 +135,15 @@ export function printableKey(key: string): boolean {
   return base.length === 1 && parts.slice(0, -1).every(modifier => modifier === 'shift')
 }
 
+/** Whether a key id carries a non-printable modifier chord (such as `ctrl+r` or `alt+r`). */
+export function modifierKey(key: string): boolean {
+  if (printableKey(key)) return false
+  const parts = key.toLowerCase().split('+')
+  const base = parts.at(-1)!
+  const modifiers = parts.slice(0, -1)
+  return base.length > 0 && modifiers.length > 0 && modifiers.every(modifier => ['ctrl', 'alt', 'shift', 'meta'].includes(modifier))
+}
+
 /** Resolve configured keys, falling back only for compiler use without a keymap fixture. */
 export function keyActionKeys(keymap: MayflyKeymap | undefined, actionId: string): readonly string[] {
   return keymap === undefined || typeof keymap.getKeys !== 'function' ? DEFAULT_ACTION_KEYS[actionId] ?? [] : keymap.getKeys(actionId)

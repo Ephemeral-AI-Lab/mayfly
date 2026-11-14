@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { MayflyKeymapError, MayflyKeymapService, actionOwner } from '../../src/core/keymap.ts'
-import { displayKey, keyActionKeys } from '../../src/core/key-actions.ts'
+import { displayKey, keyActionKeys, modifierKey } from '../../src/core/key-actions.ts'
 import type { MayflyKeyAction } from '../../src/core/types.ts'
 
 describe('MayflyKeymapService', () => {
@@ -442,10 +442,37 @@ describe('MayflyKeymapService', () => {
       expect(keymap.preferPlain).toBe(true)
       expect(keymap.getKeys('ui.tab-next')).toEqual(['f3', 'alt+right'])
     })
+
+    it('enforces scope when supplied to dispatch while keeping unscoped dispatch global', async () => {
+      const ctx = new Context()
+      await ctx.plugin(MayflyKeymapService)
+      const keymap = ctx.mayflyKeymap
+      const calls: string[] = []
+      keymap.register([
+        { id: 'mayfly.editor.mode', keys: 'shift+tab', scope: 'editor', handler: () => calls.push('mode') },
+        { id: 'mayfly.surface.copy', keys: 'ctrl+y', scope: 'surface', handler: () => calls.push('copy') },
+        { id: 'mayfly.global.next', keys: 'f6', handler: () => calls.push('next') },
+      ])
+      expect(keymap.dispatch('\x1b[Z', 'surface')).toBe(false)
+      expect(keymap.dispatch('\x1b[Z', 'stream')).toBe(false)
+      expect(keymap.dispatch('\x1b[Z', 'editor')).toBe(true)
+      expect(keymap.dispatch('\x1b[Z')).toBe(true)
+      expect(keymap.dispatch('\x19', 'editor')).toBe(false)
+      expect(keymap.dispatch('\x19', 'surface')).toBe(true)
+      expect(keymap.dispatch('\x1b[17~', 'surface')).toBe(true)
+      expect(calls).toEqual(['mode', 'mode', 'copy', 'next'])
+    })
   })
 })
 
-it('prints modified Meta function keys and leaves an undeclared action unbound', () => {
+it('prints modified Meta/Shift keys, checks modifier chords, and leaves an undeclared action unbound', () => {
   expect(displayKey('meta+f3')).toBe('Meta+F3')
+  expect(displayKey('shift+tab')).toBe('Shift+Tab')
+  expect(modifierKey('ctrl+r')).toBe(true)
+  expect(modifierKey('alt+f1')).toBe(true)
+  expect(modifierKey('shift+f6')).toBe(true)
+  expect(modifierKey('f1')).toBe(false)
+  expect(modifierKey('insert')).toBe(false)
+  expect(modifierKey('not-a-key+')).toBe(false)
   expect(keyActionKeys(undefined, 'unknown.action')).toEqual([])
 })

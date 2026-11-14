@@ -348,7 +348,7 @@ describe('pattern, display errors, decor, and number steps', () => {
     expect(fieldDecor({ kind: 'input', id: 'o', label: 'O', value: 'a', origin: 'explicit' }, undefined)).toEqual({ edited: false, origin: 'override' })
   })
 
-  it('offers a reset to an edited field with no declared default, and not to an untouched one', () => {
+  it('offers a reset to an edited field with no declared default, and only when a declared resetValue differs from the current value', () => {
     let state = createFormState(address, form([input('A')]))
     expect(fieldReset(state, 'name')).toBeUndefined()
     state = reduceForm(state, { kind: 'edit', fieldId: 'name', value: 'B' })
@@ -356,6 +356,17 @@ describe('pattern, display errors, decor, and number steps', () => {
     state = reduceForm(state, { kind: 'reset', fieldId: 'name' })
     expect(state.fields.name).toMatchObject({ value: 'A', change: 'unchanged' })
     expect(fieldReset(state, 'name')).toBeUndefined()
+
+    let withDefault = createFormState(address, form([{ ...input('A'), resetValue: 'A' }]))
+    expect(fieldReset(withDefault, 'name')).toBeUndefined()
+    withDefault = reduceForm(withDefault, { kind: 'edit', fieldId: 'name', value: 'B' })
+    expect(fieldReset(withDefault, 'name')).toBe('reset')
+    withDefault = reduceForm(withDefault, { kind: 'edit', fieldId: 'name', value: 'A' })
+    expect(fieldReset(withDefault, 'name')).toBeUndefined()
+
+    let secretState = createFormState(address, form([{ kind: 'secret', id: 'key', label: 'Key', value: 'sk-saved' }]))
+    secretState = reduceForm(secretState, { kind: 'edit', fieldId: 'key', value: '' })
+    expect(secretState.fields.key).toMatchObject({ value: '', change: 'set' })
   })
 
   it('steps a number by its step within its range, and gives the key back at a limit', () => {

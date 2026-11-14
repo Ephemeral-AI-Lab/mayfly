@@ -81,6 +81,7 @@ function recordingRuntime(laneRows = 0): MayflyTerminalRuntime & Recorded {
       return 7
     },
     setContentScrollbarColors() {},
+    followContent: vi.fn(),
     contentTail: () => undefined,
     watchContentTail: () => () => {},
     setContentScrollHandler(handler) {
@@ -830,6 +831,81 @@ describe('MayflyScreenService editor replacement edges', () => {
     expect(footer.component.render(80)).toEqual(['footer'])
     const empty = screen.mountDockSlot('editor.prompt', null)
     expect(empty.component.render(80)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('tracks activeScope across editor, stream, and surface focus and abandons search when focus leaves the stream', async () => {
+    const runtime = recordingRuntime()
+    const ctx = new Context()
+    await ctx.plugin(MayflyScreenService, runtime)
+    const screen = ctx.mayflyScreen
+    const prompt = { focused: false, render: () => ['prompt'], invalidate: () => {} }
+    screen.mountDockSlot('editor.prompt', prompt)
+
+    // Default scope is editor; tail helpers delegate cleanly.
+    expect(screen.activeScope).toBe('editor')
+    screen.followContent()
+    expect(runtime.followContent).toHaveBeenCalledOnce()
+    expect(screen.contentTail()).toBeUndefined()
+    expect(typeof screen.watchContentTail(() => {})).toBe('function')
+    screen.abandonSearch()
+
+    // Stream scope via SearchLine, fixed content host, and local content slot.
+    let abandoned = 0
+    const search = screen.mountSearchLine({
+      prefix: '/',
+      onChange: () => {},
+      onAccept: () => {},
+      onAbandon: () => { abandoned += 1 },
+    })
+    ;(runtime.dockAdded.at(-1)!.component as MayflyFocusable).focused = true
+    expect(screen.activeScope).toBe('stream')
+
+    // Non-capturing overlay keeps the search line alive; capturing overlay abandons it.
+    screen.showOverlay(component, { nonCapturing: true })
+    expect(search.disposed).toBe(false)
+    expect(abandoned).toBe(0)
+    screen.showOverlay(component)
+    expect(search.disposed).toBe(true)
+    expect(abandoned).toBe(1)
+
+    const fixedContent = screen.mountContentSlot('transcript.conversation', { focused: false, render: () => ['row'], invalidate() {} } as MayflyFocusable)
+    fixedContent.component.focused = true
+    expect(screen.activeScope).toBe('stream')
+    fixedContent.component.focused = false
+    fixedContent.dispose()
+
+    const localContent = screen.mountContentSlot('local.stream', { focused: false, render: () => ['row'], invalidate() {} } as MayflyFocusable)
+    localContent.component.focused = true
+    expect(screen.activeScope).toBe('stream')
+    localContent.component.focused = false
+    localContent.dispose()
+
+    // Surface scope via ViewsLane, SurfaceManager focusedId, and editorReplacement; enterViews/setEditorReplacement abandon search.
+    const lane = runtime.surfaces.views
+    lane.bind({
+      focus: target => { target.focused = true },
+      release: () => { lane.component.focused = false; lane.focusLost() },
+      requestRender: () => {},
+      viewport: () => ({ columns: 80, rows: 24 }),
+      colors: new Proxy({}, { get: () => (text: string) => text }) as never,
+    })
+    const viewPanel = { focused: false, render: () => ['view'], invalidate: () => {}, handleInput: () => {} }
+    lane.register({ id: 'jobs', summary: { node: { kind: 'text', content: 'jobs' } } }).setPanel(viewPanel, viewPanel)
+    const searchBeforeViews = screen.mountSearchLine({ prefix: '/', onChange: () => {}, onAccept: () => {}, onAbandon: () => { abandoned += 1 } })
+    expect(screen.enterViews('jobs')).toBe(true)
+    expect(searchBeforeViews.disposed).toBe(true)
+    expect(abandoned).toBe(2)
+    expect(screen.activeScope).toBe('surface')
+    screen.leaveViews()
+
+    const searchBeforeReplacement = screen.mountSearchLine({ prefix: '/', onChange: () => {}, onAccept: () => {}, onAbandon: () => { abandoned += 1 } })
+    screen.setEditorReplacement({ focused: false, render: () => ['panel'], invalidate: () => {} })
+    expect(searchBeforeReplacement.disposed).toBe(true)
+    expect(abandoned).toBe(3)
+    expect(screen.activeScope).toBe('surface')
+    screen.setEditorReplacement(null)
+
     await ctx.fiber.dispose()
   })
 })

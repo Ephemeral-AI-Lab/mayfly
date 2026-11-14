@@ -493,3 +493,76 @@ it('rejects a partial acknowledgement naming a missing field in a submitted form
   expect(model.feedbackSnapshot().at(-1)?.message).toBe('The action could not be completed')
   model.dispose()
 })
+
+it('guards formCancel against disabled, busy, inactive-tab, and in-flight dismiss states and invokes escapeFallback on pane cancel', async () => {
+  const inactiveNode = ui.stack.column([
+    ui.tabs({ id: 'tabs', activeId: 'one', items: [{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }] }),
+    ui.child(ui.stack.column([
+      ui.form({ id: 'f2', cancelActionId: 'cancel-two', fields: [{ kind: 'input', id: 'x', label: 'X', value: '' }] }),
+      ui.actions({ id: 'a2', items: [{ id: 'cancel-two', label: 'Cancel' }] }),
+    ]), { tab: { controlId: 'tabs', itemId: 'two' } }),
+  ])
+  const { model: tabModel } = surface(inactiveNode)
+  expect(tabModel.formCancel()).toBeUndefined()
+  tabModel.activateTab({ pagePath: [], controlId: 'tabs' }, 'two')
+  expect(tabModel.formCancel()).toEqual({ actionId: 'cancel-two', pagePath: [{ controlId: 'tabs', itemId: 'two' }] })
+  tabModel.dispose()
+
+  const disabledNode = ui.stack.column([
+    ui.form({ id: 'f', cancelActionId: 'cancel', fields: [{ kind: 'input', id: 'x', label: 'X', value: '' }] }),
+    ui.actions({ id: 'a', items: [{ id: 'cancel', label: 'Cancel', disabled: true }] }),
+  ])
+  const { model: disabledModel } = surface(disabledNode)
+  expect(disabledModel.formCancel()).toBeUndefined()
+  disabledModel.dispose()
+
+  // While a close dismiss event is in flight, formCancel yields undefined.
+  let releaseDismiss!: () => void
+  const dismissModel = new UiSurfaceModel('pane', {
+    id: 'pane', revision: 0, source: [], scope: { kind: 'app', targetId: 'pane' }, update: { reason: 'data' },
+    node: ui.form({ id: 'f', cancelActionId: 'cancel', fields: [{ kind: 'input', id: 'x', label: 'X', value: '' }] }),
+    events: {
+      prepare: async event => {
+        if (event.kind === 'dismiss') await new Promise<void>(resolve => { releaseDismiss = resolve })
+        return { reply: { kind: 'completed', dismiss: true }, publish: () => true }
+      },
+    },
+    definition: { onEvent: {} },
+  })
+  const fallback = vi.fn()
+  dismissModel.setEscapeFallback(fallback)
+  dismissModel.requestClose()
+  expect(dismissModel.formCancel()).toBeUndefined()
+  releaseDismiss()
+  await flush(3)
+  expect(dismissModel.formCancel()).toEqual({ actionId: 'cancel', pagePath: [] })
+  dismissModel.invoke('cancel')
+  await flush(3)
+  expect(fallback).toHaveBeenCalledOnce()
+  dismissModel.dispose()
+})
+
+it('acknowledges selection-only submit actions while leaving unsubmitted sibling forms untouched', async () => {
+  const listAddr = { pagePath: [], controlId: 'items' }
+  const makeNode = (selectedIds: readonly string[]) => ui.stack.column([
+    ui.form({ id: 'untouched', fields: [{ kind: 'input', id: 'note', label: 'Note', value: 'initial' }] }),
+    ui.list({ id: 'items', role: 'choose', selectedIds, items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }),
+    ui.actions({ id: 'bar', items: [{ id: 'apply', label: 'Apply', submit: [], selections: [listAddr] }] }),
+  ])
+  let handle!: ReturnType<typeof surface>
+  handle = surface(makeNode(['a']), async (event, context) => {
+    const next = makeNode(['b'])
+    return {
+      reply: { kind: 'accepted', node: next, source: [] },
+      publish: () => {
+        if (event.kind === 'submit') handle.receive(next, { reason: 'ack', operationId: context.operationId, draftRevision: event.submission.draftRevision, source: [] })
+        return true
+      },
+    }
+  })
+  handle.model.updateChoice(listAddr, { kind: 'select', ids: ['b'] })
+  handle.model.invoke('apply')
+  await flush(3)
+  expect(handle.model.choice(listAddr)?.selectedIds).toEqual(['b'])
+  handle.model.dispose()
+})

@@ -187,4 +187,52 @@ describe('tabs, rails, and the ← ladder in the grammar', () => {
   it('words the Escape that returns home `back`', () => {
     expect(grammarHints(keyGrammar(state({ escape: 'home', control: { kind: 'toggle' } }))).find(hint => hint.id === 'escape')).toMatchObject({ label: 'back' })
   })
+
+  it('deduplicates hints by displayed key, allows non-editing modifier chords in textEditing, and aligns Ctrl+C and empty-row Tab', () => {
+    const deduped = grammarHints([
+      { match: { kind: 'any' }, intent: { kind: 'swallow' }, hint: { id: 'first', keys: 'Ctrl+S', label: 'save', priority: 1 } },
+      { match: { kind: 'any' }, intent: { kind: 'swallow' }, hint: { id: 'second', keys: 'Ctrl+S', label: 'submit', priority: 2 } },
+      { match: { kind: 'any' }, intent: { kind: 'swallow' }, hint: { id: 'unbound', actions: ['unknown.action'], label: 'noop', priority: 3 } },
+    ])
+    expect(deduped.map(hint => hint.id)).toEqual(['first', 'unbound'])
+
+    const editing = keyGrammar(state({
+      save: true,
+      control: { kind: 'text', field: 'input', editing: true, enterSubmits: false },
+      keyed: [
+        { control: 1, key: 'ctrl+r', label: 'Refresh' },
+        { control: 2, key: 'ctrl+a', label: 'Select all' },
+        { control: 3, key: 'alt+x', label: 'Clear' },
+        { control: 4, key: 'r', label: 'Plain' },
+      ],
+    }))
+    const editingKeys = editing.flatMap(binding => binding.match.kind === 'key' ? [binding.match.key] : [])
+    expect(editingKeys).toEqual(['ctrl+r', 'alt+x'])
+    expect(grammarHints(editing).map(hint => hint.id)).toContain('save')
+
+    const emptySelect = keyGrammar(state({ control: { kind: 'select', multiple: false, picker: false, adjustable: false, empty: true } }))
+    expect(emptySelect.some(binding => binding.intent.kind === 'picker-open')).toBe(false)
+
+    const emptyRow = keyGrammar(state({
+      control: { kind: 'row', role: 'choose', multiple: false, tree: false, input: { atStart: true, atEnd: true } },
+      keyed: [{ control: 1, key: 'tab', label: 'Cycle' }],
+    }))
+    const emptyTabIdx = emptyRow.findIndex(binding => binding.match.kind === 'action' && binding.match.action === 'ui.next-group')
+    const emptyKeyedIdx = emptyRow.findIndex(binding => binding.intent.kind === 'keyed')
+    expect(emptyKeyedIdx).toBeLessThan(emptyTabIdx)
+
+    const nonEmptyRow = keyGrammar(state({
+      control: { kind: 'row', role: 'choose', multiple: false, tree: false, input: { atStart: false, atEnd: true } },
+      keyed: [{ control: 1, key: 'tab', label: 'Cycle' }],
+    }))
+    const nonEmptyTabIdx = nonEmptyRow.findIndex(binding => binding.match.kind === 'action' && binding.match.action === 'ui.next-group')
+    const nonEmptyKeyedIdx = nonEmptyRow.findIndex(binding => binding.intent.kind === 'keyed')
+    expect(nonEmptyTabIdx).toBeLessThan(nonEmptyKeyedIdx)
+
+    const expanded = keyGrammar(state({ expanded: true, control: { kind: 'scroll' } }))
+    expect(expanded.find(binding => binding.match.kind === 'action' && binding.match.action === 'mayfly.interaction.interrupt')?.intent).toEqual({ kind: 'collapse' })
+
+    const completions = keyGrammar(state({ control: { kind: 'prompt', completions: true, recall: false, empty: false, tokens: false, pasting: false } }))
+    expect(completions.find(binding => binding.match.kind === 'action' && binding.match.action === 'mayfly.interaction.interrupt')?.intent).toEqual({ kind: 'prompt', op: 'complete-dismiss' })
+  })
 })

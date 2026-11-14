@@ -37,7 +37,7 @@ import type {
   MayflyConfirmation,
 } from '@ephemeral-ai/mayfly-ui'
 import type { MayflyEditorChild, MayflyEditorShellNode, MayflyValidationResult } from './ui-contracts.ts'
-import { printableKey } from './key-actions.ts'
+import { modifierKey, printableKey } from './key-actions.ts'
 import { COMMON_MEANINGS, actionNamingProblem, defaultItemKey } from './ui-actions.ts'
 import { isWireSnapshot } from '@ephemeral-ai/mayfly-ui'
 import { stripTerminalText } from './escape-sequences.ts'
@@ -87,14 +87,23 @@ interface ValidationState {
   readonly budget: ValidationBudget
   /** The scope of the actions node whose items are being admitted. */
   actionScope?: readonly string[] | undefined
-  /** Reservations made by this responsive branch, with one-use leases from an identical exclusive sibling. */
-  responsiveClaims?: ResponsiveClaims
-  sharedClaims?: ResponsiveClaims | undefined
+  /** The active responsive subtree, if any, owning reservations made during this admission. */
+  currentDeferred: DeferredUiAdmission | null
 }
 
-interface ResponsiveClaims {
-  readonly controls: Set<string>
-  readonly keys: Set<string>
+interface ClaimedActionKey {
+  readonly normalized: string
+  readonly label: string
+  readonly pagePath: MayflyPagePath
+  readonly scope: readonly string[] | null
+  readonly deferred: DeferredUiAdmission | null
+}
+
+interface ListKeyHazard {
+  readonly kind: 'type-filter' | 'slash-filter' | 'numbered'
+  readonly controlId: string
+  readonly pagePath: MayflyPagePath
+  readonly deferred: DeferredUiAdmission | null
 }
 
 interface ValidationBudget {
@@ -103,16 +112,16 @@ interface ValidationBudget {
   images: number
   /** Characters of prompt drafts and form text values; a control's draft is never part of a memoized subtree. */
   draftText: number
-  readonly controlIds: Set<string>
+  reservations: number
+  readonly controlIds: Map<string, Set<DeferredUiAdmission | null>>
   readonly tabs: Map<string, ReadonlySet<string>>
   readonly pages: { readonly path: MayflyPagePath, readonly tab: MayflyPageSegment }[]
-  /** Accelerator keys already bound per page, each with the scope it was bound in. */
-  readonly actionKeys: Set<string>
+  /** Accelerator keys already bound across pages, each with the page, scope, and responsive branch it was bound in. */
+  readonly actionKeys: ClaimedActionKey[]
+  /** List key-consumption hazards to check against coexisting accelerators once admission completes. */
+  readonly listHazards: ListKeyHazard[]
   /** Action scopes to resolve once every control of the tree is known. */
   readonly scopes: { readonly pagePath: MayflyPagePath, readonly ids: readonly string[], readonly path: string }[]
-  /** The first printable accelerator, rejected once a filterable list is admitted. */
-  printableKey?: string
-  filterable: boolean
   /** Optional measurement sink; admission work is counted here, never retained. */
   readonly counters?: MayflyWorkCounters
   /** The caller's admission memo, when it keeps one across publishes. */
@@ -307,12 +316,31 @@ function pageControl(path: MayflyPagePath, id: string): string {
   return JSON.stringify([path.map(segment => [segment.controlId, segment.itemId]), id])
 }
 
+function pagesCanCoexist(left: MayflyPagePath, right: MayflyPagePath): boolean {
+  const shared = Math.min(left.length, right.length)
+  for (let index = 0; index < shared; index += 1) {
+    if (left[index]!.controlId !== right[index]!.controlId) return true
+    if (left[index]!.itemId !== right[index]!.itemId) return false
+  }
+  return true
+}
+
+function scopesOverlap(left: readonly string[] | null, right: readonly string[] | null): boolean {
+  return left === null || right === null || left.some(id => right.includes(id))
+}
+
 function reserveControl(id: string, state: ValidationState): void {
   const key = pageControl(state.pagePath, id)
-  const shared = state.sharedClaims?.controls.delete(key) === true
-  if (state.budget.controlIds.has(key) && !shared) invalid(`control id "${id}" is duplicated`)
-  state.budget.controlIds.add(key)
-  state.responsiveClaims?.controls.add(key)
+  const owners = state.budget.controlIds.get(key)
+  if (owners !== undefined) {
+    for (const owner of owners) {
+      if (!exclusiveDeferred(owner, state.currentDeferred)) invalid(`control id "${id}" is duplicated`)
+    }
+    owners.add(state.currentDeferred)
+  } else {
+    state.budget.controlIds.set(key, new Set([state.currentDeferred]))
+  }
+  state.budget.reservations += 1
 }
 
 function pageSegment(value: unknown, path: string, state: ValidationState): MayflyPageSegment {
@@ -335,7 +363,22 @@ function validatePages(budget: ValidationBudget): void {
 
 function validateBudget(budget: ValidationBudget): void {
   validatePages(budget)
-  if (budget.filterable && budget.printableKey !== undefined) invalid(`${budget.printableKey} would swallow typed filter text; use a modifier key, or filterMode: 'slash' on every filterable list`)
+  for (const claimed of budget.actionKeys) {
+    for (const hazard of budget.listHazards) {
+      if (!pagesCanCoexist(claimed.pagePath, hazard.pagePath)) continue
+      if (exclusiveDeferred(claimed.deferred, hazard.deferred)) continue
+      if (claimed.scope !== null && !claimed.scope.includes(hazard.controlId)) continue
+      if (hazard.kind === 'type-filter' && printableKey(claimed.normalized)) {
+        invalid(`${claimed.label} would swallow typed filter text; use a modifier key, or filterMode: 'slash' on every filterable list`)
+      }
+      if (hazard.kind === 'slash-filter' && claimed.normalized === '/') {
+        invalid(`${claimed.label} would swallow slash filter trigger "/"; use a modifier key`)
+      }
+      if (hazard.kind === 'numbered' && claimed.normalized.length === 1 && claimed.normalized >= '1' && claimed.normalized <= '9') {
+        invalid(`${claimed.label} would swallow numbered list selection; use a modifier key`)
+      }
+    }
+  }
 }
 
 function enumeration<Value extends string | number>(value: unknown, values: readonly Value[], path: string): Value {
@@ -720,16 +763,20 @@ interface LazyListAdmission {
 const lazyLists = new WeakMap<readonly MayflyListItem[], LazyListAdmission>()
 
 function emptyBudget(): ValidationBudget {
-  return { nodes: 0, chartCells: 0, images: 0, draftText: 0, controlIds: new Set(), tabs: new Map(), pages: [], actionKeys: new Set(), scopes: [], filterable: false, deferred: 0 }
+  return {
+    nodes: 0, chartCells: 0, images: 0, draftText: 0, reservations: 0,
+    controlIds: new Map(), tabs: new Map(), pages: [], actionKeys: [], listHazards: [], scopes: [], deferred: 0,
+  }
 }
 
-function validationState(budget: ValidationBudget = emptyBudget()): ValidationState {
+function validationState(budget: ValidationBudget = emptyBudget(), currentDeferred: DeferredUiAdmission | null = null): ValidationState {
   return {
     active: new WeakSet(),
     pagePath: [],
     scrollDepth: 0,
     editorControls: 0,
     budget,
+    currentDeferred,
   }
 }
 
@@ -743,8 +790,8 @@ interface DeferredUiAdmission {
   readonly pagePath: MayflyPagePath
   readonly group: readonly DeferredUiAdmission[]
   readonly when: MayflyViewportCondition
+  readonly parent: DeferredUiAdmission | null
   result?: MayflyValidationResult<MayflyUiNode>
-  claims?: ResponsiveClaims
 }
 
 const deferredUiNodes = new WeakMap<MayflyUiNode, DeferredUiAdmission>()
@@ -766,10 +813,10 @@ function deferredMayHaveControls(source: unknown): boolean {
   }
 }
 
-function deferredUiNode(source: unknown, path: string, depth: number, scrollDepth: number, budget: ValidationBudget, pagePath: MayflyPagePath, when: MayflyViewportCondition, group: DeferredUiAdmission[]): MayflyUiNode {
+function deferredUiNode(source: unknown, path: string, depth: number, scrollDepth: number, budget: ValidationBudget, pagePath: MayflyPagePath, when: MayflyViewportCondition, group: DeferredUiAdmission[], parent: DeferredUiAdmission | null): MayflyUiNode {
   const placeholder = Object.freeze({ kind: 'spacer' as const, size: 1 as const })
   budget.deferred += 1
-  const deferred = { source, path, depth, scrollDepth, budget, pagePath, when, group, mayHaveControls: deferredMayHaveControls(source) }
+  const deferred: DeferredUiAdmission = { source, path, depth, scrollDepth, budget, pagePath, when, group, parent, mayHaveControls: deferredMayHaveControls(source) }
   group.push(deferred)
   deferredUiNodes.set(placeholder, deferred)
   return placeholder
@@ -783,17 +830,24 @@ function exclusiveViewports(left: MayflyViewportCondition, right: MayflyViewport
     || (right.maxHeight ?? Infinity) < (left.minHeight ?? 0)
 }
 
-function sharedResponsiveClaims(deferred: DeferredUiAdmission): ResponsiveClaims | undefined {
-  // Other installed UI module copies have independent snapshot brands. A frozen source may
-  // lend its exclusive sibling one-use reservations; it is still fully validated and charged,
-  // and does not become a trusted snapshot for admission caching.
-  if (!isWireSnapshot(deferred.source) && !Object.isFrozen(deferred.source)) return undefined
-  const siblings = deferred.group.filter(sibling => sibling !== deferred && sibling.claims !== undefined
-    && sibling.source === deferred.source
-    && pageControl(sibling.pagePath, '') === pageControl(deferred.pagePath, ''))
-  if (siblings.length === 0 || siblings.some(sibling => !exclusiveViewports(sibling.when, deferred.when))) return undefined
-  const claims = siblings[0]!.claims!
-  return { controls: new Set(claims.controls), keys: new Set(claims.keys) }
+function deferredChain(deferred: DeferredUiAdmission): readonly DeferredUiAdmission[] {
+  const chain: DeferredUiAdmission[] = []
+  for (let current: DeferredUiAdmission | null = deferred; current !== null; current = current.parent) chain.push(current)
+  return chain
+}
+
+function exclusiveDeferred(left: DeferredUiAdmission | null, right: DeferredUiAdmission | null): boolean {
+  if (left === null || right === null || left === right) return false
+  const leftChain = deferredChain(left)
+  const rightChain = deferredChain(right)
+  for (const leftEntry of leftChain) {
+    for (const rightEntry of rightChain) {
+      if (leftEntry !== rightEntry && leftEntry.group === rightEntry.group && exclusiveViewports(leftEntry.when, rightEntry.when)) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /** Identify a renderer-private responsive placeholder without exposing it on the wire format. */
@@ -826,42 +880,36 @@ export function materializeDeferredUiNode(value: MayflyUiNode): MayflyValidation
     chartCells: deferred.budget.chartCells,
     images: deferred.budget.images,
     draftText: deferred.budget.draftText,
-    controlIds: new Set(deferred.budget.controlIds),
+    reservations: deferred.budget.reservations,
+    controlIds: new Map([...deferred.budget.controlIds].map(([id, owners]) => [id, new Set(owners)])),
     tabs: new Map(deferred.budget.tabs),
     pages: deferred.budget.pages.length,
     scopes: deferred.budget.scopes.length,
     deferred: deferred.budget.deferred,
-    actionKeys: new Set(deferred.budget.actionKeys),
-    printableKey: deferred.budget.printableKey,
-    filterable: deferred.budget.filterable,
+    actionKeys: deferred.budget.actionKeys.length,
+    listHazards: deferred.budget.listHazards.length,
   }
-  const state = validationState(deferred.budget)
+  const state = validationState(deferred.budget, deferred)
   state.scrollDepth = deferred.scrollDepth
   state.pagePath = deferred.pagePath
-  state.responsiveClaims = { controls: new Set(), keys: new Set() }
   try {
-    state.sharedClaims = sharedResponsiveClaims(deferred)
     deferred.result = { ok: true, value: freeze(node(deferred.source, deferred.path, state, deferred.depth, 'ui')) }
     validateBudget(deferred.budget)
-    // Nested responsive children evaluate their own local viewports and own their reservations independently.
-    if (deferred.budget.deferred === checkpoint.deferred) deferred.claims = state.responsiveClaims
   } catch (error) {
     deferred.budget.nodes = checkpoint.nodes
     deferred.budget.chartCells = checkpoint.chartCells
     deferred.budget.images = checkpoint.images
     deferred.budget.draftText = checkpoint.draftText
+    deferred.budget.reservations = checkpoint.reservations
     deferred.budget.controlIds.clear()
-    for (const id of checkpoint.controlIds) deferred.budget.controlIds.add(id)
+    for (const [id, owners] of checkpoint.controlIds) deferred.budget.controlIds.set(id, owners)
     deferred.budget.tabs.clear()
     for (const [id, items] of checkpoint.tabs) deferred.budget.tabs.set(id, items)
     deferred.budget.pages.splice(checkpoint.pages)
     deferred.budget.scopes.splice(checkpoint.scopes)
     deferred.budget.deferred = checkpoint.deferred
-    deferred.budget.actionKeys.clear()
-    for (const key of checkpoint.actionKeys) deferred.budget.actionKeys.add(key)
-    if (checkpoint.printableKey === undefined) delete deferred.budget.printableKey
-    else deferred.budget.printableKey = checkpoint.printableKey
-    deferred.budget.filterable = checkpoint.filterable
+    deferred.budget.actionKeys.splice(checkpoint.actionKeys)
+    deferred.budget.listHazards.splice(checkpoint.listHazards)
     deferred.result = error instanceof ValidationFault
       ? { ok: false, code: error.code, message: error.message }
       : { ok: false, code: 'MAYFLY_INVALID_CONTRIBUTION', message: 'Mayfly UI validation failed safely' }
@@ -1022,19 +1070,21 @@ function actionKey(value: string, path: string, state: ValidationState): string 
   return value
 }
 
-/** Bind a key on the page. Two groups may share one only when their scopes name disjoint controls. */
+/** Bind a key across coexisting pages. Two groups may share one only when their scopes name disjoint controls or their responsive branches are mutually exclusive. */
 function claimKey(normalized: string, label: string, state: ValidationState): void {
-  const slot = pageControl(state.pagePath, normalized)
   const scope = state.actionScope ?? null
-  const reservation = JSON.stringify([slot, scope])
-  const shared = state.sharedClaims?.keys.delete(reservation) === true
   for (const claimed of state.budget.actionKeys) {
-    const [claimedSlot, claimedScope] = JSON.parse(claimed) as [string, readonly string[] | null]
-    if (claimedSlot === slot && (scope === null || claimedScope === null || scope.some(id => claimedScope.includes(id))) && !(shared && claimed === reservation)) invalid(`${label} is already bound on this page`)
+    if (
+      claimed.normalized === normalized
+      && pagesCanCoexist(claimed.pagePath, state.pagePath)
+      && scopesOverlap(claimed.scope, scope)
+      && !exclusiveDeferred(claimed.deferred, state.currentDeferred)
+    ) {
+      invalid(`${label} is already bound on this page`)
+    }
   }
-  state.budget.actionKeys.add(reservation)
-  state.responsiveClaims?.keys.add(reservation)
-  if (printableKey(normalized)) state.budget.printableKey ??= label
+  state.budget.actionKeys.push({ normalized, label, pagePath: state.pagePath, scope, deferred: state.currentDeferred })
+  state.budget.reservations += 1
 }
 
 /** An actions node's scope: one control id or a list of distinct ones. */
@@ -1357,7 +1407,7 @@ function node(value: unknown, path: string, state: ValidationState, depth: numbe
 function node(value: unknown, path: string, state: ValidationState, depth: number, mode: 'editor', viewOnly?: false): MayflyEditorShellNode
 function node(value: unknown, path: string, state: ValidationState, depth: number, mode: ValidationMode, viewOnly = false): MayflyUiNode | MayflyStatusNode | MayflyEditorShellNode {
   const cache = state.budget.cache
-  if (cache === undefined || state.sharedClaims !== undefined || !isWireSnapshot(value)) return admitNode(value, path, state, depth, mode, viewOnly)
+  if (cache === undefined || !isWireSnapshot(value)) return admitNode(value, path, state, depth, mode, viewOnly)
   const context = `${mode}:${viewOnly ? 1 : 0}:${String(depth)}:${String(state.scrollDepth)}`
   const known = cache.subtrees.get(value as object)?.get(context)
   const budget = state.budget
@@ -1370,10 +1420,9 @@ function node(value: unknown, path: string, state: ValidationState, depth: numbe
   }
   // Only a subtree that added nothing but counts is memoized: a control, tab, page, action key, filter, editor slot, or
   // responsive placeholder ties the result to the rest of the tree, so those take the full path every time.
-  const before = [budget.nodes, budget.chartCells, budget.images, budget.controlIds.size, budget.tabs.size, budget.pages.length, budget.actionKeys.size, budget.printableKey, budget.filterable, state.editorControls, budget.deferred] as const
+  const before = [budget.nodes, budget.chartCells, budget.images, budget.reservations, budget.pages.length, state.editorControls, budget.deferred] as const
   const admitted = admitNode(value, path, state, depth, mode, viewOnly)
-  if (before[3] === budget.controlIds.size && before[4] === budget.tabs.size && before[5] === budget.pages.length && before[6] === budget.actionKeys.size
-    && before[7] === budget.printableKey && before[8] === budget.filterable && before[9] === state.editorControls && before[10] === budget.deferred) {
+  if (before[3] === budget.reservations && before[4] === budget.pages.length && before[5] === state.editorControls && before[6] === budget.deferred) {
     const memos = cache.subtrees.get(value as object) ?? new Map<string, AdmittedSubtree>()
     memos.set(context, { admitted: freeze(admitted), nodes: budget.nodes - before[0], chartCells: budget.chartCells - before[1], images: budget.images - before[2] })
     cache.subtrees.set(value as object, memos)
@@ -1472,7 +1521,7 @@ function admitNode(value: unknown, path: string, state: ValidationState, depth: 
           state,
           depth + 1,
           (child, childPath, childState, childDepth) => node(child, childPath, childState, childDepth, 'ui'),
-          (child, childPath, childDepth, scrollDepth, budget, pagePath, when) => deferredUiNode(child, childPath, childDepth, scrollDepth, budget, pagePath, when, group),
+          (child, childPath, childDepth, scrollDepth, budget, pagePath, when) => deferredUiNode(child, childPath, childDepth, scrollDepth, budget, pagePath, when, group, state.currentDeferred),
         ))
         return { ...stack, children }
       }
@@ -1525,7 +1574,8 @@ function admitNode(value: unknown, path: string, state: ValidationState, depth: 
           }
         }
         const id = identifier(required(object, 'id', path), `${path}.id`, state, true)
-        state.budget.tabs.set(pageControl(state.pagePath, id), new Set(items.map(item => item.id)))
+        const tabSlot = pageControl(state.pagePath, id)
+        state.budget.tabs.set(tabSlot, new Set([...state.budget.tabs.get(tabSlot) ?? [], ...items.map(item => item.id)]))
         const tabsMode = modeValue === undefined ? undefined : enumeration(modeValue, ['tabs', 'wizard'], `${path}.mode`)
         return { kind, id, activeId, items, ...optional(tabsMode, 'mode'), ...admitTabsFields(ADMISSION_HELPERS, object, path, tabsMode === 'wizard') }
       }
@@ -1546,11 +1596,11 @@ function admitNode(value: unknown, path: string, state: ValidationState, depth: 
         if (new Set(selectedIds).size !== selectedIds.length) invalid(`${path}.selectedIds contains duplicate ids`)
         if ((modeValue ?? 'single') === 'single' && selectedIds.length > 1) invalid(`${path}.selectedIds has more than one id in single mode`)
         const filterable = own(object, 'filterable', path)
+        const admittedFilterable = filterable === undefined ? undefined : boolean(filterable, `${path}.filterable`)
         const filterModeValue = own(object, 'filterMode', path)
         const filterMode = filterModeValue === undefined ? undefined : enumeration(filterModeValue, ['type', 'slash'], `${path}.filterMode`)
-        // Only a list that takes printable keys as search text conflicts with a printable accelerator.
-        if (filterable === true && filterMode !== 'slash') state.budget.filterable = true
         const numbered = own(object, 'numbered', path)
+        const admittedNumbered = numbered === undefined ? undefined : numbered === 'focus' ? 'focus' as const : boolean(numbered, `${path}.numbered`)
         const tree = own(object, 'tree', path)
         if (tree === true && !lazy) {
           const byId = new Map(items.map(item => [item.id, item]))
@@ -1565,7 +1615,14 @@ function admitNode(value: unknown, path: string, state: ValidationState, depth: 
             }
           }
         }
-        return { kind, role, id: identifier(required(object, 'id', path), `${path}.id`, state, true), ...optional(modeValue === undefined ? undefined : enumeration(modeValue, ['single', 'multiple'], `${path}.mode`), 'mode'), selectedIds, items, ...selectionBounds(object, path), ...optional(optionalId(object, 'acceptActionId', path), 'acceptActionId'), ...optional(filterable === undefined ? undefined : boolean(filterable, `${path}.filterable`), 'filterable'), ...optional(filterMode, 'filterMode'), ...listNodeFields(object, path, state), ...optional(numbered === undefined ? undefined : numbered === 'focus' ? 'focus' as const : boolean(numbered, `${path}.numbered`), 'numbered'), ...optional(tree === undefined ? undefined : boolean(tree, `${path}.tree`), 'tree'), ...optional(optionalLabel(object, 'filter', path), 'filter'), ...optional(emptyValue === undefined ? undefined : node(emptyValue, `${path}.empty`, state, depth + 1, 'ui'), 'empty') }
+        const id = identifier(required(object, 'id', path), `${path}.id`, state, true)
+        if (admittedFilterable === true) {
+          state.budget.listHazards.push({ kind: filterMode === 'slash' ? 'slash-filter' : 'type-filter', controlId: id, pagePath: state.pagePath, deferred: state.currentDeferred })
+        }
+        if (admittedNumbered === true || admittedNumbered === 'focus') {
+          state.budget.listHazards.push({ kind: 'numbered', controlId: id, pagePath: state.pagePath, deferred: state.currentDeferred })
+        }
+        return { kind, role, id, ...optional(modeValue === undefined ? undefined : enumeration(modeValue, ['single', 'multiple'], `${path}.mode`), 'mode'), selectedIds, items, ...selectionBounds(object, path), ...optional(optionalId(object, 'acceptActionId', path), 'acceptActionId'), ...optional(admittedFilterable, 'filterable'), ...optional(filterMode, 'filterMode'), ...listNodeFields(object, path, state), ...optional(admittedNumbered, 'numbered'), ...optional(tree === undefined ? undefined : boolean(tree, `${path}.tree`), 'tree'), ...optional(optionalLabel(object, 'filter', path), 'filter'), ...optional(emptyValue === undefined ? undefined : node(emptyValue, `${path}.empty`, state, depth + 1, 'ui'), 'empty') }
       }
       case 'form': {
         const fields = collection(required(object, 'fields', path), `${path}.fields`).map((item, index) => formField(item, `${path}.fields[${String(index)}]`, state))
@@ -1594,11 +1651,14 @@ function admitNode(value: unknown, path: string, state: ValidationState, depth: 
         try {
           items = collection(required(object, 'items', path), `${path}.items`).map((item, index) => actionItem(item, `${path}.items[${String(index)}]`, state))
         } finally { state.actionScope = undefined }
-        if (scope !== undefined) state.budget.scopes.push({ pagePath: state.pagePath, ids: [scope].flat(), path: `${path}.scope` })
+        if (scope !== undefined) {
+          state.budget.scopes.push({ pagePath: state.pagePath, ids: [scope].flat(), path: `${path}.scope` })
+          state.budget.reservations += 1
+        }
         uniqueIds(items, `${path}.items`)
         for (const item of items) {
           if (item.id.trim().length === 0) invalid(`${path}.items id must not be empty`)
-          if (mode === 'editor' && (item.key === undefined || printableKey(item.key))) invalid(`${path}.items key is required: the editor owns unmodified keys, so a shell action needs a modifier accelerator`)
+          if (mode === 'editor' && (item.key === undefined || !modifierKey(item.key))) invalid(`${path}.items key is required: the editor owns unmodified keys, so a shell action needs a modifier accelerator`)
           reserveControl(item.id, state)
         }
         return { kind, id: idText(required(object, 'id', path), `${path}.id`), items, ...optional(scope, 'scope') }

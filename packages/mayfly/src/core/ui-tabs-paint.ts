@@ -28,18 +28,11 @@ export interface TabsPaintOptions {
 
 /** Gap between two tabs of a strip. */
 const TAB_GAP = 3
-/** Below this many columns a rail is drawn as the horizontal strip (spec 4.5). */
-const RAIL_MIN_COLUMNS = 60
 const WIZARD_SEPARATOR_WIDTH = 5
 
-/** Whether a tabs node is drawn as a vertical rail in a viewport that is `columns` wide. */
-export function isRail(node: Pick<MayflyTabsNode, 'mode' | 'orientation'>, columns: number): boolean {
-  return node.orientation === 'vertical' && node.mode !== 'wizard' && columns >= RAIL_MIN_COLUMNS
-}
-
-/** The node as it is drawn in a viewport `columns` wide: a rail below {@link RAIL_MIN_COLUMNS} is the horizontal strip. */
-export function tabsShape(node: MayflyTabsNode, columns: number): MayflyTabsNode {
-  return node.orientation === 'vertical' && !isRail(node, columns) ? { ...node, orientation: 'horizontal' } : node
+/** Whether a tabs node is drawn as a vertical rail. */
+export function isRail(node: Pick<MayflyTabsNode, 'mode' | 'orientation'>): boolean {
+  return node.orientation === 'vertical' && node.mode !== 'wizard'
 }
 
 const strong = (text: string): string => `\x1b[1m${text}\x1b[22m`

@@ -12,7 +12,7 @@ import { SearchLine, type MayflySearchLine, type MayflySearchLineOptions } from 
 import { concatRows } from './ui-rows.ts'
 import type { MayflyContentTail, MayflyTerminalRuntime } from './terminal.ts'
 import type { MayflyViewsSource } from './views-lane.ts'
-import type { MayflyComponent, MayflyFocusable, MayflyOverlayHandle, MayflyOverlayOptions, MayflyScreen, MayflyScreenSlot } from './types.ts'
+import type { MayflyComponent, MayflyFocusable, MayflyKeyScope, MayflyOverlayHandle, MayflyOverlayOptions, MayflyScreen, MayflyScreenSlot } from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -140,6 +140,10 @@ class LocalActivityRegion implements MayflyComponent {
 
   add(id: string, child: StableSlotHost): void { this.children.set(id, child) }
   remove(id: string): void { this.children.delete(id) }
+  hasFocus(): boolean {
+    for (const child of this.children.values()) if (child.focused) return true
+    return false
+  }
 
   render(width: number): string[] {
     const parts = [...this.children.values()].map(child => child.render(width))
@@ -177,7 +181,7 @@ export class MayflyScreenService extends Service implements MayflyScreen {
   private readonly claimed = new Set<string>()
   private readonly local = new LocalActivityRegion()
   private readonly viewsPanel: MayflyComponent
-  private searchLine: MayflySearchLine | undefined
+  private searchState: { readonly lease: MayflySearchLine, readonly line: SearchLine, readonly onAbandon: () => void } | undefined
   /** Node-backed slots claim the same fixed hosts: content as a content slot, dock as the prompt, footer as the footer. */
   private readonly nodeSlots = new NodeSlotHost(
     (id, region, component) => region === 'content' ? this.mountContentSlot(id, component) : this.mountDockSlot(id, component, region === 'footer' ? 'bottom' : undefined),
@@ -213,7 +217,7 @@ export class MayflyScreenService extends Service implements MayflyScreen {
     runtime.setContentScrollbarColors(() => this.nodeSlots.compiler?.colors)
     ctx.effect(() => () => {
       runtime.setContentScrollbarColors(() => undefined)
-      this.searchLine?.dispose()
+      this.searchState?.lease.dispose()
       this.nodeSlots.dispose()
     })
     // Entering a view of the status row moves focus to the bar; leaving it gives focus back to the prompt, or to the conversation it was entered from, which then says so.
@@ -229,6 +233,13 @@ export class MayflyScreenService extends Service implements MayflyScreen {
   /** Current terminal height in rows. */
   get rows(): number {
     return this.runtime.rows
+  }
+
+  /** Active keymap dispatch scope for the currently focused region. */
+  get activeScope(): MayflyKeyScope {
+    if (this.capturesInput || this.runtime.surfaces.focusedId !== undefined || this.runtime.surfaces.views.isEntered) return 'surface'
+    if (this.searchState?.line.focused === true || CONTENT_HOSTS.some(id => this.fixed.get(id)!.focused) || this.local.hasFocus()) return 'stream'
+    return 'editor'
   }
 
   /** Whether a modal overlay or an editor replacement currently owns input. */
@@ -279,6 +290,8 @@ export class MayflyScreenService extends Service implements MayflyScreen {
    * @returns whether a view was entered; `false` leaves the key to the caller.
    */
   enterViews(id?: string): boolean {
+    if (!this.runtime.surfaces.views.canEnter(id)) return false
+    this.abandonSearch()
     return this.runtime.surfaces.views.enter(id)
   }
 
@@ -298,9 +311,19 @@ export class MayflyScreenService extends Service implements MayflyScreen {
 
   /** A registered editor-presentation overlay takes the prompt's place. */
   setEditorReplacement(component: MayflyFocusable | null): void {
+    if (component !== null) this.abandonSearch()
     this.editorReplacement = component
     const host = this.fixed.get('editor.prompt')!
     if (host.replaceEditor(component) && !this.runtime.hasCapturingOverlay()) host.focus()
+  }
+
+  /** Abandon and close any mounted search line before focus leaves the stream for a surface. */
+  abandonSearch(): void {
+    const active = this.searchState
+    if (active === undefined) return
+    this.searchState = undefined
+    active.onAbandon()
+    active.lease.dispose()
   }
 
   mountContentSlot(id: string, component: MayflyComponent | null): MayflyScreenSlot {
@@ -342,7 +365,7 @@ export class MayflyScreenService extends Service implements MayflyScreen {
    * @returns the lease; disposing it closes the line.
    */
   mountSearchLine(options: MayflySearchLineOptions): MayflySearchLine {
-    this.searchLine?.dispose()
+    this.searchState?.lease.dispose()
     const line = new SearchLine(options, {
       colors: () => this.nodeSlots.compiler?.colors,
       keymap: () => this.nodeSlots.compiler?.keymap,
@@ -365,14 +388,14 @@ export class MayflyScreenService extends Service implements MayflyScreen {
         if (!live) return
         live = false
         // A replacement retires its predecessor before taking the field; a live lease still owns it here.
-        this.searchLine = undefined
+        this.searchState = undefined
         const held = line.focused
         this.runtime.removeChild(line)
         if (held) this.fixed.get('editor.prompt')?.focus()
         this.runtime.requestRender()
       },
     }
-    this.searchLine = lease
+    this.searchState = { lease, line, onAbandon: options.onAbandon }
     return lease
   }
 
@@ -464,6 +487,7 @@ export class MayflyScreenService extends Service implements MayflyScreen {
    * @returns the overlay's control handle.
    */
   showOverlay(component: MayflyComponent, options?: MayflyOverlayOptions): MayflyOverlayHandle {
+    if (options?.nonCapturing !== true) this.abandonSearch()
     return this.runtime.showOverlay(component, options)
   }
 

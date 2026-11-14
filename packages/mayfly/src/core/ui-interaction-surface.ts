@@ -130,6 +130,7 @@ export class UiSurfaceModel {
   private revisionValue = 0
   private nextOperation = 0
   private publication: { readonly source: MayflyUiNode, readonly admitted: MayflyUiNode } | undefined
+  private escapeFallback: (() => void) | undefined
 
   constructor(readonly instanceId: string, snapshot: UiSurfaceSnapshot, private bindings: UiSurfaceBindings = {}) {
     this.input = snapshot
@@ -365,7 +366,11 @@ export class UiSurfaceModel {
           const previousAction = this.actions.get(actionKey)
           this.actions.set(actionKey, { pagePath, item: { id: current.submitActionId, label: current.submitLabel ?? 'Submit', ...previousAction?.item, submit: previousAction?.item.submit ?? [address] } })
         }
-        if (current.cancelActionId !== undefined) this.actions.set(uiControlKey({ pagePath, controlId: current.cancelActionId }), { pagePath, item: { id: current.cancelActionId, label: current.cancelLabel ?? 'Cancel' }, close: true })
+        if (current.cancelActionId !== undefined) {
+          const actionKey = uiControlKey({ pagePath, controlId: current.cancelActionId })
+          const previousAction = this.actions.get(actionKey)
+          this.actions.set(actionKey, { pagePath, item: { id: current.cancelActionId, label: current.cancelLabel ?? 'Cancel', ...previousAction?.item }, close: true })
+        }
       } else if (current.kind === 'list') {
         const key = uiControlKey({ pagePath, controlId: current.id })
         const previous = this.choices.get(key)
@@ -594,9 +599,19 @@ export class UiSurfaceModel {
     }
   }
 
+  /** Register the compiled surface's Escape release callback when the host owns no `bindings.close` (panes/views/slots). */
+  setEscapeFallback(fallback: (() => void) | undefined): void {
+    this.escapeFallback = fallback
+  }
+
   /** The cancel action a form declared (`cancelActionId`): Escape's last step runs it, and it closes the surface. */
   formCancel(): { readonly actionId: string, readonly pagePath: MayflyPagePath } | undefined {
-    const action = [...this.actions.values()].find(candidate => candidate.close === true)
+    if (this.activeKeys.has(`dismiss:${this.instanceId}`)) return undefined
+    const action = [...this.actions.values()].find(candidate => {
+      if (candidate.close !== true || candidate.item.disabled === true || candidate.item.busy === true) return false
+      if (!candidate.pagePath.every((segment, index) => this.activeTab({ pagePath: candidate.pagePath.slice(0, index), controlId: segment.controlId }) === segment.itemId)) return false
+      return !this.activeKeys.has(uiControlKey({ pagePath: candidate.pagePath, controlId: candidate.item.id }))
+    })
     return action === undefined ? undefined : { actionId: action.item.id, pagePath: action.pagePath }
   }
 
@@ -830,9 +845,13 @@ export class UiSurfaceModel {
     this.start(key, event)
   }
 
+  private closeOrEscape(): void {
+    (this.bindings.close ?? this.escapeFallback)?.()
+  }
+
   private finishClose(): void {
     const key = `dismiss:${this.instanceId}`
-    if (this.input.definition.onEvent === undefined) this.bindings.close?.()
+    if (this.input.definition.onEvent === undefined) this.closeOrEscape()
     else if (!this.activeKeys.has(key)) this.start(key, { kind: 'dismiss', pagePath: [] })
   }
 
@@ -862,7 +881,7 @@ export class UiSurfaceModel {
       const reply = prepared.reply
       if (reply === undefined) {
         this.setPhase(task, 'succeeded')
-        if (task.event.kind === 'dismiss') this.bindings.close?.()
+        if (task.event.kind === 'dismiss') this.closeOrEscape()
         return
       }
       nativeAccepted = reply.kind === 'accepted' || reply.kind === 'completed'
@@ -914,7 +933,7 @@ export class UiSurfaceModel {
         this.navigate(reply.navigate)
       }
       /* a handler of a dismiss may keep the surface open with `dismiss: false` (a back step inside the page) */
-      if ((reply.dismiss === true || (task.event.kind === 'dismiss' && reply.dismiss !== false)) && (reply.kind === 'accepted' || reply.kind === 'completed' || reply.kind === 'cancelled')) this.bindings.close?.()
+      if ((reply.dismiss === true || (task.event.kind === 'dismiss' && reply.dismiss !== false)) && (reply.kind === 'accepted' || reply.kind === 'completed' || reply.kind === 'cancelled')) this.closeOrEscape()
     } catch (error) {
       if (this.live && !task.controller.signal.aborted) {
         this.setPhase(task, nativeAccepted ? 'succeeded' : 'failed')
@@ -1098,6 +1117,7 @@ export class UiSurfaceModel {
     this.operations.clear(); this.notifications.dispose(); this.listeners.clear()
     this.rawNode = null; this.sourceNode = null; this.admittedNode = null; this.decision = undefined; this.selectedControl = undefined
     this.publication = undefined
+    this.escapeFallback = undefined
     this.input = { id: this.id, revision: this.input.revision, scope: this.scope, source: [], update: { reason: 'replace' }, node: null, definition: {}, events: DISPOSED_EVENTS }
     this.bindings = {}
   }

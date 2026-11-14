@@ -21,7 +21,8 @@ export class SearchInput {
   get text(): string { return this.editor.getExpandedText() }
   setText(text: string): void { if (text !== this.text) this.editor.setText(text) }
   render(width: number, focused: boolean): string[] { this.editor.focused = focused; return this.editor.renderContent(width) }
-  clear(): void { this.editor.setText(''); this.pasteBuffer = ''; this.pasting = false }
+  cancelPaste(): void { this.pasteBuffer = ''; this.pasting = false }
+  clear(): void { this.editor.setText(''); this.cancelPaste() }
 
   handleInput(data: string, backspace = false): boolean {
     const startsPaste = data.includes('\x1b[200~')

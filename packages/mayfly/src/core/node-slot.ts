@@ -175,6 +175,7 @@ class SlotAttachment {
     private readonly flowRegion: boolean,
     private readonly hints: boolean,
     tracking: { readonly controlId: string, readonly itemId: string | undefined },
+    private readonly leave?: () => void,
   ) {
     this.runtime = new MayflyUiSurfaceRuntime(model, () => { invalidate(); compiler.requestRender() }, compiler.clock, compiler.images, () => { compiler.requestRender() }, compiler.content)
     this.runtime.flow = flowRegion
@@ -240,6 +241,7 @@ class SlotAttachment {
         emit: this.model.emit.bind(this.model),
         contextHints: { ...compiler.contextHints, ...this.hints ? {} : { rows: false } },
         surfaceRuntime: this.runtime,
+        ...(this.leave === undefined ? {} : { onUnhandledEscape: this.leave, escapeHint: 'leave' as const }),
         ...(compiler.counters === undefined ? {} : { counters: compiler.counters }),
       })
       /* the model's own admitted node skips validation, and the surface compiler contains its failures. */
@@ -293,10 +295,16 @@ class NodeSlotSurface implements MayflyFocusable {
   handleInput(data: string): void {
     const attachment = this.attachment
     if (attachment === undefined) return
-    // Leaving is the owner's call: a focused slot gives `Esc` and `Alt+↓` (the way back down the focus levels) to it.
-    if (this.leave !== undefined && (attachment.keymap.matches(data, ACTION_CANCEL) || attachment.keymap.matches(data, ACTION_FOCUS_NEXT))) {
-      this.leave()
-      return
+    // Leaving is the owner's call once no inner Escape step remains; `Alt+↓` steps straight back down the focus levels.
+    if (this.leave !== undefined) {
+      if (attachment.keymap.matches(data, ACTION_FOCUS_NEXT)) {
+        this.leave()
+        return
+      }
+      if (attachment.keymap.matches(data, ACTION_CANCEL) && attachment.current(this.shown)?.focusTarget == null) {
+        this.leave()
+        return
+      }
     }
     for (const [key, actionId] of Object.entries(this.keys)) {
       if (matchesKey(data, key as KeyId)) {
@@ -440,7 +448,7 @@ class NodeSlotLease implements MayflyNodeSlot {
       })
     }
     // The route is one object per id for as long as the owner keeps the id, so the owner hands every lease of it the one model.
-    this.surface.attachment ??= new SlotAttachment(model, compiler, this.viewport, () => { this.surface.invalidate() }, this.region === 'content', this.options.hints !== false, this.tracking)
+    this.surface.attachment ??= new SlotAttachment(model, compiler, this.viewport, () => { this.surface.invalidate() }, this.region === 'content', this.options.hints !== false, this.tracking, this.options.onLeave)
   }
 
   /** A renderer gap: the compile state goes, the model stays. */

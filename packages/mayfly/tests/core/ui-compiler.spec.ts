@@ -4,7 +4,7 @@ import { renderLayoutFrame, type LayoutBox, type LayoutFrame } from '@earendil-w
 import { LAYOUT_NODE, type LayoutNode } from '@earendil-works/pi-tui/dist/layout-node.js'
 import { describe, expect, it, vi } from 'vitest'
 import { ui as wireUi, type MayflyListNode } from '@ephemeral-ai/mayfly-ui'
-import { browser, ui } from '../../../ui/src/index.ts'
+import { browser, compose, ui } from '../../../ui/src/index.ts'
 import {
   MayflyUiSurfaceRuntime,
   compileMayflyEditorShellNode,
@@ -1257,6 +1257,7 @@ describe('compileMayflyUiNode', () => {
     state.setValue('missing', 'ignored')
     const select = { kind: 'select' as const, id: 'select', label: 'Select', value: null, options: [] }
     state.beginSelectEditing(select, 'missing')
+    state.beginSelectEditing({ ...select, options: [{ id: 'a', label: 'A' }] }, 'missing')
     expect(state.finishSelectEditing(select, 'missing', false)).toBeNull()
     const list = ui.list({ id: 'list', role: 'browse', selectedIds: [], items: [] })
     for (const movement of ['home', 'end', 'up', 'down', 'page-up', 'page-down'] as const) {
@@ -1853,7 +1854,7 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     expect(focusedHint(ui.form({ id: 'form', fields: [{ kind: 'toggle', id: 'enabled', label: 'Enabled', value: false }] })))
       .toBe('  Enter toggle')
     expect(focusedHint(ui.form({ id: 'form', fields: [{ kind: 'input', id: 'name', label: 'Name', value: '' }], submitActionId: 'Save' })))
-      .toBe('  Enter submit')
+      .toBe('  Enter submit · Ctrl+S save')
     expect(focusedHint(ui.actions({ id: 'commands', items: [{ id: 'run', label: 'Run' }] })))
       .toBe('  Enter run')
 
@@ -2014,7 +2015,7 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     model.dispose()
   })
 
-  it('lets an enterSubmits textarea submit on Enter and keep Alt+Enter for newlines', async () => {
+  it('keeps Enter out of enterSubmits on a textarea while Ctrl+S submits and Alt+Enter inserts newlines', async () => {
     const events: MayflyUiEvent[] = []
     const model = new UiSurfaceModel('spec', {
       id: 'spec', revision: 0, source: [], scope: { kind: 'app', targetId: 'spec' },
@@ -2037,6 +2038,10 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     focus.handleInput?.('\x1b\r')
     focus.handleInput?.('b')
     focus.handleInput?.('\r')
+    expect(events).toEqual([])
+    expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'send' })
+    focus.handleInput?.('\x1b[A')
+    focus.handleInput?.('\x13')
     await vi.waitFor(() => expect(events.some(event => event.kind === 'submit')).toBe(true))
     const submit = events.find((event): event is Extract<MayflyUiEvent, { readonly kind: 'submit' }> => event.kind === 'submit')!
     expect(submit.submission.forms[0]?.fields.find(field => field.id === 'value')?.value).toBe('a\nb')
@@ -2089,10 +2094,10 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
       .toBe('  Enter next · Alt+Enter newline · Esc done')
 
     const submittingTextarea = ui.form({ id: 'form', enterSubmits: 'send', fields: [{ kind: 'textarea', id: 'notes', label: 'Notes', value: '' }] })
-    expect(focusedHint(submittingTextarea, ['a'])).toBe('  Enter submit · Alt+Enter newline · Esc done')
+    expect(focusedHint(submittingTextarea, ['a'])).toBe('  Enter next · Ctrl+S save · Alt+Enter newline · Esc done')
 
     const submittingInput = ui.form({ id: 'form', enterSubmits: 'send', fields: [{ kind: 'input', id: 'name', label: 'Name', value: '' }] })
-    expect(focusedHint(submittingInput, ['a'])).toBe('  Enter submit · Esc done')
+    expect(focusedHint(submittingInput, ['a'])).toBe('  Enter submit · Ctrl+S save · Esc done')
 
     const select = ui.form({ id: 'form', fields: [{ kind: 'select', id: 'theme', label: 'Theme', value: 'dark', options: [
       { id: 'dark', label: 'Dark' },
@@ -2161,7 +2166,7 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'go' })
   })
 
-  it('lets text fields consume printable accelerators and keeps every accelerator out of editing', () => {
+  it('lets text fields consume printable accelerators while keeping modifier accelerators active during editing', () => {
     const f = fixture()
     const result = compiledSurface(ui.stack.column([
       ui.form({ id: 'form', fields: [{ kind: 'input', id: 'name', label: 'Name', value: '' }] }),
@@ -2177,7 +2182,10 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     expect(f.events).toHaveLength(1)
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'name', editing: true })
     focus.handleInput?.('\x12')
-    expect(f.events).toHaveLength(1)
+    expect(f.events).toEqual([
+      { kind: 'activate', pagePath: [], controlId: 'reload', actionId: 'reload' },
+      { kind: 'activate', pagePath: [], controlId: 'reload', actionId: 'reload' },
+    ])
     expect(focus.render(60).join('\n')).toContain('Esc done')
 
     const selectFixture = fixture()
@@ -3330,5 +3338,104 @@ describe('focus group traversal and autofocus claims', () => {
     scroll.focusTarget!.handleInput?.('\x1b')
     expect(runtime.state.expandedKey).toBeUndefined()
     runtime.dispose()
+  })
+
+  it('reports horizontal focus identity for decision strips, rails, sliders, prompts, and conflicted fields, navigates PageHold conflicts, ignores disabled multiselect toggles, and cancels unclosed paste on Esc', () => {
+    const f = fixture()
+
+    // Standalone hidden decisionStrip sets horizontal: true even with no focusable button.
+    const strip = compiledSurface(compose.decisionStrip({ title: 'Discard changes?' }), f.options)
+    strip.component.render(60)
+    expect(strip.focusTarget?.captureFocusIdentity?.()).toEqual({ controlId: 'mayfly.decision.yes', pagePath: [], horizontal: true })
+    strip.surfaceRuntime.dispose()
+
+    // Rail page input reports horizontal: true via railBack.
+    const rail = compiledSurface(compose.rail({
+      rail: { id: 'nav', activeId: 'general', items: [{ id: 'general', label: 'General' }] },
+      pages: { general: ui.form({ id: 'form', fields: [{ kind: 'input', id: 'name', label: 'Name', value: '' }] }) },
+    }), f.options)
+    rail.focusTarget!.focused = true
+    rail.component.render(80)
+    rail.focusTarget!.handleInput?.('\x1b[C')
+    expect(rail.focusTarget?.captureFocusIdentity?.()).toMatchObject({ controlId: 'name', horizontal: true })
+    rail.surfaceRuntime.dispose()
+
+    // Slider with UiSurfaceModel reports horizontal: true when adjustable.
+    const noopEvents = { prepare: async () => ({ reply: { kind: 'completed' as const }, publish: () => true }) }
+    const sliderNode = ui.slider({ id: 'effort', selectedId: 'mid', levels: [{ id: 'low', label: 'Low' }, { id: 'mid', label: 'Mid' }] })
+    const sliderModel = new UiSurfaceModel('s', { id: 's', revision: 0, source: [], scope: { kind: 'app', targetId: 's' }, update: { reason: 'data' }, node: sliderNode, definition: {}, events: noopEvents })
+    const slider = compileMayflyUiSurfaceNode(sliderNode, { ...f.options, surfaceRuntime: new MayflyUiSurfaceRuntime(sliderModel) })
+    if (!slider.ok) throw new Error(slider.message)
+    slider.value.component.render(60)
+    expect(slider.value.focusTarget?.captureFocusIdentity?.()).toMatchObject({ controlId: 'effort', horizontal: true })
+    sliderModel.dispose()
+
+    // Prompt reports horizontal: true.
+    const promptNode = ui.prompt({ id: 'composer', value: '' })
+    const promptModel = new UiSurfaceModel('p', { id: 'p', revision: 0, source: [], scope: { kind: 'app', targetId: 'p' }, update: { reason: 'data' }, node: promptNode, definition: {}, events: noopEvents })
+    const prompt = compiledSurface(promptNode, f.options, new MayflyUiSurfaceRuntime(promptModel))
+    prompt.component.render(60)
+    expect(prompt.focusTarget?.captureFocusIdentity?.()).toMatchObject({ controlId: 'composer', horizontal: true })
+    prompt.surfaceRuntime.dispose()
+    promptModel.dispose()
+
+    // Conflicted field inside a tabs PageHold exercises LAYOUT_NODE delegation and field-action horizontal identity.
+    const makeTabsForm = (value: string) => compose.tabs({
+      tabs: { id: 'pages', activeId: 'one', items: [{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }] },
+      pages: { one: ui.form({ id: 'form', fields: [{ kind: 'input', id: 'name', label: 'Name', value }] }) },
+    })
+    const conflictModel = new UiSurfaceModel('c', {
+      id: 'c', revision: 0, source: [], scope: { kind: 'app', targetId: 'c' }, update: { reason: 'data' }, node: makeTabsForm('v1'), definition: {}, events: noopEvents,
+    })
+    const conflictRuntime = new MayflyUiSurfaceRuntime(conflictModel)
+    let conflictSurface = compileMayflyUiSurfaceNode(conflictModel.node!, { ...f.options, surfaceRuntime: conflictRuntime })
+    if (!conflictSurface.ok) throw new Error(conflictSurface.message)
+    conflictSurface.value.component.render(80)
+    conflictModel.edit({ pagePath: [{ controlId: 'pages', itemId: 'one' }], formId: 'form', fieldId: 'name' }, 'local')
+    conflictModel.receive({
+      id: 'c', revision: 1, source: [], scope: { kind: 'app', targetId: 'c' }, update: { reason: 'data' }, node: makeTabsForm('remote'), definition: {}, events: noopEvents,
+    })
+    conflictSurface = compileMayflyUiSurfaceNode(conflictModel.node!, { ...f.options, surfaceRuntime: conflictRuntime })
+    if (!conflictSurface.ok) throw new Error(conflictSurface.message)
+    const conflictFocus = conflictSurface.value.focusTarget!
+    conflictFocus.focused = true
+    conflictSurface.value.component.render(80)
+    conflictFocus.handleInput?.('\r')
+    conflictFocus.handleInput?.('\x1b[B')
+    expect(conflictFocus.captureFocusIdentity?.()).toMatchObject({ controlId: 'name', horizontal: true })
+    const firstAction = conflictFocus.captureFocusIdentity?.()?.itemId
+    expect(firstAction).toBeDefined()
+    conflictFocus.handleInput?.('\x1b[C')
+    expect(conflictFocus.captureFocusIdentity?.()?.itemId).not.toBe(firstAction)
+    conflictRuntime.dispose()
+    conflictModel.dispose()
+
+    // Multiselect with only disabled options ignores Space inside the open picker.
+    const disabledMultiNode = ui.form({ id: 'm', fields: [{ kind: 'multiselect', id: 'tags', label: 'Tags', value: [], options: [{ id: 'a', label: 'A', disabled: true }] }] })
+    const multiModel = new UiSurfaceModel('m', { id: 'm', revision: 0, source: [], scope: { kind: 'app', targetId: 'm' }, update: { reason: 'data' }, node: disabledMultiNode, definition: {}, events: noopEvents })
+    const multiSurface = compileMayflyUiSurfaceNode(disabledMultiNode, { ...f.options, surfaceRuntime: new MayflyUiSurfaceRuntime(multiModel) })
+    if (!multiSurface.ok) throw new Error(multiSurface.message)
+    multiSurface.value.focusTarget!.focused = true
+    multiSurface.value.component.render(60)
+    multiSurface.value.focusTarget!.handleInput?.('\r')
+    multiSurface.value.focusTarget!.handleInput?.(' ')
+    expect(multiModel.form({ pagePath: [], formId: 'm' })?.fields.tags?.value).toEqual([])
+    multiModel.dispose()
+
+    // Unclosed bracketed paste in list search is cleared when Esc ends the search.
+    const listNode = ui.list({ id: 'items', role: 'browse', filterable: true, selectedIds: [], items: [{ id: 'a', label: 'Alpha' }] })
+    const listModel = new UiSurfaceModel('l', { id: 'l', revision: 0, source: [], scope: { kind: 'app', targetId: 'l' }, update: { reason: 'data' }, node: listNode, definition: {}, events: noopEvents })
+    const listRuntime = new MayflyUiSurfaceRuntime(listModel)
+    const listSurface = compileMayflyUiSurfaceNode(listNode, { ...f.options, surfaceRuntime: listRuntime })
+    if (!listSurface.ok) throw new Error(listSurface.message)
+    listSurface.value.focusTarget!.focused = true
+    listSurface.value.component.render(60)
+    listSurface.value.focusTarget!.handleInput?.('a')
+    listSurface.value.focusTarget!.handleInput?.('\x1b[200~unclosed')
+    expect(listRuntime.search(listNode).pending).toBe(true)
+    listSurface.value.focusTarget!.handleInput?.('\x1b')
+    expect(listRuntime.search(listNode).pending).toBe(false)
+    listRuntime.dispose()
+    listModel.dispose()
   })
 })

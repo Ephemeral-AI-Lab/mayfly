@@ -89,7 +89,7 @@ import { actionHintLabel, actionScopeActive, effectiveItemKeys } from './ui-acti
 import { UiRowCache } from './ui-row-cache.ts'
 import { FlowListPainter, flowListCanVirtualize, type FlowListModel, type ListPaintOptions, type ListRowSpec } from './ui-list-paint.ts'
 import { canStepLeft, railGroupFor, type TabsTraits } from './ui-focus-levels.ts'
-import { isRail, tabsShape } from './ui-tabs-paint.ts'
+import { isRail } from './ui-tabs-paint.ts'
 import { UiImagePainter } from './ui-image.ts'
 import { paintHostedPrompt, paintPrompt, placeholderLadder, UiPromptEditor, type PromptPaint } from './ui-prompt.ts'
 import { sliderGrammar } from './ui-interaction-slider.ts'
@@ -1208,7 +1208,7 @@ function grammarStateFor(state: FocusState, options: RuntimeCompilerOptions, con
         const facts = slider === undefined ? undefined : sliderGrammar(slider)
         return { kind: 'slider', label: (active.node.hintLabel ?? 'adjust').toLowerCase(), adjustable: facts?.adjustable ?? false, ...(facts?.stuckLeft === true ? { stuckLeft: true as const } : {}), ...(facts?.unpin === true ? { unpin: true } : {}) }
       }
-      case 'toggle': return { kind: 'toggle', ...(formEnterAction(active.form, active.field) === undefined ? {} : { enterSubmits: true }) }
+      case 'toggle': return { kind: 'toggle' }
       case 'field-action': return { kind: 'field-action' }
       case 'text': {
         const completes = editing && active.field.kind !== 'number' && matchingSuggestions(active.field.suggestions, String(state.fieldValue(active.field, active.key))).length > 0
@@ -1219,7 +1219,7 @@ function grammarStateFor(state: FocusState, options: RuntimeCompilerOptions, con
         const enabledIds = field.options.filter(option => option.disabled !== true).map(option => option.id)
         const adjustable = enabledIds.length > 1 || (enabledIds.length === 1 && field.value === null)
         const stuckLeft = field.kind === 'select' && adjustable && !canStepLeft(enabledIds, state.fieldValue(active.field, active.key) as string | null)
-        return { kind: 'select', multiple: field.kind === 'multiselect', picker: editing, adjustable, ...(stuckLeft ? { stuckLeft: true as const } : {}), ...(formEnterAction(active.form, active.field) === undefined ? {} : { enterSubmits: true }) }
+        return { kind: 'select', multiple: field.kind === 'multiselect', picker: editing, adjustable, ...(field.options.length === 0 ? { empty: true as const } : {}), ...(stuckLeft ? { stuckLeft: true as const } : {}) }
       }
       case 'event': {
         if (active.role === 'tab') return { kind: 'tab', ...(active.tabs?.rail === true ? { vertical: true } : {}) }
@@ -1303,12 +1303,17 @@ function grammarStateFor(state: FocusState, options: RuntimeCompilerOptions, con
   }
 }
 
+function isEnterSubmittableField(field: MayflyFormField): boolean {
+  return field.disabled !== true && (field.kind === 'input' || field.kind === 'number' || field.kind === 'secret')
+}
+
 /** The action `Enter` submits a form through: the one it names, or the submit action of a form with a single field (which draws no button). */
 function formEnterAction(form: FormNode, field: MayflyFormField): string | undefined {
+  if (!isEnterSubmittableField(field)) return undefined
   const action = form.enterSubmits ?? (form.fields.length === 1 || form.submitOnLastField === true ? form.submitActionId : undefined)
   if (action === undefined) return undefined
-  if (form.fields.length === 1 || form.submitOnLastField !== true) return action
-  return form.fields.at(-1)?.id === field.id ? action : undefined
+  if (form.submitOnLastField !== true) return action
+  return form.fields.findLast(isEnterSubmittableField)?.id === field.id ? action : undefined
 }
 
 /** The action `ui.save` runs for a form: its own submit action, the action Enter submits through, or the action that submits it. */
@@ -1344,9 +1349,10 @@ function contextualKeyHints(state: FocusState, options: RuntimeCompilerOptions, 
   const merged = new Map<string, ContextKeyHint>()
   const withoutControls = active === undefined && options.contextHints?.focusWithoutControls !== true
   if (options.contextHints?.suppressAuto !== true && !withoutControls) {
-    for (const hint of grammarHints(keyGrammar(grammarStateFor(state, options, controls, active, mode, escapeLabel)))) {
+    const resolveKeys = (actionId: string): readonly string[] => keyActionKeys(options.keymap, actionId)
+    for (const hint of grammarHints(keyGrammar(grammarStateFor(state, options, controls, active, mode, escapeLabel)), resolveKeys)) {
       // Literal key words (the "Type" of type-to-filter) are prose; key names are not translated.
-      const keys = hint.keys === 'Type' ? coreText(options, 'Type') : hint.keys ?? hintNotation(hint.actions!.flatMap(actionId => keyActionKeys(options.keymap, actionId).slice(0, 1)))
+      const keys = hint.keys === 'Type' ? coreText(options, 'Type') : hint.keys ?? hintNotation(hint.actions!.flatMap(actionId => resolveKeys(actionId).slice(0, 1)))
       merged.set(hint.id, { id: hint.id, keys, label: hint.label, compact: hint.compact ?? keys, priority: hint.priority })
     }
   }
@@ -1378,7 +1384,7 @@ function contextualKeyHints(state: FocusState, options: RuntimeCompilerOptions, 
 
 /** Where each hint fragment sits in the row, by hint id (the kit's `order`). */
 const HINT_ORDER: Readonly<Record<string, number>> = {
-  navigate: 10, adjust: 20, branch: 20, toggle: 20, numbered: 30, 'prompt-complete': 35, activate: 40, confirm: 45, keyed: 50, reset: 50,
+  navigate: 10, adjust: 20, branch: 20, toggle: 20, numbered: 30, 'prompt-complete': 35, activate: 40, confirm: 45, keyed: 50, reset: 50, save: 50,
   expand: 50, other: 55, search: 60, clear: 60, newline: 60, complete: 65, tabs: 70, group: 80, escape: 90, dismiss: 90, labels: 20,
 }
 
@@ -1540,7 +1546,7 @@ function walkControls(node: CompilableNode, options: RuntimeCompilerOptions, pat
       }
       case 'tabs':
         {
-          const rail = isRail(current, safeViewport(options.getViewport).columns)
+          const rail = isRail(current)
           const tabs = { rail, wizard: current.mode === 'wizard', count: current.items.length, ...(current.hintLabel === undefined ? {} : { hintLabel: current.hintLabel }) }
           for (const item of current.items) if (item.disabled !== true) controls.push({ kind: 'event', role: 'tab', activation: 'enter', key: scopedControlKey('tabs', current.id, item.id), renderKey: item.id, identity: scopedFocusIdentity(current.id, item.id), preferred: item.id === (options.listRuntime.activeTab({ pagePath, controlId: current.id }) ?? current.activeId), group: scopedControlGroup('tabs', current.id), navigation: rail ? 'vertical' : 'horizontal', tabs, event: { kind: 'tab-change', pagePath, controlId: current.id, tabId: item.id } })
         }
@@ -1922,10 +1928,10 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
     case 'tabs': {
       const component = staticComponent(width => {
         const completed = options.listRuntime.interaction?.completedSteps({ pagePath, controlId: node.id }) ?? []
-        const shaped = tabsShape({ ...node, activeId: options.listRuntime.activeTab({ pagePath, controlId: node.id }) ?? node.activeId }, safeViewport(options.getViewport).columns)
-        const rows = renderTabs(shaped, width, patternFocus(state, scopedControlGroup('tabs', node.id)), options.colors, completed, { cache: options.listRuntime.rows, counters: options.counters })
+        const current = { ...node, activeId: options.listRuntime.activeTab({ pagePath, controlId: node.id }) ?? node.activeId }
+        const rows = renderTabs(current, width, patternFocus(state, scopedControlGroup('tabs', node.id)), options.colors, completed, { cache: options.listRuntime.rows, counters: options.counters })
         // A rail counts the rows its cache painted; a strip is two rows and keeps no cache.
-        if (shaped.orientation !== 'vertical') countWork(options.counters, 'rowsPainted', rows.length)
+        if (!isRail(current)) countWork(options.counters, 'rowsPainted', rows.length)
         countWork(options.counters, 'componentRenders')
         return rows
       }, options, false)
@@ -2497,7 +2503,8 @@ export class MayflyUiSurfaceRuntime {
         if (address !== undefined) this.interaction?.edit(address, value)
       },
       textEditor: (field, key) => this.textEditor(field, key),
-      beginSelectEditing: (_field, key) => {
+      beginSelectEditing: (field, key) => {
+        if (field.options.length === 0) return
         this.state.setEditing(key)
         const address = this.fieldAddresses.get(key)
         if (address !== undefined) this.interaction?.updateForm(address, { kind: 'begin-picker', fieldId: address.fieldId })
@@ -2530,6 +2537,7 @@ export class MayflyUiSurfaceRuntime {
     if (!this.live) throw new Error('surface runtime is disposed')
     this.node = node
     this.options = options
+    this.interaction?.setEscapeFallback(options.onUnhandledEscape)
     this.layoutViewport = setLayoutViewport
     this.listRowBudget = undefined
     this.listWindows = new WeakMap()
@@ -2893,6 +2901,7 @@ export class MayflyUiSurfaceRuntime {
     this.generation += 1
     this.node = undefined
     this.options = undefined
+    this.interaction?.setEscapeFallback(undefined)
     this.layoutViewport = undefined
     this.listRowBudget = undefined
     this.setFocused(false)
@@ -3095,7 +3104,7 @@ class CompiledSurface implements MayflyEditorShellComponent {
   hasControls(): boolean {
     const controls = this.state.allControls()
     const deferred = containsDeferredNode(this.node)
-    return controls.length > 0 || deferred
+    return controls.length > 0 || this.state.accelerators().length > 0 || deferred
   }
 
   /**
@@ -3120,16 +3129,38 @@ class CompiledSurface implements MayflyEditorShellComponent {
     this.viewport = safeViewport(this.options.getViewport)
     const controls = reconcile(this.state)
     const active = controls[this.state.lastIndex]
-    /* a live focus facade is created only for a tree with controls. */
-    if (active === undefined) return undefined
+    const decisionOpen = this.surfaceRuntime.interaction?.decisionNode !== undefined
+      || this.state.accelerators().some(entry => entry.item.id.startsWith('mayfly.decision.'))
+    /* a live focus facade is created only for a tree with controls or a hidden decision strip. */
+    if (active === undefined) return decisionOpen ? { controlId: 'mayfly.decision.yes', pagePath: [], horizontal: true } : undefined
     const tabControlId = controlGroups(controls)
       .filter(group => group.kind === 'tabs')[this.state.lastTabGroupIndex]
       ?.entries[0]?.control.identity.controlId
-    const identity: MayflyFocusIdentity = (active.kind === 'text' || active.kind === 'select')
-      && this.state.editingKey === active.key
-      ? { ...active.identity, editing: true }
-      : active.identity
+    const editing = (active.kind === 'text' || active.kind === 'select') && this.state.editingKey === active.key
+    const horizontal = decisionOpen || editing || this.consumesHorizontalArrows(controls, active)
+    const identity: MayflyFocusIdentity = {
+      ...active.identity,
+      ...(editing ? { editing: true } : {}),
+      ...(horizontal ? { horizontal: true } : {}),
+    }
     return tabControlId === undefined ? identity : { ...identity, tabControlId }
+  }
+
+  private consumesHorizontalArrows(controls: readonly ControlDescriptor[], active: ControlDescriptor): boolean {
+    const grammar = grammarStateFor(this.state, this.runtimeOptions, controls, active, this.mode, undefined)
+    if (grammar.railBack === true) return true
+    const control = grammar.control
+    switch (control.kind) {
+      case 'text': return control.field === 'number'
+      case 'select': return !control.multiple && control.adjustable
+      case 'slider': return control.adjustable
+      case 'prompt':
+      case 'field-action':
+      case 'tab': return true
+      case 'action': return control.decision || grammar.siblings > 1
+      case 'row': return control.input !== undefined || control.segment !== undefined || control.tree || control.expandable === true || grammar.wizard === true
+      default: return false
+    }
   }
 
   restoreFocusIdentity(identity: MayflyFocusIdentity): boolean {
@@ -3625,6 +3656,7 @@ class CompiledSurface implements MayflyEditorShellComponent {
       case 'done': this.commitEditing(active as EditableControl); return
       case 'end-search': {
         const node = (active as Extract<ControlDescriptor, { readonly kind: 'event' }>).listEntry?.node ?? (active as Extract<ControlDescriptor, { readonly kind: 'list' }>).node
+        this.surfaceRuntime.search(node).cancelPaste()
         this.surfaceRuntime.interaction!.updateChoice({ pagePath: this.surfaceRuntime.pagePath(node), controlId: node.id }, { kind: 'stop-search' })
         return
       }

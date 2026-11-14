@@ -173,6 +173,7 @@ async function fixture(runtime = createRuntime(), compilerComponents: MayflyComp
       mayflyComponents: compilerComponents,
       mayflyTheme: { colors },
       mayflyKeymap: keymap,
+      emit: () => {},
     })
     mountMayflySurfaceRenderer(owner as never, runtime.runtime, contextHints, root.get('mayflyUiImages'), counters)
     owners.push(owner)
@@ -1136,14 +1137,19 @@ it('requests independent frames for pane loaders and releases their clock on rem
   try {
     const repaint = vi.spyOn(bench.runtime.runtime, 'requestRender')
     const handle = bench.register({ id: 'loading-pane', placement: 'bottom', render: () => ui.loader({ message: 'Loading' }) })
+    const header = bench.register({ id: 'header-loader', placement: 'header', render: () => ui.loader({ message: 'Header' }) })
+    const covered = bench.root.mayflyOverlays.open({ id: 'lane-covered', presentation: 'editor', capturing: true }, ui.surface({ chrome: 'lane', coverStatus: true, child: ui.text('covered') }))
     await flush(8)
     const component = entry(bench.runtime.surfaces, 'loading-pane').component
+    const headerComponent = entry(bench.runtime.surfaces, 'header-loader').component
     expect(component.render(40).join('\n')).toContain('⣾ Loading')
+    expect(headerComponent.render(40).join('\n')).toContain('⣾ Header')
     repaint.mockClear()
     vi.advanceTimersByTime(100)
-    expect(repaint).toHaveBeenCalledOnce()
+    expect(repaint).toHaveBeenCalled()
     expect(component.render(40).join('\n')).toContain('⣽ Loading')
-    handle.dispose(); await flush(8)
+    expect(headerComponent.render(40).join('\n')).toContain('⣽ Header')
+    covered.dispose(); header.dispose(); handle.dispose(); await flush(8)
     repaint.mockClear()
     vi.advanceTimersByTime(800)
     expect(repaint).not.toHaveBeenCalled()

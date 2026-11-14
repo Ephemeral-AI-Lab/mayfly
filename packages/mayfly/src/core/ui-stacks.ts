@@ -12,6 +12,7 @@
 
 import { HStack, ScrollView, VStack, compositeTuiLine, type Component } from '@earendil-works/pi-tui'
 import { allocateStackSizes, visibleStackEntries } from '@earendil-works/pi-tui/dist/components/stack.js'
+import { getLayoutNode, LAYOUT_NODE, type LayoutNode } from '@earendil-works/pi-tui/dist/layout-node.js'
 import { blankRows, concatRows, declaredWidthOf, isVirtualRows, rowSourceOf, sliceRows, virtualRows } from './ui-rows.ts'
 import { visibleWidth } from './width.ts'
 
@@ -278,6 +279,10 @@ export class PageHold implements Component {
     const others = this.group.others(this, width, key)
     this.group.shown(this, rows.length)
     return holdHeight(rows, this.group.peaks, key, others)
+  }
+
+  [LAYOUT_NODE](): LayoutNode {
+    return getLayoutNode(this.inner) ?? { type: 'vstack', entries: [{ component: this.inner, basis: 'auto', grow: 1, shrink: 1 }], gap: 0, align: 'stretch' }
   }
 
   invalidate(): void { this.inner.invalidate() }

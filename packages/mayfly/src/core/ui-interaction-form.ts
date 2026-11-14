@@ -47,12 +47,12 @@ export function formAddressKey(address: MayflyFormAddress): string {
   return JSON.stringify([address.pagePath.map(segment => [segment.controlId, segment.itemId]), address.formId])
 }
 
-function equalFieldValue(left: MayflyFieldValue, right: MayflyFieldValue): boolean {
+export function equalFieldValue(left: MayflyFieldValue, right: MayflyFieldValue): boolean {
   if (!Array.isArray(left) || !Array.isArray(right)) return left === right
   return left.length === right.length && left.every(id => right.includes(id))
 }
 
-function draftValue(field: MayflyFormField, value: MayflyFieldValue): MayflyFieldValue {
+export function draftValue(field: MayflyFormField, value: MayflyFieldValue): MayflyFieldValue {
   return field.kind === 'number' ? value === null ? '' : String(value) : value
 }
 
@@ -142,8 +142,7 @@ export function formDirty(state: UiFormState): boolean {
 }
 
 function fieldChange(field: UiFieldState, value: MayflyFieldValue, reset: boolean): MayflySubmittedField['change'] {
-  if (reset) return field.baselineOrigin === 'inherited' && equalFieldValue(value, draftValue(field.definition, field.baseline)) ? 'unchanged' : 'reset'
-  if (field.definition.kind === 'secret' && value === '') return 'unchanged'
+  if (reset) return field.definition.origin !== 'explicit' && equalFieldValue(value, draftValue(field.definition, field.baseline)) ? 'unchanged' : 'reset'
   return field.baselineOrigin === 'explicit' && equalFieldValue(value, draftValue(field.definition, field.baseline)) ? 'unchanged' : 'set'
 }
 
@@ -203,7 +202,7 @@ export function reduceForm(state: UiFormState, intent: UiFormIntent): UiFormStat
   }
   if (state.pending !== undefined || field.definition.disabled === true) return state
   if (intent.kind === 'begin-picker') {
-    if (field.picker !== undefined || !('options' in field.definition)) return state
+    if (field.picker !== undefined || !('options' in field.definition) || field.definition.options.length === 0) return state
     const picker = createChoiceState(fieldChoice(field.definition, field.value))
     return freezeWire({ ...state, fields: { ...state.fields, [intent.fieldId]: { ...field, picker } } })
   }
