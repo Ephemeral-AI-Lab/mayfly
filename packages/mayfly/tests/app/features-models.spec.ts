@@ -417,6 +417,8 @@ describe('RemoteModelsController reference wire UI', () => {
     expect(test.browser().scope).toEqual({ kind: 'session', sessionId: test.ref.sessionId })
     expect(test.render()).toContain('Select a model')
     expect(test.render()).toContain('128k context')
+    expect(test.render()).toContain('"id":"refresh"')
+    expect(test.render()).toContain('"key":"ctrl+r"')
     const node = test.browser().view() as unknown as { child: { id: string, numbered: string, filterable: boolean, items: readonly unknown[] } }
     expect(node.child).toMatchObject({ id: 'selection', numbered: 'focus', filterable: true })
     expect(node.child.items[0]).toMatchObject({ label: 'DeepSeek/DeepSeek Chat', group: 'DeepSeek', current: true, segment: { inheritedId: 'low' } })

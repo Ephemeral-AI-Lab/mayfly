@@ -102,13 +102,16 @@ describe('the rail', () => {
     }
   })
 
-  it('becomes the horizontal strip below 60 columns, with ←/→, Alt+←/→ and Enter', () => {
+  it('stays vertical below 60 columns and shrinks the rail alongside its page', () => {
     const view = open(settings(selectPage), 58)
-    expect(view.hint()).toBe('Enter open · Alt+←/→ tabs · Esc close')
-    view.press(KEY.right)
+    expect(view.hint()).toBe('↑/↓ labels · → open · Esc close')
+    for (const row of view.rows()) expect(row.length).toBeLessThanOrEqual(58)
+    view.press(KEY.down)
     expect(view.tabs()).toEqual(['perm'])
-    view.press(KEY.altLeft, KEY.altLeft)
-    expect(view.tabs()).toEqual(['perm', 'model', 'general'])
+    view.press(KEY.right)
+    expect(view.hint()).toContain('Esc back')
+    view.press(KEY.left)
+    expect(view.hint()).toBe('↑/↓ labels · → open · Esc close')
   })
 })
 

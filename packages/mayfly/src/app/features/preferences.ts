@@ -51,7 +51,7 @@ export class RemotePreferencesController extends RemoteFeatureController {
       keymap?.applyOverrides(resolved.keybindings)
       const language = remoteProperty(mayfly.value, 'language')
       const theme = remoteProperty(mayfly.value, 'theme')
-      if (typeof language === 'string' && REMOTE_LANGUAGES.some(option => option.id === language)) this.context.presentation.setLocale(language)
+      if (typeof language === 'string' && (language === 'system' || REMOTE_LANGUAGES.some(option => option.id === language))) this.context.presentation.setLocale(language)
       const defaultChanged = typeof theme === 'string' && (this.lastHostTheme?.client !== client || this.lastHostTheme.theme !== theme)
       const themeChanged = defaultChanged && theme !== this.context.presentation.snapshot.theme
       if (themeChanged && this.context.presentation.themes.some(option => option.key === theme)) {
@@ -168,13 +168,18 @@ export class RemotePreferencesController extends RemoteFeatureController {
       this.context.presentation.setLocale(locale)
       if (client === undefined) return
       await this.persist(client, 'mayfly', [{ op: 'set', path: ['language'], value: locale }], operation?.signal)
-      if (operation?.valid()) await this.persist(client, 'locale', [{ op: 'set', path: ['preference'], value: locale }], operation?.signal)
+      if (operation?.valid()) await this.persist(client, 'locale', [locale === 'system' ? { op: 'unset', path: ['preference'] } : { op: 'set', path: ['preference'], value: locale }], operation?.signal)
     } finally { operation?.dispose() }
   }
 
   /** Persist an onboarding default best effort, preserving live choices on failure. */
   async persistMayfly(client: HostClient, operations: readonly SettingsPathOpView[], parent?: AbortSignal): Promise<void> {
     await this.persist(client, 'mayfly', operations, parent)
+  }
+
+  /** Onboarding acknowledges a step only after its Host defaults are saved. */
+  async persistOnboarding(client: HostClient, ns: string, operations: readonly SettingsPathOpView[], parent?: AbortSignal): Promise<void> {
+    await this.persist(client, ns, operations, parent, true)
   }
 
   private isActive(client: HostClient): boolean {
@@ -186,20 +191,27 @@ export class RemotePreferencesController extends RemoteFeatureController {
     ns: string,
     operations: readonly SettingsPathOpView[],
     parent?: AbortSignal,
+    required = false,
   ): Promise<void> {
     const operation = this.hostOperation(client, parent)
     if (operation === undefined) return
     try {
       const settings = await remoteValue(client.remote.settings.describe())
-      if (!operation.valid() || !settings.writable) return
+      if (!operation.valid()) return
+      if (!settings.writable) {
+        if (required) throw new Error('Settings are read-only')
+        return
+      }
       const descriptor = settings.namespaces.find((candidate: import('@deepseek-ai/dsh-api-remotes/client').SettingsNamespaceView) => candidate.ns === ns)
       if (descriptor === undefined) {
+        if (required) throw new Error(ns === 'mayfly' ? REMOTE_MAYFLY_SETTINGS_REQUIREMENT : `Settings namespace "${ns}" is unavailable`)
         if (ns === 'mayfly') this.context.notice.set(REMOTE_MAYFLY_SETTINGS_REQUIREMENT)
         return
       }
       const revision = this.settings.revision(descriptor, settings.writable)
       await this.settings.mutate(client, ns, operations, revision, operation.signal)
     } catch (error) {
+      if (required) throw error
       if (operation.valid()) this.context.notice.set(remoteErrorMessage(error))
     } finally { operation.dispose() }
   }

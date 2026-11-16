@@ -1,6 +1,6 @@
 /** Native Session routing and local command admission for the independent TUI. @module */
 import { rewindCandidates } from '../interaction/rewind.ts'
-import { collectRemoteSessionEvents } from './operations/support.ts'
+import { collectRemoteSessionEvents, isRemoteRecord, remoteReadString } from './operations/support.ts'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import { HostKey, type SessionRef } from '../client/types.ts'
@@ -649,8 +649,12 @@ export class RemoteApp {
       } catch (error) { if (current()) this.notice.set(error instanceof Error ? error.message : String(error), 'error') }
       return
     }
-    const title = binding.session.projections.faceOf('title').getSnapshot()
-    this.panels.showRename(typeof title === 'string' ? title : '', async value => { await save(value) }, current, listener => {
+    const projected = binding.session.projections.faceOf('title').getSnapshot()
+    const projectedTitle = typeof projected === 'string'
+      ? projected
+      : isRemoteRecord(projected) ? remoteReadString(projected, 'value') : undefined
+    const initialTitle = projectedTitle ?? client.sessions.list.getSnapshot().byId[ref.sessionId]?.displayTitle ?? ''
+    this.panels.showRename(initialTitle, async value => { await save(value) }, current, listener => {
       const off = [this.subscribeTopology(listener), client.state.subscribe(listener)]
       const displayed = this.subscribeDisplayedView?.(listener)
       if (displayed !== undefined) off.push(displayed)

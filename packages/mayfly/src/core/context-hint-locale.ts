@@ -44,6 +44,7 @@ const zh = Object.freeze({
   'Back to bottom · {key}': '回到底部 · {key}',
   'New messages · {key}': '新消息 · {key}',
   reset: '重置',
+  save: '保存',
   'ready in a moment': '稍候即可操作',
   // The prompt: the recall position in its corner (`↑ history 2/4`) and the words of its hint row.
   history: '历史',

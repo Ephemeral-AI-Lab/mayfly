@@ -1,7 +1,7 @@
 /** Shared field conflict decisions and the reset available to a focused field.
  * @module @ephemeral-ai/mayfly/core/ui-interaction-field-actions
  */
-import type { UiFormIntent, UiFormState } from './ui-interaction-form.ts'
+import { draftValue, equalFieldValue, type UiFormIntent, type UiFormState } from './ui-interaction-form.ts'
 
 export interface UiFieldAction { readonly id: string, readonly label: string, readonly intent: UiFormIntent }
 
@@ -26,6 +26,8 @@ export function fieldReset(form: UiFormState | undefined, fieldId: string): 'inh
   // With no declared default, Delete restores the opening value, and only while the field was edited.
   if (field.definition.resetValue === undefined) return field.change === 'set' ? 'reset' : undefined
   if (field.change === 'reset') return undefined
-  if (field.change === 'unchanged' && field.baselineOrigin === 'inherited') return undefined
-  return field.definition.origin === undefined ? 'reset' : 'inherit'
+  if (field.definition.origin !== undefined) {
+    return field.change === 'unchanged' && field.baselineOrigin === 'inherited' ? undefined : 'inherit'
+  }
+  return equalFieldValue(field.value, draftValue(field.definition, field.definition.resetValue)) ? undefined : 'reset'
 }

@@ -1,7 +1,7 @@
 /**
  * The forms of slice 1.6, to run beside scenes 3, 4, and 12 of the design prototype: group headings, a help line, the
  * `•` mark and the origin notes, a saved secret, a number that steps, a textarea that opens its box, completions on
- * Tab, a pattern, a form that Enter submits from a select, and a single-field form that draws no button.
+ * Tab, a pattern, a form whose text fields Enter submits while selects still open their picker, and a single-field form that draws no button.
  *
  * @module @mayfly-example/ui-gallery/groups/forms
  */
@@ -29,7 +29,7 @@ export function formsGroup() {
       ],
       submitActionId: 'gallery-forms-save',
     }),
-    ui.text('enterSubmits: Enter submits from a select or a toggle too, and Space opens the picker', { tone: 'muted' }),
+    ui.text('enterSubmits: Enter submits from text fields, while Enter on a select or toggle keeps its own action', { tone: 'muted' }),
     ui.form({
       id: 'gallery-forms-region',
       enterSubmits: 'gallery-forms-region-save',

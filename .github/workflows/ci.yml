@@ -77,6 +77,8 @@ jobs:
   check:
     name: check (${{ github.event_name == 'pull_request' && 'pr' || 'full' }} tier)
     runs-on: ubuntu-latest
+    env:
+      PNPM_CONFIG_STORE_DIR: ${{ runner.temp }}/pnpm-store
     concurrency:
       group: ci-${{ github.ref }}
       cancel-in-progress: true

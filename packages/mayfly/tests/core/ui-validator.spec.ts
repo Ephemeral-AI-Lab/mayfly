@@ -942,3 +942,82 @@ it('admits an inherited nullable toggle reset without coercing it to false', () 
   const node = ui.form({ id: 'nullable', fields: [{ id: 'enabled', kind: 'toggle', label: 'Enabled', value: true, resetValue: null }] })
   expect(accepted(node)).toEqual(node)
 })
+
+describe('cross-scope action keys, exclusive responsive branches, list hazards, and editor shell keys', () => {
+  it('rejects duplicate action keys between root scope and child tab scopes while allowing sibling tabs and independent tab strips', () => {
+    const crossScope = ui.stack.column([
+      ui.tabs({ id: 'tabs', activeId: 'a', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }),
+      ui.child(ui.actions({ id: 'tab-actions', items: [{ id: 'clear', label: 'Clear', key: 'ctrl+x' }] }), { tab: { controlId: 'tabs', itemId: 'a' } }),
+      ui.actions({ id: 'root-actions', items: [{ id: 'delete', label: 'Delete', key: 'ctrl+x' }] }),
+    ])
+    expect(validateMayflyUiNode(crossScope)).toMatchObject({ ok: false, message: expect.stringContaining('is already bound on this page') })
+
+    const siblingTabs = ui.stack.column([
+      ui.tabs({ id: 'tabs', activeId: 'a', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }),
+      ui.child(ui.actions({ id: 'actions-a', items: [{ id: 'act-a', label: 'Act A', key: 'ctrl+x' }] }), { tab: { controlId: 'tabs', itemId: 'a' } }),
+      ui.child(ui.actions({ id: 'actions-b', items: [{ id: 'act-b', label: 'Act B', key: 'ctrl+x' }] }), { tab: { controlId: 'tabs', itemId: 'b' } }),
+    ])
+    expect(accepted(siblingTabs)).toBeDefined()
+
+    const twoStrips = ui.stack.column([
+      ui.tabs({ id: 'left-tabs', activeId: 'a', items: [{ id: 'a', label: 'A' }] }),
+      ui.tabs({ id: 'right-tabs', activeId: 'x', items: [{ id: 'x', label: 'X' }] }),
+      ui.child(ui.actions({ id: 'left-act', items: [{ id: 'l', label: 'L', key: 'ctrl+x' }] }), { tab: { controlId: 'left-tabs', itemId: 'a' } }),
+      ui.child(ui.actions({ id: 'right-act', items: [{ id: 'r', label: 'R', key: 'ctrl+x' }] }), { tab: { controlId: 'right-tabs', itemId: 'x' } }),
+    ])
+    expect(validateMayflyUiNode(twoStrips)).toMatchObject({ ok: false, message: expect.stringContaining('is already bound on this page') })
+  })
+
+  it('admits mutually exclusive responsive width branches with distinct controls and nested whens while rejecting overlapping ones', () => {
+    const exclusive = ui.stack.column([
+      ui.child(ui.stack.column([
+        ui.list({ id: 'files', role: 'browse', filterable: true, filterMode: 'slash', selectedIds: [], items: [{ id: 'f1', label: 'a.ts', current: true }] }),
+        ui.child(ui.actions({ id: 'bar', items: [{ id: 'copy', label: 'Copy', key: 'c' }] }), { when: { minWidth: 100 } }),
+        ui.child(ui.actions({ id: 'bar', items: [{ id: 'copy', label: 'Copy', key: 'c' }] }), { when: { maxWidth: 99 } }),
+      ]), { when: { minWidth: 80 } }),
+      ui.child(ui.stack.column([
+        ui.list({ id: 'files', role: 'browse', filterable: true, filterMode: 'slash', selectedIds: [], items: [{ id: 'f1', label: 'a.ts' }] }),
+        ui.actions({ id: 'bar', items: [{ id: 'copy', label: 'Copy', key: 'c' }] }),
+      ]), { when: { maxWidth: 79 } }),
+    ])
+    const cache = createAdmissionCache()
+    const counters = createWorkCounters()
+    const res = validateMayflyUiNode(exclusive, counters, cache)
+    expect(res.ok).toBe(true)
+    if (!res.ok) throw new Error(res.message)
+    const stack = res.value as Extract<import('@ephemeral-ai/mayfly-ui').MayflyUiNode, { kind: 'stack' }>
+    const wide = materializeDeferredUiNode(stack.children[0]!.node)
+    expect(wide).toMatchObject({ ok: true })
+    if (!wide?.ok) throw new Error('expected wide branch to materialize')
+    const wideStack = wide.value as Extract<import('@ephemeral-ai/mayfly-ui').MayflyUiNode, { kind: 'stack' }>
+    expect(materializeDeferredUiNode(wideStack.children[1]!.node)).toMatchObject({ ok: true })
+    expect(materializeDeferredUiNode(wideStack.children[2]!.node)).toMatchObject({ ok: true })
+    expect(materializeDeferredUiNode(stack.children[1]!.node)).toMatchObject({ ok: true })
+  })
+
+  it('rejects "/" on slash-filtered lists and digits on numbered lists unless scoped elsewhere, and rejects unmodified editor shell keys', () => {
+    const slashConflict = ui.stack.column([
+      ui.list({ id: 'items', role: 'browse', filterable: true, filterMode: 'slash', selectedIds: [], items: [{ id: 'a', label: 'A' }] }),
+      ui.actions({ id: 'bar', items: [{ id: 'find', label: 'Find', key: '/' }] }),
+    ])
+    expect(validateMayflyUiNode(slashConflict)).toMatchObject({ ok: false, message: expect.stringContaining('slash filter trigger "/"') })
+
+    const numberedConflict = ui.stack.column([
+      ui.list({ id: 'items', role: 'choose', numbered: true, selectedIds: [], items: [{ id: 'a', label: 'A' }] }),
+      ui.actions({ id: 'bar', items: [{ id: 'one', label: 'One', key: '1' }] }),
+    ])
+    expect(validateMayflyUiNode(numberedConflict)).toMatchObject({ ok: false, message: expect.stringContaining('numbered list selection') })
+
+    const scopedElsewhere = ui.stack.column([
+      ui.list({ id: 'items', role: 'choose', numbered: true, selectedIds: [], items: [{ id: 'a', label: 'A' }] }),
+      ui.scroll(ui.text('other'), { id: 'other', height: 4 }),
+      ui.actions({ id: 'bar', scope: 'other', items: [{ id: 'one', label: 'One', key: '1' }] }),
+    ])
+    expect(accepted(scopedElsewhere)).toBeDefined()
+
+    expect(validateMayflyEditorShellNode(ui.actions({ id: 'ext', items: [{ id: 'help', label: 'Help', key: 'f1' }] }))).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('needs a modifier accelerator'),
+    })
+  })
+})

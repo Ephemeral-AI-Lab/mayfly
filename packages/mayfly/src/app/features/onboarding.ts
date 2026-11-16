@@ -12,11 +12,13 @@ import type { RemoteModelsController } from './models.ts'
 import {
   RemoteFeatureController,
   RemoteFeatureOperation,
+  RemoteCallError,
   remoteErrorMessage,
   remoteProperty,
   remoteValue,
 } from './official.ts'
 import type { MayflySubmission, MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
+import { accountOutcomeText } from '../../components/account-panel.ts'
 import { onboardingLabels } from '../../components/onboarding-labels.ts'
 import { onboardingWizard, ONBOARDING_WIZARD, ONBOARDING_PREFERENCES, ONBOARDING_CONNECT, ONBOARDING_READY, ONBOARDING_PREFERENCES_FORM, ONBOARDING_PERMISSION_FIELD, ONBOARDING_STARTUP_FIELD, ONBOARDING_CONNECT_LIST, ONBOARDING_KEY_FORM, ONBOARDING_KEY_FIELD, ONBOARDING_SIGN_IN, type OnboardingFacts } from '../../components/onboarding-wizard.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
@@ -121,6 +123,16 @@ export class RemoteOnboardingController extends RemoteFeatureController {
       }
     })()
     if (!operation.valid()) return
+    const selected = this.context.hosts.current()
+    const isCurrent = () => {
+      if (!operation.valid()) return false
+      const now = this.context.hosts.current()
+      return selected === undefined ? now === undefined : now?.client === selected.client
+        && now.ref.host === selected.ref.host && now.ref.sessionId === selected.ref.sessionId
+        && now.binding === selected.binding && now.access === selected.access
+    }
+    operation.onDispose(this.context.hosts.subscribe(() => { if (!isCurrent()) operation.dispose() }))
+    if (!isCurrent()) { operation.dispose(); return }
     let step: Step = ONBOARDING_PREFERENCES
     let connection: Connection = 'pending'
     let keyEntry = false
@@ -141,6 +153,10 @@ export class RemoteOnboardingController extends RemoteFeatureController {
       permission: resolved.permissionDefault,
     }
     const baseline = { ...choice }
+    const saved = { ...choice }
+    let savedLocale = choice.language
+    let appliedPermission = choice.permission
+    let preferencesSaved = false
     const id = 'mayfly.provider.onboarding'
     const source = [{ resourceId: id, revision: 1 }]
     const pathOf = (itemId: Step) => [{ controlId: ONBOARDING_WIZARD, itemId }]
@@ -174,7 +190,10 @@ export class RemoteOnboardingController extends RemoteFeatureController {
             ...attempt?.expiresAt === undefined ? {} : { remainingMs: attempt.expiresAt - Date.now() },
             ...expiryTotalMs === undefined ? {} : { totalMs: expiryTotalMs },
             ...snapshot.callbackPort === undefined ? {} : { callbackPort: snapshot.callbackPort },
-            ...snapshot.error === undefined ? {} : { endedText: snapshot.error },
+            ...(() => {
+              const endedText = snapshot.error ?? (attempt !== null && attempt !== undefined && snapshot.stage === 'ended' ? accountOutcomeText(attempt, t) : undefined)
+              return endedText === undefined ? {} : { endedText }
+            })(),
           } },
         },
         summary: [
@@ -194,7 +213,7 @@ export class RemoteOnboardingController extends RemoteFeatureController {
       return { kind: 'accepted', node: view(), source, navigate: pathOf(next) }
     }
     const pickModel = async (provider: string): Promise<void> => {
-      if (!operation.valid()) return
+      if (!isCurrent()) return
       const overlays = this.context.ctx.mayflyOverlays
       const { promise: closed, resolve: finish } = Promise.withResolvers<void>()
       const off = overlays.subscribe(delta => { if (delta.kind === 'remove' && delta.id === 'mayfly.models') finish() })
@@ -205,11 +224,11 @@ export class RemoteOnboardingController extends RemoteFeatureController {
       } finally { off() }
     }
     const finishAccount = async (current: RemoteAccountSignInFlow): Promise<void> => {
-      if (!await current.connected || !operation.valid() || flow !== current) return
+      if (!await current.connected || !isCurrent() || flow !== current) return
       connection = 'account'
       panel?.refresh()
       await pickModel('deepseek-account')
-      if (!operation.valid() || flow !== current) return
+      if (!isCurrent() || flow !== current) return
       flow = undefined
       current.dispose()
       step = ONBOARDING_READY
@@ -218,16 +237,33 @@ export class RemoteOnboardingController extends RemoteFeatureController {
     const startAccount = async (): Promise<MayflyUiActionReply> => {
       if (!resolved.canSignIn) return { kind: 'cancelled' }
       const current = await this.accounts.createSignInFlow(client, () => { panel?.refresh() }, operation.signal)
-      if (current === undefined || !operation.valid()) { current?.dispose(); return { kind: 'cancelled' } }
+      if (current === undefined || !isCurrent()) { current?.dispose(); return { kind: 'cancelled' } }
       flow = current
       panel?.refresh()
       void finishAccount(current)
       void current.start().catch((error: unknown) => {
-        if (operation.valid() && flow === current) this.context.notice.set(remoteErrorMessage(error))
+        if (isCurrent() && flow === current) this.context.notice.set(remoteErrorMessage(error))
       })
       return stay()
     }
-    const settlePreferences = async (submission: MayflySubmission): Promise<MayflyUiActionReply> => {
+    const persistPermission = async (permission: string, signal: AbortSignal): Promise<boolean> => {
+      if (permission !== saved.permission) {
+        const settings = await this.settings.describe(client)
+        if (!isCurrent() || signal.aborted || settings === undefined) return false
+        const descriptor = settings.namespaces.find((candidate: SettingsNamespaceView) => candidate.ns === 'permission')
+        if (descriptor === undefined) throw new Error('Settings namespace "permission" is unavailable')
+        if (!settings.writable) throw new Error('Settings are read-only')
+        const revision = this.settings.revision(descriptor, settings.writable)
+        await this.settings.mutate(client, 'permission', [{ op: 'set', path: ['defaultPreset'], value: permission }], revision, signal)
+        saved.permission = permission
+      }
+      if (!isCurrent() || signal.aborted) return false
+      const selection = this.context.hosts.current()
+      if (selection !== undefined && permission !== appliedPermission) await this.permissions.select(selection.ref, permission, signal)
+      if (isCurrent() && !signal.aborted) appliedPermission = permission
+      return isCurrent() && !signal.aborted
+    }
+    const applySubmittedPreferences = async (submission: MayflySubmission, signal: AbortSignal): Promise<MayflyUiActionReply | undefined> => {
       const language = valueOf(submission, ONBOARDING_PREFERENCES_FORM, 'language')
       const theme = valueOf(submission, ONBOARDING_PREFERENCES_FORM, 'theme')
       const startup = valueOf(submission, ONBOARDING_PREFERENCES_FORM, ONBOARDING_STARTUP_FIELD)
@@ -240,27 +276,35 @@ export class RemoteOnboardingController extends RemoteFeatureController {
       choice.theme = theme
       choice.startup = startup
       choice.permission = permission
-      await this.preferences.applyLocale(client, language, operation.signal)
-      if (!operation.valid()) return { kind: 'cancelled' }
-      await this.preferences.applyTheme(client, theme, operation.signal)
-      if (!operation.valid()) return { kind: 'cancelled' }
-      await this.preferences.persistMayfly(client, [{ op: 'set', path: ['theme'], value: theme }], operation.signal)
-      if (!operation.valid()) return { kind: 'cancelled' }
-      await this.preferences.persistMayfly(client, [{ op: 'set', path: ['startup'], value: startup }], operation.signal)
-      if (!operation.valid()) return { kind: 'cancelled' }
-      const descriptor = resolved.settings.namespaces.find((candidate: SettingsNamespaceView) => candidate.ns === 'permission')
-      if (resolved.settings.writable && descriptor !== undefined && permission !== resolved.permissionDefault) {
-        const revision = this.settings.revision(descriptor, resolved.settings.writable)
-        try { await this.settings.mutate(client, 'permission', [{ op: 'set', path: ['defaultPreset'], value: permission }], revision, operation.signal) }
-        catch (error) { if (operation.valid()) this.context.notice.set(remoteErrorMessage(error)) }
+      await this.preferences.applyLocale(undefined, language, signal)
+      if (!isCurrent() || signal.aborted) return { kind: 'cancelled' }
+      if (language !== saved.language) {
+        await this.preferences.persistOnboarding(client, 'mayfly', [{ op: 'set', path: ['language'], value: language }], signal)
+        saved.language = language
       }
-      if (!operation.valid()) return { kind: 'cancelled' }
-      const current = this.context.hosts.current()
-      if (current?.client === client) await this.permissions.select(current.ref, permission, operation.signal)
-      if (!operation.valid()) return { kind: 'cancelled' }
+      if (!isCurrent() || signal.aborted) return { kind: 'cancelled' }
+      if (language !== savedLocale) {
+        await this.preferences.persistOnboarding(client, 'locale', [{ op: 'set', path: ['preference'], value: language }], signal)
+        savedLocale = language
+      }
+      if (!isCurrent() || signal.aborted) return { kind: 'cancelled' }
+      await this.preferences.applyTheme(client, theme, signal)
+      if (!isCurrent() || signal.aborted) return { kind: 'cancelled' }
+      if (theme !== saved.theme) {
+        await this.preferences.persistOnboarding(client, 'mayfly', [{ op: 'set', path: ['theme'], value: theme }], signal)
+        saved.theme = theme
+      }
+      if (!isCurrent() || signal.aborted) return { kind: 'cancelled' }
+      if (startup !== saved.startup) {
+        await this.preferences.persistOnboarding(client, 'mayfly', [{ op: 'set', path: ['startup'], value: startup }], signal)
+        saved.startup = startup
+      }
+      if (!isCurrent() || signal.aborted) return { kind: 'cancelled' }
+      if (!await persistPermission(permission, signal)) return { kind: 'cancelled' }
       Object.assign(baseline, choice)
+      preferencesSaved = true
       languageChosen = startupChosen = permissionChosen = true
-      return advance(ONBOARDING_CONNECT)
+      return undefined
     }
     const settleConnect = async (submission: MayflySubmission): Promise<MayflyUiActionReply> => {
       if (keyEntry) {
@@ -268,16 +312,16 @@ export class RemoteOnboardingController extends RemoteFeatureController {
         if ((key === '' || key === undefined) && connection === 'key') return advance(ONBOARDING_READY)
         if (typeof key !== 'string' || key.length === 0) return { kind: 'invalid', errors: [{ pagePath: pathOf(ONBOARDING_CONNECT), formId: ONBOARDING_KEY_FORM, fieldId: ONBOARDING_KEY_FIELD, message: t('A value is required') }] }
         const credentials = await remoteValue(client.remote.credentials.describe(['DEEPSEEK_API_KEY']))
-        if (!operation.valid()) return { kind: 'cancelled' }
+        if (!isCurrent()) return { kind: 'cancelled' }
         if (credentials.DEEPSEEK_API_KEY?.configured === true && !configuredElsewhere) {
           configuredElsewhere = true
           return { kind: 'conflict', node: view(), source, message: t('A credential was configured elsewhere; review before replacing it') }
         }
         await this.providers.setCredential(client, 'DEEPSEEK_API_KEY', key, configuredElsewhere, operation.signal)
-        if (!operation.valid()) return { kind: 'cancelled' }
+        if (!isCurrent()) return { kind: 'cancelled' }
         connection = 'key'
         await pickModel('deepseek-official')
-        return operation.valid() ? advance(ONBOARDING_READY) : { kind: 'cancelled' }
+        return isCurrent() ? advance(ONBOARDING_READY) : { kind: 'cancelled' }
       }
       const answer = submission.selections?.find(item => item.controlId === ONBOARDING_CONNECT_LIST)?.selectedIds[0]
       if (answer === 'key') { keyEntry = true; return stay() }
@@ -286,26 +330,45 @@ export class RemoteOnboardingController extends RemoteFeatureController {
       return stay()
     }
     let changes: Promise<void> = Promise.resolve()
+    const enqueue = (work: () => Promise<void>): void => {
+      changes = changes.then(async () => {
+        if (!isCurrent()) return
+        await work()
+        if (isCurrent()) panel?.refresh()
+      }).catch((error: unknown) => { if (isCurrent()) this.context.notice.set(remoteErrorMessage(error)) })
+    }
     panel = openRemoteBrowser(this.context, {
       id, scope: { kind: 'app', targetId: 'DEEPSEEK_API_KEY' }, signal: operation.signal,
-      isCurrent: () => operation.valid(), view,
+      isCurrent, view,
       observe: event => {
         if (event.kind !== 'value-change' || event.formId !== ONBOARDING_PREFERENCES_FORM) return
-        if (event.controlId === 'language' && REMOTE_LANGUAGES.some(option => option.id === event.value)) choice.language = String(event.value)
-        else if (event.controlId === 'theme' && this.context.presentation.themes.some(option => option.key === event.value)) choice.theme = String(event.value)
-        else return
+        if (event.controlId === 'language' && REMOTE_LANGUAGES.some(option => option.id === event.value)) {
+          choice.language = baseline.language = String(event.value)
+          languageChosen = true
+        } else if (event.controlId === 'theme' && this.context.presentation.themes.some(option => option.key === event.value)) {
+          choice.theme = baseline.theme = String(event.value)
+          languageChosen = true
+        } else if (event.controlId === ONBOARDING_STARTUP_FIELD && REMOTE_STARTUPS.some(option => option === event.value)) {
+          choice.startup = baseline.startup = String(event.value)
+          startupChosen = true
+          return
+        } else if (event.controlId === ONBOARDING_PERMISSION_FIELD && resolved.permissionOptions.some(option => option.id === event.value)) {
+          choice.permission = baseline.permission = String(event.value)
+          permissionChosen = true
+          return
+        } else return
         const next = { ...choice }
-        changes = changes.then(async () => {
-          if (!operation.valid()) return
-          await this.preferences.applyLocale(client, next.language, operation.signal)
-          if (!operation.valid()) return
+        enqueue(async () => {
+          await this.preferences.applyLocale(undefined, next.language, operation.signal)
+          if (!isCurrent()) return
           await this.preferences.applyTheme(client, next.theme, operation.signal)
-          if (!operation.valid()) return
-          await this.preferences.persistMayfly(client, [{ op: 'set', path: ['theme'], value: next.theme }], operation.signal)
-          if (operation.valid()) panel?.refresh()
-        }).catch((error: unknown) => { if (operation.valid()) this.context.notice.set(remoteErrorMessage(error)) })
+        })
       },
       back: () => {
+        if (flow?.snapshot.manual === true && flow.snapshot.stage === 'waiting' && flow.snapshot.browser !== 'failed') {
+          flow.setManual(false)
+          return true
+        }
         if (!keyEntry && flow === undefined) return false
         keyEntry = false
         const current = flow
@@ -315,12 +378,12 @@ export class RemoteOnboardingController extends RemoteFeatureController {
         return true
       },
       action: async (event, context): Promise<MayflyUiActionReply> => {
-        if (context.signal.aborted) return { kind: 'cancelled' }
+        if (context.signal.aborted || !isCurrent()) return { kind: 'cancelled' }
         try {
           if (event.kind === 'activate' && flow !== undefined) {
             if (event.actionId === ONBOARDING_SIGN_IN.copy) {
               await flow.copy()
-              return operation.valid() ? { kind: 'completed', feedback: { severity: 'success', message: t('Sign-in link copied') } } : { kind: 'cancelled' }
+              return isCurrent() ? { kind: 'completed', feedback: { severity: 'success', message: t('Sign-in link copied') } } : { kind: 'cancelled' }
             }
             if (event.actionId === ONBOARDING_SIGN_IN.other) flow.setManual(true)
             else if (event.actionId === ONBOARDING_SIGN_IN.restart || event.actionId === ONBOARDING_SIGN_IN.retry) await flow.restart()
@@ -330,19 +393,33 @@ export class RemoteOnboardingController extends RemoteFeatureController {
           if (event.submission.actionId === ONBOARDING_SIGN_IN.deliver && flow !== undefined) {
             const raw = valueOf(event.submission, ONBOARDING_SIGN_IN.form, ONBOARDING_SIGN_IN.field)
             const result = await flow.deliver(typeof raw === 'string' ? raw : '')
-            if (!operation.valid()) return { kind: 'cancelled' }
+            if (!isCurrent()) return { kind: 'cancelled' }
             if (result === 'invalid') return { kind: 'invalid', errors: [{ pagePath: ONBOARDING_SIGN_IN.pagePath, formId: ONBOARDING_SIGN_IN.form, fieldId: ONBOARDING_SIGN_IN.field, message: t('Paste the full callback address from the browser address bar') }] }
             if (result === 'rejected') return { kind: 'failed', message: t('The pasted link was not accepted — copy the full address bar URL and try again') }
             return stay()
           }
           await changes
-          if (!operation.valid()) return { kind: 'cancelled' }
+          if (!isCurrent() || context.signal.aborted) return { kind: 'cancelled' }
+          const signal = AbortSignal.any([operation.signal, context.signal])
           const stepId = event.pagePath[0]?.itemId
-          if (stepId === ONBOARDING_PREFERENCES) return await settlePreferences(event.submission)
+          if (stepId === ONBOARDING_PREFERENCES) return (await applySubmittedPreferences(event.submission, signal)) ?? advance(ONBOARDING_CONNECT)
           if (stepId === ONBOARDING_CONNECT) return await settleConnect(event.submission)
+          const hasPreferences = event.submission.forms.some(form => form.formId === ONBOARDING_PREFERENCES_FORM)
+          if (!preferencesSaved && !hasPreferences) return { kind: 'failed', message: t('Settings could not be saved') }
+          if (hasPreferences && (!preferencesSaved || (
+            valueOf(event.submission, ONBOARDING_PREFERENCES_FORM, 'language') !== saved.language
+            || valueOf(event.submission, ONBOARDING_PREFERENCES_FORM, 'theme') !== saved.theme
+            || valueOf(event.submission, ONBOARDING_PREFERENCES_FORM, ONBOARDING_STARTUP_FIELD) !== saved.startup
+            || valueOf(event.submission, ONBOARDING_PREFERENCES_FORM, ONBOARDING_PERMISSION_FIELD) !== saved.permission
+          ))) {
+            const failed = await applySubmittedPreferences(event.submission, signal)
+            if (failed !== undefined) return failed
+          }
           return { kind: 'accepted', node: view(), source, dismiss: true }
         } catch (error) {
-          return operation.valid() ? { kind: 'failed', message: remoteErrorMessage(error, event.kind === 'submit' ? event.submission.forms.flatMap(form => form.fields.filter(field => field.id === ONBOARDING_KEY_FIELD).map(field => typeof field.value === 'string' ? field.value : '')) : []) } : { kind: 'cancelled' }
+          if (!isCurrent() || context.signal.aborted) return { kind: 'cancelled' }
+          if (error instanceof RemoteCallError && error.code === 'settings/conflict') return { kind: 'conflict', node: view(), source, message: t('Settings changed elsewhere; review before saving') }
+          return { kind: 'failed', message: remoteErrorMessage(error, event.kind === 'submit' ? event.submission.forms.flatMap(form => form.fields.filter(field => field.id === ONBOARDING_KEY_FIELD).map(field => typeof field.value === 'string' ? field.value : '')) : []) }
         }
       },
       onClosed: () => operation.dispose(),

@@ -13,7 +13,7 @@ grid 90x14 cursor 3,3
 |    Enabled: [on]
 |   [ Save ]   ! Stop the loop
 |
-|  ↑/↓ fields · Enter edit · Esc close
+|  ↑/↓ fields · Enter edit · Ctrl+S save · Esc close
 styles
 0: 0-89 fg:primary
 1: 2-25 fg:primary b; 28-34 fg:success
@@ -26,4 +26,4 @@ styles
 9: 4-15 fg:text
 10: 4-12 fg:text; 13-16 fg:primary
 11: 3-10 fg:primary; 14-28 fg:error
-13: 2-4 fg:text; 6-14 fg:textMuted; 15-19 fg:text; 21-27 fg:textMuted; 28-30 fg:text; 32-36 fg:textMuted
+13: 2-4 fg:text; 6-14 fg:textMuted; 15-19 fg:text; 21-27 fg:textMuted; 28-33 fg:text; 35-41 fg:textMuted; 42-44 fg:text; 46-50 fg:textMuted

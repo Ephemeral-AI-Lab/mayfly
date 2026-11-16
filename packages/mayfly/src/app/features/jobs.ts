@@ -14,6 +14,7 @@ import {
   isRemoteJobLive,
   remoteJobsPanel,
   remoteJobsSummary,
+  REMOTE_JOB_REFRESH_ID,
   REMOTE_JOB_STOP_ID,
   REMOTE_JOBS_LIST_ID,
 } from '../panels/jobs.ts'
@@ -163,7 +164,7 @@ class RemoteJobsController {
 
   private async act(event: MayflyUiActionEvent, signal: AbortSignal): Promise<MayflyUiActionReply> {
     if (signal.aborted) return { kind: 'cancelled' }
-    if (event.kind === 'activate' && event.actionId === 'jobs-refresh') {
+    if (event.kind === 'activate' && event.actionId === REMOTE_JOB_REFRESH_ID) {
       await this.refreshRoster()
       return { kind: signal.aborted ? 'cancelled' : 'completed' }
     }
@@ -229,7 +230,7 @@ class RemoteJobsController {
     }
     if (page.kind === 'output') {
       const feed = this.browserReader!.snapshot()
-      return jobOutputNode(job, { dropped: feed.dropped, chunks: feed.text === '' ? [] : [ui.chunk(feed.text)] }, this.browserT)
+      return jobOutputNode(job, { dropped: feed.dropped, chunks: feed.text === '' ? [] : [ui.chunk(feed.text)], error: feed.error }, this.browserT)
     }
     return jobDetailsNode(job, this.browserT)
   }
@@ -337,7 +338,7 @@ class RemoteJobsController {
       isCurrent: () => this.reader === reader && isRemoteFeatureSelection(this.options.hosts.current(), current.client, current.ref),
       view: () => {
         const snapshot = reader.snapshot()
-        return jobOutputNode(snapshot.job, { dropped: snapshot.dropped, chunks: snapshot.text === '' ? [] : [ui.chunk(snapshot.text)] }, this.browserT, 'close')
+        return jobOutputNode(snapshot.job, { dropped: snapshot.dropped, chunks: snapshot.text === '' ? [] : [ui.chunk(snapshot.text)], error: snapshot.error }, this.browserT, 'close')
       },
       onClosed: () => {
         this.readerPanel = undefined

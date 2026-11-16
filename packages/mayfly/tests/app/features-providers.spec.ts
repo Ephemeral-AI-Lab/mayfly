@@ -322,7 +322,14 @@ describe('reference provider roster and editors', () => {
   it('uses shared confirmation metadata for clearing/deletion and never clears external credentials', async () => {
     const test = fixture({ external: true })
     await test.controller.openEditor(test.client, 'deepseek')
-    expect(await test.act({ kind: 'activate', actionId: 'delete' })).toMatchObject({ kind: 'accepted', feedback: { severity: 'warning', message: 'Provider removed; its external credential remains unchanged' } })
+    expect(test.render()).toContain('"id":"clear-key"')
+    expect(test.render()).toContain('"key":"alt+x"')
+    expect(test.render()).toContain('"key":"ctrl+x"')
+    expect(test.render()).toContain('"key":"alt+a"')
+    expect(test.render()).toContain('"enterSubmits":"add-model"')
+    expect(test.render()).toContain('"acceptVerb":"none"')
+    expect(test.render()).toContain('"filterMode":"slash"')
+    expect(await test.act({ kind: 'activate', actionId: 'delete' })).toMatchObject({ kind: 'completed', dismiss: true, feedback: { severity: 'warning', message: 'Provider removed; its external credential remains unchanged' } })
     expect(test.mutate).toHaveBeenCalledWith('llm-pi-ai', [{ op: 'unset', path: ['providers', 'deepseek'] }], 7)
     expect(test.unsetCredential).not.toHaveBeenCalled()
     const local = fixture()
@@ -365,8 +372,12 @@ describe('reference provider setup', () => {
     await custom.openCustom()
     expect(custom.browser().id).toBe('mayfly.provider.add.custom')
     expect(custom.render()).toContain('"id":"provider-tabs"')
-    expect(custom.render()).toContain('"id":"models","label":"Models","disabled":true')
+    expect(custom.render()).toContain('"id":"models","label":"Models"}')
+    expect(custom.render()).not.toContain('"id":"models","label":"Models","disabled":true')
     expect(custom.render()).toContain('"id":"next"')
+    expect(custom.render()).toContain('"enterSubmits":"add-model"')
+    expect(custom.render()).toContain('"key":"alt+a"')
+    expect(custom.render()).toContain('"acceptVerb":"none"')
     expect(custom.render()).not.toContain('model-a,model-b')
   })
 
@@ -406,7 +417,7 @@ describe('reference provider setup', () => {
     expect(test.setCredential).not.toHaveBeenCalled()
   })
 
-  it('retains a created profile after credential failure and never repeats its native settings write', async () => {
+  it('retains a created profile after credential failure, never repeats unchanged writes, and updates edited models before retry', async () => {
     const test = fixture()
     await test.openCustom()
     test.setCredential.mockRejectedValueOnce(new Error('fresh-key refused'))
@@ -414,6 +425,13 @@ describe('reference provider setup', () => {
     expect(await test.act({ kind: 'submit', submission: test.endpointSubmission() })).toMatchObject({ kind: 'accepted', dismiss: true })
     expect(test.mutate).toHaveBeenCalledOnce()
     expect(test.setCredential).toHaveBeenCalledTimes(2)
+    const edited = fixture()
+    await edited.openCustom()
+    edited.setCredential.mockRejectedValueOnce(new Error('fresh-key refused'))
+    expect(await edited.act({ kind: 'submit', submission: edited.endpointSubmission() })).toMatchObject({ kind: 'failed' })
+    expect(await edited.act({ kind: 'submit', submission: edited.endpointSubmission({}, ['manual', 'extra']) })).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(edited.mutate).toHaveBeenCalledTimes(2)
+    expect(edited.mutate).toHaveBeenLastCalledWith('llm-pi-ai', [{ op: 'set', path: ['providers', 'custom'], value: expect.objectContaining({ models: [expect.objectContaining({ id: 'manual' }), expect.objectContaining({ id: 'extra' })] }) }], 8)
   })
 })
 
@@ -697,9 +715,13 @@ describe('native provider editor drafts and generations', () => {
       expect(await test.act(addModel(id))).toMatchObject({ kind: 'accepted' })
     }
     expect(await test.act(addModel('unknown'))).toMatchObject({ kind: 'invalid', errors: [{ message: 'Already listed' }] })
+    expect(await test.act(addModel('plain'))).toMatchObject({ kind: 'invalid', errors: [{ message: 'Already listed' }] })
+    expect(await test.act(addModel('advertised'))).toMatchObject({ kind: 'invalid', errors: [{ message: 'Already listed' }] })
+    mocks.metadata.mockResolvedValueOnce({ lookup: () => ({ contextWindow: 4096 }) })
     const reply = await test.submit([
       test.form('connection', [{ id: 'name', value: '  ', change: 'set' }, { id: 'baseURL', value: 'https://endpoint.example/v1///', change: 'set' }, { id: 'ignored', value: 'ignore', change: 'set' }, { id: 'name', value: 'unchanged', change: 'unchanged' }]),
       test.form('models', [{ id: 'reasoning', value: 'high', change: 'set' }]),
+      { pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], formId: 'custom-model', fields: [{ id: 'model-id', value: 'saved-inline', change: 'set' }] },
       { pagePath: [], formId: 'ignored', fields: [{ id: 'other', value: 1, change: 'set' }] },
       test.form('credentials', [{ id: 'key', value: '', change: 'set' }]),
     ], [{ pagePath: [], controlId: 'advertised-models', selectedIds: ['advertised', 'reasoning', 'nonreasoning', 'unknown'] }])
@@ -708,9 +730,11 @@ describe('native provider editor drafts and generations', () => {
       { op: 'set', path: ['providers', 'deepseek', 'displayName'], value: 'deepseek' },
       { op: 'set', path: ['providers', 'deepseek', 'baseURL'], value: 'https://endpoint.example/v1' },
       { op: 'set', path: ['providers', 'deepseek', 'reasoning'], value: 'high' },
-      { op: 'set', path: ['providers', 'deepseek', 'models'], value: [{ id: 'advertised', maxTokens: 4096 }, { id: 'reasoning', contextWindow: 8192, maxTokens: 1024, reasoningEfforts: { high: 'high' } }, { id: 'nonreasoning', reasoningEfforts: false }, { id: 'unknown' }] },
+      { op: 'set', path: ['providers', 'deepseek', 'models'], value: [{ id: 'advertised', maxTokens: 4096 }, { id: 'reasoning', contextWindow: 8192, maxTokens: 1024, reasoningEfforts: { high: 'high' } }, { id: 'nonreasoning', reasoningEfforts: false }, { id: 'unknown' }, { id: 'saved-inline', contextWindow: 4096 }] },
     ], 7)
     expect(test.setCredential).not.toHaveBeenCalled()
+    expect(await test.submit([{ pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], formId: 'custom-model', fields: [{ id: 'model-id', value: 'saved-inline', change: 'set' }] }])).toMatchObject({ kind: 'accepted' })
+    expect(await test.submit([{ pagePath: [{ controlId: 'provider-pages', itemId: 'models' }], formId: 'custom-model', fields: [{ id: 'model-id', value: 'inline-no-selection', change: 'set' }] }])).toMatchObject({ kind: 'accepted' })
     expect(await test.act({ kind: 'selection-accept', controlId: 'ignored', selectedIds: [] })).toMatchObject({ kind: 'completed' })
     expect(await test.act({ kind: 'activate', actionId: 'ignored' })).toMatchObject({ kind: 'completed' })
   })
@@ -763,7 +787,7 @@ describe('native provider editor drafts and generations', () => {
     test.unsetCredential.mockRejectedValueOnce(new Error('store unavailable'))
     expect(await test.act({ kind: 'activate', actionId: 'delete' })).toMatchObject({ kind: 'failed', message: 'Provider removed, but the stored credential could not be cleared' })
     const external = fixture({ external: true }); await external.controller.openEditor(external.client, 'deepseek'); expect(await external.act({ kind: 'activate', actionId: 'clear-key' })).toMatchObject({ kind: 'accepted', feedback: { message: 'The external credential cannot be cleared here' } })
-    const deleted = fixture(); await deleted.controller.openEditor(deleted.client, 'deepseek'); expect(await deleted.act({ kind: 'activate', actionId: 'delete' })).toMatchObject({ kind: 'accepted', feedback: { message: 'Provider removed' } })
+    const deleted = fixture(); await deleted.controller.openEditor(deleted.client, 'deepseek'); expect(await deleted.act({ kind: 'activate', actionId: 'delete' })).toMatchObject({ kind: 'completed', dismiss: true, feedback: { message: 'Provider removed' } })
     const failedWrite = fixture(); await failedWrite.controller.openEditor(failedWrite.client, 'deepseek'); failedWrite.mutate.mockResolvedValueOnce(failed('revision conflict', 'settings/conflict'))
     expect(await failedWrite.submit([failedWrite.form('connection', [{ id: 'name', value: 'new', change: 'set' }])])).toMatchObject({ kind: 'conflict' })
     failedWrite.mutate.mockResolvedValueOnce(failed('storage unavailable'))
@@ -772,7 +796,7 @@ describe('native provider editor drafts and generations', () => {
   })
 
   it('cancels editor continuations at every native read/write boundary without retrying a sent write', async () => {
-    for (const stage of ['settings-read', 'credential-read', 'custom-model', 'delete-write', 'unset-write', 'delete-refresh', 'external-refresh', 'secret-write', 'save-refresh', 'catch-read', 'catch-failure'] as const) {
+    for (const stage of ['settings-read', 'credential-read', 'custom-model', 'save-custom-model', 'delete-write', 'unset-write', 'delete-refresh', 'external-refresh', 'secret-write', 'save-refresh', 'catch-read', 'catch-failure'] as const) {
       const test = fixture({ external: stage === 'external-refresh' })
       await test.controller.openEditor(test.client, 'deepseek'); await tick()
       const abort = new AbortController()
@@ -781,6 +805,7 @@ describe('native provider editor drafts and generations', () => {
       if (stage === 'settings-read') test.describe.mockImplementationOnce(async () => { test.reconnect(); return good(test.settings()) })
       if (stage === 'credential-read') test.credentialDescribe.mockImplementationOnce(async () => { test.reconnect(); return good({}) })
       if (stage === 'custom-model') { event = addModel('late'); mocks.metadata.mockImplementationOnce(async () => { retire(); return undefined }) }
+      if (stage === 'save-custom-model') { event = { kind: 'submit', submission: { source: test.browser().source!(), forms: [{ pagePath: [], formId: 'custom-model', fields: [{ id: 'model-id', value: 'late-save', change: 'set' }] }] } }; mocks.metadata.mockImplementationOnce(async () => { retire(); return undefined }) }
       if (stage === 'delete-write') { event = { kind: 'activate', actionId: 'delete' }; test.mutate.mockImplementationOnce(async () => { retire(); return good(namespace()) }) }
       if (stage === 'unset-write') { event = { kind: 'activate', actionId: 'clear-key' }; test.unsetCredential.mockImplementationOnce(async () => { retire(); return good(undefined) }) }
       if (stage === 'delete-refresh' || stage === 'external-refresh') { event = { kind: 'activate', actionId: 'clear-key' }; test.describe.mockResolvedValueOnce(good(test.settings())).mockImplementationOnce(async () => { test.reconnect(); return good(test.settings()) }) }
@@ -809,7 +834,7 @@ describe('native provider setup admission and discovery', () => {
     expect(await test.act({ kind: 'selection-accept', selectedIds: ['foreign'] })).toMatchObject({ kind: 'completed' })
     await test.act({ kind: 'selection-accept', selectedIds: ['known'] })
     expect(test.browser().id).toBe(`mayfly.provider.add.${Buffer.from('known').toString('hex')}`)
-    expect(test.render()).toContain('Configure known'); expect(test.render()).not.toContain('"id":"models"')
+    expect(test.render()).toContain('Configure known'); expect(test.render()).not.toContain('"id":"models"'); expect(test.render()).toContain('"enterSubmits":"save"')
     test.observe({ kind: 'value-change', controlId: 'key' })
     const submission = { source: test.browser().source!(), forms: [{ formId: 'connection', pagePath: [], fields: [{ id: 'key', value: 'native-key', change: 'set' }] }] }
     expect(await test.act({ kind: 'submit', submission })).toMatchObject({ kind: 'accepted' })
@@ -828,6 +853,7 @@ describe('native provider setup admission and discovery', () => {
     expect(test.render()).toContain('32768 tokens'); expect(test.render()).toContain('thinking'); expect(test.browser().isCurrent?.()).toBe(true)
     expect(await test.act(addModel('thinking'))).toMatchObject({ kind: 'invalid', errors: [{ message: 'Already listed' }] })
     const submission = test.endpointSubmission({ protocol: 'anthropic-messages' }, ['thinking', 'plain', 'unknown', 'native'])
+    submission.forms.push({ pagePath: [{ controlId: 'provider-tabs', itemId: 'models' }], formId: 'custom-model', draftRevision: 1, fields: [{ id: 'model-id', value: 'thinking', change: 'set' }] })
     expect(await test.act({ kind: 'submit', submission })).toMatchObject({ kind: 'accepted' })
     expect(test.mutate.mock.calls[0]![1]).toEqual([{ op: 'set', path: ['providers', 'custom'], value: { api: 'anthropic-messages', baseURL: 'https://endpoint.example', apiKeyEnv: 'CUSTOM_API_KEY', models: [
       { id: 'thinking', contextWindow: 8192, maxTokens: 2048, reasoningEfforts: { high: 'high' } }, { id: 'plain', contextWindow: 32768, reasoningEfforts: false }, { id: 'unknown', contextWindow: 64000, reasoningEfforts: { low: 'low', high: 'high' } }, { id: 'native', contextWindow: 9000, maxTokens: 4000, reasoningEfforts: { low: 'low', high: 'high' } },
@@ -885,7 +911,7 @@ describe('native provider setup admission and discovery', () => {
   })
 
   it('fences setup reads, model metadata, saved profiles and credential/callback continuations', async () => {
-    for (const stage of ['settings', 'write', 'key', 'created', 'metadata', 'failure'] as const) {
+    for (const stage of ['settings', 'write', 'key', 'created', 'metadata', 'save-metadata', 'failure'] as const) {
       const test = fixture(); await test.openCustom()
       const abort = new AbortController()
       let event: Record<string, unknown> = { kind: 'submit', submission: test.endpointSubmission() }
@@ -894,9 +920,27 @@ describe('native provider setup admission and discovery', () => {
       if (stage === 'key') test.setCredential.mockImplementationOnce(async () => { abort.abort(); return good(undefined) })
       if (stage === 'created') test.created.mockImplementationOnce(async () => { abort.abort() })
       if (stage === 'metadata') { event = addModel('late'); mocks.metadata.mockImplementationOnce(async () => { abort.abort(); return undefined }) }
+      if (stage === 'save-metadata') { const sub = test.endpointSubmission({}, []); sub.forms.push({ pagePath: [{ controlId: 'provider-tabs', itemId: 'models' }], formId: 'custom-model', draftRevision: 1, fields: [{ id: 'model-id', value: 'late-save', change: 'set' }] }); event = { kind: 'submit', submission: sub }; mocks.metadata.mockImplementationOnce(async () => { abort.abort(); return undefined }) }
       if (stage === 'failure') test.mutate.mockImplementationOnce(async () => { abort.abort(); throw new Error('retired') })
       expect(await test.act(event, abort.signal)).toMatchObject({ kind: 'cancelled' })
     }
+    const emptySave = fixture(); await emptySave.openCustom()
+    emptySave.discover.mockResolvedValue(good([]))
+    expect(await emptySave.act({ kind: 'submit', submission: emptySave.endpointSubmission({}, []) })).toMatchObject({ kind: 'invalid', navigate: [{ controlId: 'provider-tabs', itemId: 'models' }], errors: [{ fieldId: 'model-id', message: 'Enter a model ID' }] })
+    await tick()
+    const callsAfterFirst = emptySave.discover.mock.calls.length
+    expect(callsAfterFirst).toBeGreaterThan(0)
+    const noSelections = emptySave.endpointSubmission({}, []); Reflect.deleteProperty(noSelections, 'selections')
+    expect(await emptySave.act({ kind: 'submit', submission: noSelections })).toMatchObject({ kind: 'invalid', navigate: [{ controlId: 'provider-tabs', itemId: 'models' }] })
+    expect(emptySave.discover.mock.calls).toHaveLength(callsAfterFirst)
+    mocks.metadata.mockResolvedValueOnce({ lookup: () => ({ contextWindow: 32000 }) })
+    const typedSub = emptySave.endpointSubmission({}, [])
+    typedSub.forms.push({ pagePath: [{ controlId: 'provider-tabs', itemId: 'models' }], formId: 'custom-model', draftRevision: 1, fields: [{ id: 'model-id', value: 'typed-on-save', change: 'set' }] })
+    emptySave.setCredential.mockRejectedValueOnce(new Error('retry once'))
+    expect(await emptySave.act({ kind: 'submit', submission: typedSub })).toMatchObject({ kind: 'failed' })
+    const duplicateTyped = emptySave.endpointSubmission({}, ['typed-on-save'])
+    duplicateTyped.forms.push({ pagePath: [{ controlId: 'provider-tabs', itemId: 'models' }], formId: 'custom-model', draftRevision: 1, fields: [{ id: 'model-id', value: 'typed-on-save', change: 'set' }] })
+    expect(await emptySave.act({ kind: 'submit', submission: duplicateTyped })).toMatchObject({ kind: 'accepted', dismiss: true })
     const discovery = fixture(); await discovery.openCustom(); const metadata = deferred<unknown>(); mocks.metadata.mockReturnValueOnce(metadata.promise)
     await discovery.act({ kind: 'activate', actionId: 'next', inputs: discovery.endpointSubmission() }); await tick(); discovery.observe({ kind: 'value-change', controlId: 'key' }); metadata.resolve({ lookup: () => ({ contextWindow: 111 }) }); await tick(); expect(discovery.render()).not.toContain('111 tokens')
     const failure = fixture(); await failure.openCustom(); const native = deferred<unknown>(); failure.discover.mockReturnValueOnce(native.promise); await failure.act({ kind: 'activate', actionId: 'next', inputs: failure.endpointSubmission() }); failure.reconnect(); native.resolve(failed('retired')); await tick(); expect(failure.opened.at(-1)?.panel.closed).toBe(true)

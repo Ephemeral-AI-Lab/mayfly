@@ -702,4 +702,40 @@ describe('node slot lease: the cursor watcher', () => {
     component.handleInput!('\x1b[B')
     expect(moves).toEqual(['item-1', 'item-2', 'item-1'])
   })
+
+  it('lets inner Escape steps finish before calling leave, and still calls leave when no focusable control exists', async () => {
+    const tree = await boot()
+    tree.keys()
+    const leaves: string[] = []
+    const filterable = tree.root.mayflyScreen.mountNodeSlot('local.escape', {
+      region: 'content',
+      onLeave: () => { leaves.push('left') },
+    })
+    filterable.set(ui.list({
+      id: 'rows',
+      role: 'browse',
+      filterable: true,
+      filterMode: 'slash',
+      selectedIds: [],
+      items: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }],
+    }))
+    const host = tree.terminal.added[2]!
+    filterable.focus()
+    host.render(80)
+    // Open slash search inside the slot: first Esc ends search without leaving the slot; second Esc calls leave().
+    tree.terminal.focused()!.handleInput!('/')
+    tree.terminal.focused()!.handleInput!('A')
+    tree.terminal.focused()!.handleInput!(ESCAPE)
+    expect(leaves).toEqual([])
+    tree.terminal.focused()!.handleInput!(ESCAPE)
+    expect(leaves).toEqual(['left'])
+
+    // Static node with no focusTarget still routes Esc to leave().
+    filterable.set(ui.text('static row'))
+    filterable.focus()
+    host.render(80)
+    tree.terminal.focused()!.handleInput!(ESCAPE)
+    expect(leaves).toEqual(['left', 'left'])
+    filterable.dispose()
+  })
 })

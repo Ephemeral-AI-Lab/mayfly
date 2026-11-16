@@ -1197,9 +1197,9 @@ plugin does not echo each keystroke as a snapshot. When an authoritative data
 snapshot changes, the model reconciles untouched values, drafts, and conflicts.
 Focused text fields remain in navigation until typing or Enter starts editing.
 Enter commits the field and moves to the next one; Alt+Enter (or Ctrl+J) inserts
-a textarea newline. With `enterSubmits: actionId`, Enter in any field of the form
-runs that action, including a select, a multiselect, or a toggle (Space then opens
-the picker or flips the switch); a form with a single field and a `submitActionId`
+a textarea newline. With `enterSubmits: actionId`, Enter in an input, number, or secret field of the form
+runs that action, while a select or multiselect still opens its option list, a toggle still flips its switch,
+and a textarea keeps Enter out of `enterSubmits`; a form with a single field and a `submitActionId`
 submits on Enter the same way. Escape ends editing and keeps the draft; a second
 Escape leaves the surface. A focused textarea opens a box for its lines.
 A number field renders its `unit` after the value; while it holds focus it reads

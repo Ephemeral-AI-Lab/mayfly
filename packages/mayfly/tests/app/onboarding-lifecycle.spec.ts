@@ -5,6 +5,7 @@ import type { MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFeatureSelection } from '../../src/app/features/contracts.ts'
+import { UiSurfaceModel } from '../../src/core/ui-interaction-surface.ts'
 import * as Browser from '../../src/app/panels/browser.ts'
 import { ONBOARDING_WIZARD, ONBOARDING_PREFERENCES, ONBOARDING_CONNECT, ONBOARDING_READY, ONBOARDING_PREFERENCES_FORM, ONBOARDING_CONNECT_LIST, ONBOARDING_KEY_FORM, ONBOARDING_KEY_FIELD, ONBOARDING_SIGN_IN } from '../../src/components/onboarding-wizard.ts'
 import { RemoteOnboardingController } from '../../src/app/features/onboarding.ts'
@@ -273,15 +274,73 @@ describe('RemoteOnboardingController readiness ownership', () => {
 })
 
 describe('RemoteOnboardingController shared wizard operations', () => {
-  it('keeps language, theme, startup, and permissions live while each independent default write is best effort', async () => {
+  it('blocks Step 1 on a failed Host write, retains its draft, and retries successfully', async () => {
     const f = await fixture()
     await f.open()
-    f.remote.settings.mutate.mockRejectedValue(new Error('Host document is readonly'))
+    f.remote.settings.mutate.mockRejectedValueOnce(new Error('Host document is readonly'))
+    expect(await f.dispatch(preferences({ startup: 'conversation' }))).toMatchObject({ kind: 'failed', message: 'Host document is readonly' })
+    expect(f.presentation.snapshot).toEqual({ locale: 'zh', theme: 'dark' })
+    expect(f.text()).toContain('preferences-form')
+    expect(f.text()).not.toContain('On start: Conversation')
     expect(await f.dispatch(preferences({ startup: 'conversation' }))).toMatchObject({ kind: 'accepted', navigate: [{ itemId: ONBOARDING_CONNECT }] })
-    expect(f.presentation.snapshot).toEqual({ locale: 'zh', theme: 'tide' })
     expect(f.remote.settings.mutate).toHaveBeenCalledTimes(5)
     expect(f.text()).toContain('On start: Conversation')
-    expect(f.notice.set).toHaveBeenCalledWith('Host document is readonly')
+    expect(f.notice.set).not.toHaveBeenCalledWith('Host document is readonly')
+  })
+
+  it('advances Step 1 without Host mutations when every chosen default is unchanged', async () => {
+    const f = await fixture()
+    await f.open()
+    expect(await f.dispatch(preferences({ language: 'en', theme: 'dark', startup: 'conversation', permission: 'default' }))).toMatchObject({ kind: 'accepted', navigate: [{ itemId: ONBOARDING_CONNECT }] })
+    expect(f.remote.settings.mutate).not.toHaveBeenCalled()
+    expect(await f.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))).toMatchObject({ kind: 'accepted' })
+    expect(await f.dispatch(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [
+      { id: 'language', value: 'en' }, { id: 'theme', value: 'dark' }, { id: 'startup', value: 'conversation' }, { id: 'permission', value: 'default' },
+    ] }]))).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(f.remote.settings.mutate).not.toHaveBeenCalled()
+  })
+
+  it('retains an edited wizard field after a failed write and retries it through the real surface', async () => {
+    const f = await fixture()
+    await f.open()
+    const surface = new UiSurfaceModel(ID, f.current(ID))
+    const address = { pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }], formId: ONBOARDING_PREFERENCES_FORM, fieldId: 'language' }
+    surface.edit(address, 'zh')
+    f.remote.settings.mutate.mockRejectedValueOnce(new Error('Host unavailable'))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    surface.invoke('onboarding.next.preferences', address.pagePath)
+    await vi.waitFor(() => { expect(surface.feedbackSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({ message: 'Host unavailable' })])) })
+    expect(surface.form(address)?.fields.language?.value).toBe('zh')
+    surface.invoke('onboarding.next.preferences', address.pagePath)
+    await vi.waitFor(() => { expect(f.remote.settings.mutate).toHaveBeenCalledTimes(3) })
+    expect(f.remote.settings.mutate).toHaveBeenCalledWith('mayfly', [{ op: 'set', path: ['language'], value: 'zh' }], 7)
+    surface.dispose()
+  })
+
+  it('releases the additional Session fence listener when onboarding closes', async () => {
+    const f = await fixture()
+    const before = f.topologyListeners.size
+    await f.open()
+    expect(f.topologyListeners.size).toBe(before + 1)
+    f.ctx.mayflyOverlays.close(ID)
+    expect(f.topologyListeners.size).toBe(before)
+  })
+
+  it('keeps a stable selection on topology notification and retires a selection changed during registration', async () => {
+    const f = await fixture()
+    await f.open()
+    for (const listener of [...f.topologyListeners]) listener()
+    expect(f.ctx.mayflyOverlays.list().some(entry => entry.id === ID)).toBe(true)
+    f.ctx.mayflyOverlays.close(ID)
+    const subscribe = f.context.hosts.subscribe.bind(f.context.hosts)
+    vi.spyOn(f.context.hosts, 'subscribe').mockImplementation(listener => {
+      const off = subscribe(listener)
+      f.context.hosts.current = () => ({ client: f.client, ref: { host: f.client.key, sessionId: SessionId('new') }, binding: {} }) as RemoteFeatureSelection
+      return off
+    })
+    f.controller.open(f.client)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(f.ctx.mayflyOverlays.list()).toEqual([])
   })
 
   it.each(['absent', 'readonly', 'same-default', 'stored-startup', 'invalid-startup'] as const)('handles %s settings without manufacturing default writes', async state => {
@@ -293,9 +352,224 @@ describe('RemoteOnboardingController shared wizard operations', () => {
     } })
     await f.open()
     if (state === 'stored-startup') expect(f.text()).toContain('"value":"splash"')
-    expect(await f.dispatch(preferences({ permission: state === 'same-default' ? 'default' : 'plan' }))).toMatchObject({ kind: 'accepted' })
+    expect(await f.dispatch(preferences({ permission: state === 'same-default' ? 'default' : 'plan' }))).toMatchObject(state === 'absent' || state === 'readonly' ? { kind: 'failed' } : { kind: 'accepted' })
     const permissionWrites = f.remote.settings.mutate.mock.calls.filter(call => call[0] === 'permission')
-    expect(permissionWrites).toHaveLength(state === 'absent' || state === 'readonly' || state === 'same-default' ? 0 : 1)
+    expect(permissionWrites).toHaveLength(state === 'same-default' || state === 'absent' || state === 'readonly' ? 0 : 1)
+  })
+
+  it.each([1, 2, 3, 4, 5])('retries Step 1 after write %i fails without acknowledging the wizard', async failedWrite => {
+    const f = await fixture()
+    await f.open()
+    const original = f.remote.settings.mutate.getMockImplementation()!
+    let writes = 0
+    f.remote.settings.mutate.mockImplementation((...args) => {
+      if (++writes === failedWrite) throw new Error(`write ${String(failedWrite)} failed`)
+      return original(...args)
+    })
+    const event = preferences()
+    expect(await f.dispatch(event)).toMatchObject({ kind: 'failed', message: `write ${String(failedWrite)} failed` })
+    expect(f.text()).toContain('preferences-form')
+    expect(f.text()).not.toContain('Language:')
+    expect(await f.dispatch(event)).toMatchObject({ kind: 'accepted', navigate: [{ itemId: ONBOARDING_CONNECT }] })
+    expect(f.remote.settings.mutate).toHaveBeenCalledTimes(6)
+  })
+
+  it('keeps Ready open on a changed Step 1 write failure and retries its full-form draft', async () => {
+    const f = await fixture()
+    await f.open()
+    await f.dispatch(preferences({ language: 'en', theme: 'dark', permission: 'default' }))
+    await f.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))
+    const ready = submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [
+      { id: 'language', value: 'zh' }, { id: 'theme', value: 'tide' }, { id: 'startup', value: 'conversation' }, { id: 'permission', value: 'plan' },
+    ] }])
+    const before = f.remote.settings.mutate.mock.calls.length
+    f.remote.settings.mutate.mockRejectedValueOnce(new Error('write refused'))
+    expect(await f.dispatch(ready)).toMatchObject({ kind: 'failed', message: 'write refused' })
+    expect(f.ctx.mayflyOverlays.list().some(entry => entry.id === ID)).toBe(true)
+    expect(f.remote.settings.mutate).toHaveBeenCalledTimes(before + 1)
+    expect(await f.dispatch(ready)).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(f.remote.settings.mutate).toHaveBeenCalledWith('mayfly', [{ op: 'set', path: ['startup'], value: 'conversation' }], 7)
+  })
+
+  it('does not repeat acknowledged Step 1 writes when Ready submits the same form again', async () => {
+    const f = await fixture()
+    await f.open()
+    await f.dispatch(preferences())
+    await f.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))
+    const writes = f.remote.settings.mutate.mock.calls.length
+    expect(await f.dispatch(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [
+      { id: 'language', value: 'zh' }, { id: 'theme', value: 'tide' }, { id: 'startup', value: 'splash' }, { id: 'permission', value: 'plan' },
+    ] }]))).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(f.remote.settings.mutate).toHaveBeenCalledTimes(writes)
+  })
+
+  it('accepts the generated Ready action with the earlier preferences form in its submission', async () => {
+    const f = await fixture()
+    await f.open()
+    await f.dispatch(preferences())
+    await f.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))
+    const writes = f.remote.settings.mutate.mock.calls.length
+    const action = vi.spyOn(f.browser(), 'action')
+    const surface = new UiSurfaceModel(ID, f.current(ID))
+    surface.updateChoice({ pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_CONNECT }], controlId: ONBOARDING_CONNECT_LIST }, { kind: 'select', ids: ['skip'] })
+    surface.updateChoice({ pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_READY }], controlId: 'start' }, { kind: 'select', ids: ['start'] })
+    surface.invoke('onboarding.next.ready', [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_READY }])
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(surface.feedbackSnapshot()).toEqual([])
+    expect(surface.operationSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({ phase: 'succeeded' })]))
+    expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: 'submit', submission: expect.objectContaining({ forms: expect.arrayContaining([expect.objectContaining({ formId: ONBOARDING_PREFERENCES_FORM })]) }) }), expect.anything())
+    expect(f.remote.settings.mutate).toHaveBeenCalledTimes(writes)
+    surface.dispose()
+  })
+
+  it('keeps Step 1 open when a required locale namespace is missing, then retries after recovery', async () => {
+    const f = await fixture()
+    const original = f.remote.settings.describe.getMockImplementation()!
+    let available = false
+    f.remote.settings.describe.mockImplementation(async () => {
+      const result = await original()
+      return { ...result, value: { ...result.value, namespaces: available ? result.value.namespaces : result.value.namespaces.filter(ns => ns.ns !== 'locale') } }
+    })
+    await f.open()
+    expect(await f.dispatch(preferences())).toMatchObject({ kind: 'failed', message: 'Settings namespace "locale" is unavailable' })
+    expect(f.text()).toContain('preferences-form')
+    available = true
+    expect(await f.dispatch(preferences())).toMatchObject({ kind: 'accepted', navigate: [{ itemId: ONBOARDING_CONNECT }] })
+  })
+
+  it('stops a submitted write chain when its action signal aborts while a Host mutation is pending', async () => {
+    const f = await fixture()
+    await f.open()
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof f.remote.settings.mutate>>>()
+    f.remote.settings.mutate.mockReturnValueOnce(pending.promise)
+    const caller = new AbortController()
+    const settling = f.raw(preferences(), caller.signal)
+    await vi.waitFor(() => { expect(f.remote.settings.mutate).toHaveBeenCalledOnce() })
+    caller.abort()
+    pending.resolve({ ok: true, value: {} })
+    expect(await settling).toEqual({ kind: 'cancelled' })
+    expect(f.remote.settings.mutate).toHaveBeenCalledOnce()
+  })
+
+  it('retires the chain after the permission default is written under an aborted caller', async () => {
+    const f = await fixture()
+    await f.open()
+    const caller = new AbortController()
+    const original = f.remote.settings.mutate.getMockImplementation()!
+    f.remote.settings.mutate.mockImplementation(async (...args) => {
+      const result = await original(...args)
+      if (args[0] === 'permission') caller.abort()
+      return result
+    })
+    expect(await f.raw(preferences(), caller.signal)).toEqual({ kind: 'cancelled' })
+    expect(f.remote.settings.mutate).toHaveBeenCalledTimes(5)
+  })
+
+  it('retires after an unavailable permission descriptor read', async () => {
+    const f = await fixture()
+    await f.open()
+    vi.spyOn(f.settings, 'describe').mockResolvedValueOnce(undefined)
+    expect(await f.raw(preferences({ language: 'en', theme: 'dark', startup: 'conversation' }))).toEqual({ kind: 'cancelled' })
+    expect(f.remote.settings.mutate).not.toHaveBeenCalled()
+  })
+
+  it('does not apply a permission selection after a retired permission mutation', async () => {
+    const f = await fixture()
+    await f.open()
+    const caller = new AbortController()
+    const mutate = f.settings.mutate.bind(f.settings)
+    vi.spyOn(f.settings, 'mutate').mockImplementationOnce(async (...args) => {
+      const result = await mutate(...args)
+      caller.abort()
+      return result
+    })
+    expect(await f.raw(preferences({ language: 'en', theme: 'dark', startup: 'conversation' }), caller.signal)).toEqual({ kind: 'cancelled' })
+    expect(f.remote.settings.mutate).toHaveBeenCalledOnce()
+  })
+
+  it.each(['local-locale', 'language', 'locale', 'local-theme', 'theme', 'startup'] as const)('retires the Step 1 chain after %s completes under a cancelled caller', async boundary => {
+    const f = await fixture()
+    await f.open()
+    const caller = new AbortController()
+    if (boundary === 'local-locale') vi.spyOn(f.preference, 'applyLocale').mockImplementationOnce(async () => { caller.abort() })
+    if (boundary === 'local-theme') vi.spyOn(f.preference, 'applyTheme').mockImplementationOnce(async () => { caller.abort() })
+    if (['language', 'locale', 'theme', 'startup'].includes(boundary)) {
+      const original = f.preference.persistOnboarding.bind(f.preference)
+      const target = { language: 1, locale: 2, theme: 3, startup: 4 }[boundary as 'language' | 'locale' | 'theme' | 'startup']
+      let writes = 0
+      vi.spyOn(f.preference, 'persistOnboarding').mockImplementation(async (...args) => {
+        await original(...args)
+        if (++writes === target) caller.abort()
+      })
+    }
+    expect(await f.raw(preferences(), caller.signal)).toEqual({ kind: 'cancelled' })
+    expect(f.remote.settings.mutate).toHaveBeenCalledTimes({ 'local-locale': 0, language: 1, locale: 2, 'local-theme': 2, theme: 3, startup: 4 }[boundary])
+  })
+
+  it.each(['missing', 'readonly'] as const)('keeps Step 1 open when the permission namespace is %s', async state => {
+    const f = await fixture()
+    await f.open()
+    const original = f.remote.settings.describe.getMockImplementation()!
+    f.remote.settings.describe.mockImplementation(async () => {
+      const result = await original()
+      return { ...result, value: { ...result.value, ...state === 'readonly' ? { writable: false } : {}, namespaces: state === 'missing' ? result.value.namespaces.filter(ns => ns.ns !== 'permission') : result.value.namespaces } }
+    })
+    expect(await f.dispatch(preferences({ language: 'en', theme: 'dark', startup: 'conversation' }))).toMatchObject({ kind: 'failed', message: state === 'missing' ? 'Settings namespace "permission" is unavailable' : 'Settings are read-only' })
+    expect(f.text()).toContain('preferences-form')
+  })
+
+  it('prevents Ready from dismissing if Step 1 was never saved', async () => {
+    const f = await fixture()
+    await f.open()
+    expect(await f.raw(submit(ONBOARDING_READY, [], 'start'))).toMatchObject({ kind: 'failed', message: 'Settings could not be saved' })
+    expect(f.ctx.mayflyOverlays.list().some(entry => entry.id === ID)).toBe(true)
+  })
+
+  it('does not submit after the caller retires while a local observation is pending', async () => {
+    const f = await fixture()
+    await f.open()
+    const pending = Promise.withResolvers<void>()
+    f.presentation.applyTheme.mockReturnValueOnce(pending.promise)
+    f.browser().observe!({ kind: 'value-change', controlId: 'theme', formId: ONBOARDING_PREFERENCES_FORM, value: 'tide', draftRevision: 1, pagePath: [] })
+    await vi.waitFor(() => { expect(f.presentation.applyTheme).toHaveBeenCalledOnce() })
+    const caller = new AbortController()
+    const settling = f.raw(preferences(), caller.signal)
+    caller.abort()
+    pending.resolve()
+    expect(await settling).toEqual({ kind: 'cancelled' })
+    expect(f.remote.settings.mutate).not.toHaveBeenCalled()
+  })
+
+  it('returns a reviewable conflict, then retries against a fresh Host descriptor', async () => {
+    const f = await fixture()
+    await f.open()
+    f.remote.settings.mutate.mockResolvedValueOnce({ ok: false, error: new RemoteError('settings/conflict', 'stale revision', { ns: 'mayfly', expected: 7, actual: 8 }) } as never)
+    expect(await f.dispatch(preferences())).toMatchObject({ kind: 'conflict', message: 'Settings changed elsewhere; review before saving' })
+    expect(f.text()).toContain('preferences-form')
+    const original = f.remote.settings.describe.getMockImplementation()!
+    f.remote.settings.describe.mockImplementation(async () => {
+      const result = await original()
+      return { ...result, value: { ...result.value, namespaces: result.value.namespaces.map(ns => ({ ...ns, revision: 8 })) } }
+    })
+    expect(await f.dispatch(preferences())).toMatchObject({ kind: 'accepted', navigate: [{ itemId: ONBOARDING_CONNECT }] })
+    expect(f.remote.settings.mutate).toHaveBeenCalledWith('mayfly', [{ op: 'set', path: ['language'], value: 'zh' }], 8)
+  })
+
+  it('fences a Session replacement during a pending preference write', async () => {
+    const f = await fixture()
+    const first = { client: f.client, ref: { host: f.client.key, sessionId: SessionId('first') }, binding: {} } as RemoteFeatureSelection
+    f.context.hosts.current = () => first
+    await f.open()
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof f.remote.settings.mutate>>>()
+    f.remote.settings.mutate.mockReturnValueOnce(pending.promise)
+    const settling = f.raw(preferences())
+    await vi.waitFor(() => { expect(f.remote.settings.mutate).toHaveBeenCalledOnce() })
+    f.context.hosts.current = () => ({ ...first, ref: { ...first.ref, sessionId: SessionId('second') } })
+    for (const listener of f.topologyListeners) listener()
+    pending.resolve({ ok: true, value: {} })
+    expect(await settling).toEqual({ kind: 'cancelled' })
+    expect(f.remote.settings.mutate).toHaveBeenCalledOnce()
+    expect(f.ctx.mayflyOverlays.list()).toEqual([])
   })
 
   it('rejects missing fields, missing choices, unrelated observations and aborted action contexts', async () => {
@@ -407,29 +681,40 @@ describe('RemoteOnboardingController shared wizard operations', () => {
     expect(await f.dispatch(preferences(overrides))).toMatchObject({ kind: 'failed', message })
     expect(f.remote.settings.mutate).not.toHaveBeenCalled()
   })
-  it('persists serialized live language/theme observations before accepting the final form', async () => {
+  it('applies live observations locally and settles changed Step 1 edits on Ready', async () => {
     const f = await fixture()
     await f.open()
+    expect(f.text()).not.toContain('"enterSubmits":"onboarding.next.preferences"')
     await f.dispatch({ kind: 'value-change', controlId: 'language', formId: ONBOARDING_PREFERENCES_FORM, value: 'zh', draftRevision: 1, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
     await f.dispatch({ kind: 'value-change', controlId: 'theme', formId: ONBOARDING_PREFERENCES_FORM, value: 'tide', draftRevision: 2, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
+    await f.dispatch({ kind: 'value-change', controlId: 'startup', formId: ONBOARDING_PREFERENCES_FORM, value: 'splash', draftRevision: 3, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
+    await f.dispatch({ kind: 'value-change', controlId: 'permission', formId: ONBOARDING_PREFERENCES_FORM, value: 'plan', draftRevision: 4, pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_PREFERENCES }] })
+    f.browser().observe!({ kind: 'value-change', controlId: 'startup', formId: ONBOARDING_PREFERENCES_FORM, value: 'invalid', draftRevision: 5, pagePath: [] })
+    f.browser().observe!({ kind: 'value-change', controlId: 'permission', formId: ONBOARDING_PREFERENCES_FORM, value: 'invalid', draftRevision: 6, pagePath: [] })
     await f.dispatch(preferences())
     expect(f.presentation.applyTheme.mock.calls.map(call => call[0])).toEqual(['dark', 'tide', 'tide'])
     expect(f.presentation.setLocale.mock.calls.map(call => call[0])).toEqual(['zh', 'zh', 'zh'])
+    expect(f.remote.settings.mutate).toHaveBeenCalledTimes(5)
     expect(f.text()).toContain('connect-options')
+    const bypassed = await fixture()
+    await bypassed.open()
+    expect(await bypassed.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))).toMatchObject({ kind: 'accepted', navigate: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_READY }] })
+    expect(await bypassed.raw(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [{ id: 'language', value: 'en' }, { id: 'theme', value: 'dark' }, { id: 'startup', value: 'invalid' }, { id: 'permission', value: 'plan' }] }]))).toMatchObject({ kind: 'failed', message: 'Choose what to show on start' })
+    expect(await bypassed.raw(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [{ id: 'language', value: 'en' }, { id: 'theme', value: 'dark' }, { id: 'startup', value: 'splash' }, { id: 'permission', value: 'plan' }] }]))).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(bypassed.remote.settings.mutate).toHaveBeenCalledWith('mayfly', [{ op: 'set', path: ['startup'], value: 'splash' }], 7)
+    expect(bypassed.remote.settings.mutate).toHaveBeenCalledWith('permission', [{ op: 'set', path: ['defaultPreset'], value: 'plan' }], 7)
+    const untouched = await fixture()
+    await untouched.open()
+    expect(await untouched.dispatch(submit(ONBOARDING_CONNECT, [], 'skip'))).toMatchObject({ kind: 'accepted' })
+    expect(await untouched.raw(submit(ONBOARDING_READY, [{ formId: ONBOARDING_PREFERENCES_FORM, fields: [{ id: 'language', value: 'en' }, { id: 'theme', value: 'dark' }, { id: 'startup', value: 'conversation' }, { id: 'permission', value: 'default' }] }]))).toMatchObject({ kind: 'accepted', dismiss: true })
+    expect(untouched.remote.settings.mutate).not.toHaveBeenCalled()
   })
 
-  it.each(['queued', 'language', 'theme', 'persisted-theme', 'failure', 'late-failure'] as const)('retires %s live preference observations without starting newer Host writes', async boundary => {
+  it.each(['queued', 'locale', 'theme', 'failure', 'late-failure'] as const)('retires %s live preference observations without starting Host writes', async boundary => {
     const f = await fixture()
     await f.open()
-    if (boundary === 'language' || boundary === 'persisted-theme') {
-      let writes = 0
-      f.remote.settings.mutate.mockImplementation(async () => {
-        writes += 1
-        if (writes === (boundary === 'language' ? 1 : 3)) f.reconnect()
-        return { ok: true, value: {} }
-      })
-    }
     if (boundary === 'theme') f.presentation.applyTheme.mockImplementationOnce(async () => { f.reconnect() })
+    if (boundary === 'locale') f.presentation.setLocale.mockImplementationOnce(() => { f.reconnect() })
     if (boundary === 'failure') f.presentation.applyTheme.mockRejectedValueOnce(new Error('current palette failed'))
     if (boundary === 'late-failure') f.presentation.applyTheme.mockImplementationOnce(async () => { f.reconnect(); throw new Error('retired palette failed') })
     f.browser().observe!({ kind: 'value-change', controlId: 'theme', formId: ONBOARDING_PREFERENCES_FORM, value: 'tide', draftRevision: 1, pagePath: [] })
@@ -440,7 +725,7 @@ describe('RemoteOnboardingController shared wizard operations', () => {
       expect(await f.raw(preferences())).toMatchObject({ kind: 'cancelled' })
       expect(f.notice.set).not.toHaveBeenCalled()
     }
-    expect(f.remote.settings.mutate.mock.calls.length).toBeLessThanOrEqual(3)
+    expect(f.remote.settings.mutate).not.toHaveBeenCalled()
   })
   it('accepts skip and dismisses Ready without writing a credential or creating a Session', async () => {
     const f = await fixture()
@@ -650,13 +935,24 @@ describe('RemoteOnboardingController shared wizard operations', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(f.account.startSignIn).toHaveBeenCalledOnce()
   })
-  it('explicit back cancels the displayed account attempt and restores the Connect choices', async () => {
+  it('explicit back exits manual paste mode first, then cancels the displayed account attempt and restores Connect choices, and Enter on ended retry restarts sign-in', async () => {
     const f = await fixture()
     await f.open()
     await f.dispatch(submit(ONBOARDING_CONNECT, [], 'account'))
     await vi.waitFor(() => { expect(f.io.openBrowser).toHaveBeenCalledOnce() })
+    await f.raw({ kind: 'activate', controlId: ONBOARDING_SIGN_IN.keys, actionId: ONBOARDING_SIGN_IN.other, pagePath: ONBOARDING_SIGN_IN.pagePath })
+    expect(f.text()).toContain('"autofocus":true')
     await f.dispatch({ kind: 'dismiss', pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_CONNECT }] } as MayflyUiActionEvent)
-    await vi.waitFor(() => { expect(f.account.cancelSignIn).toHaveBeenCalledExactlyOnceWith('attempt-1') })
+    expect(f.account.cancelSignIn).not.toHaveBeenCalled()
+    expect(f.text()).toContain('Waiting for you to sign in in your browser')
+    f.stream.emit(accountView('expired'))
+    await vi.waitFor(() => { expect(f.text()).toContain('The sign-in link expired — try again') })
+    const surface = new UiSurfaceModel(ID, f.current(ID))
+    surface.emit({ kind: 'selection-accept', controlId: ONBOARDING_SIGN_IN.retryList, pagePath: ONBOARDING_SIGN_IN.pagePath, selectedIds: ['retry'] })
+    await vi.waitFor(() => { expect(f.account.startSignIn).toHaveBeenCalledTimes(2) })
+    surface.dispose()
+    await f.dispatch({ kind: 'dismiss', pagePath: [{ controlId: ONBOARDING_WIZARD, itemId: ONBOARDING_CONNECT }] } as MayflyUiActionEvent)
+    await vi.waitFor(() => { expect(f.account.cancelSignIn).toHaveBeenCalledWith('attempt-1') })
     expect(f.text()).toContain('connect-options')
     expect(f.ctx.mayflyOverlays.list()).toHaveLength(1)
     expect(f.stream.signals[0]!.aborted).toBe(true)

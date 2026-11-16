@@ -3,21 +3,21 @@
   "version": "0.1.6-rc.1",
   "harness": "0.2.2-rc.1",
   "reference": "sha512-KsNwfM4EN2rizHkPKVoHUXrRH2+WppR7zor6VnEhAJrO11AY6h/02tt5I0BOX04r8+CUfbqTvh5zmLoXl9kj8w==",
-  "decision": "The owner accepted the 0.1.6-rc.1 dedicated-profile workflows, LAN Website, release copy and four exact question rows live on 2026-11-08, then explicitly confirmed acceptance in the release conversation. This policy binds the 43 release-content rows and four owner-design rows shown in that review, retains the previous exact native-fact, partial-API and command-catalog decisions, and preserves the immutable reference and raw strict failures. A reviewed release result is not strict parity.",
+  "decision": "The owner accepted the 0.1.6-rc.1 dedicated-profile workflows, LAN Website, release copy and four exact question rows live on 2026-11-08, then explicitly confirmed acceptance in the release conversation. On 2026-11-16 the owner accepted the dedicated integration profile and LAN Website, then explicitly accepted the exact Context and Changelog close labels, Stats r refresh and unchanged range, Rename Ctrl+S save hints, and the additional matching checkpoints. The owner then explicitly accepted the model default/refresh hint difference and the wide Stats result where rc.2 rejects a duplicated control while the candidate paints the complete chart. This policy binds these exact rows and the prior release decisions, preserves the immutable reference and raw strict failures, and does not treat a reviewed release result as strict parity.",
   "sources": {
     "packages/mayfly/src/transcript/banner-content.ts": "3819672718beabc62f5b9095a63a8331fc990d111454cfd86e7742e996eee979",
     "packages/mayfly/src/interaction/changelog-content.ts": "23f8ead98591e6d8d783bd1b84c505e87bb0d3ddd5019c0712b1ff005a897421",
     "packages/mayfly/src/interaction/session-info-model.ts": "3357e21a17de6b371f7cd39631260efd2a807b339640336a1862ae0cb142fdf4",
     "packages/mayfly/src/interaction/stats-facts.ts": "3d3f28fce00915b81cc4bbc51345affba06ec5626f80c32c3f612be7178ba0ea",
     "packages/mayfly/src/transcript/status-context-model.ts": "c1c9665e46e1faff520ee7e948628c39db459afe7c28647f66989847dea6dd26",
-    "packages/mayfly/src/app/operations/files.ts": "d458ec2b8361133cc8531e58fa9327ede3f907550ec54279e004f877a117657f",
+    "packages/mayfly/src/app/operations/files.ts": "d058f1ebb43aa483dc3b8a0068314ea00468aa14444aceda210c994eeed25c21",
     "packages/host/presets/mayfly-cordis.patch.yml": "76a511a0c0e076dc00e0d2b3c45cce0a3c3f35eb2f18213ed6359d6923492639",
     "packages/mayfly/src/components/tool-line.ts": "2ab82ff68d55bfa3baa12b92a0945dc6d2db756a0879964a7d4750408b96228b",
     "packages/mayfly/src/core/content-rows.ts": "d6838511bad622e8a2ddbc8ab3598e2bd1be62269ff2148c638b608f073224d9",
-    "packages/mayfly/src/core/ui-compiler.ts": "bdce2392826a0ae39385023b41e984ddedfa9586ecbae06d06535d4afa8eacc6",
-    "packages/mayfly/src/core/ui-interaction-surface.ts": "7663bd8c250a97bf18c3214a9dca38c4254ecd8218c46348a799978e59618875",
-    "packages/mayfly/src/core/keymap.ts": "ab073f8dcc2b0b3fb480251a4d99da7fe3c1633d9a9db71d0690dc47ff2b42d4",
-    "packages/mayfly/src/app/interactions/question-wizard.ts": "e75718260c088913534fd8a43cedce041043664597033cf534d0a0abdcb352cf"
+    "packages/mayfly/src/core/ui-compiler.ts": "fbefc2b88fa8480f3408c7af41e80ef1ace20d4f3b8d2aec0490bd3638d61d9e",
+    "packages/mayfly/src/core/ui-interaction-surface.ts": "fafc701f7940a1a754093c23ef3ecc376c57b8ed4d8003c2701e9cf0924c4c63",
+    "packages/mayfly/src/core/keymap.ts": "13a53c27909c14fe136458b703d7b8fae5aeb4d6aef80ff41ccbd0d4728a2e53",
+    "packages/mayfly/src/app/interactions/question-wizard.ts": "580169c78a49331834b72452bbb2e6440a42fc4b9f39b5a985b414cfda5999ec"
   },
   "nativeFacts": {
     "panels": {
@@ -115,7 +115,7 @@
       "category": "native-fact",
       "reason": "The native Harness 0.2.2-rc.1 reports these version, context and adapter-default selection facts; retain the captured native values and exact field styling.",
       "reference": {
-        "text": "  \u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591    System prompt:        \u2588 747 (0.1%)",
+        "text": "  ░░░░░░░░░░░░░░░░░░░░    System prompt:        █ 747 (0.1%)",
         "styles": [
           {
             "from": 2,
@@ -140,7 +140,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591    System prompt:        \u2588 1.1k (0.1%)",
+        "text": "  ░░░░░░░░░░░░░░░░░░░░    System prompt:        █ 1.1k (0.1%)",
         "styles": [
           {
             "from": 2,
@@ -252,7 +252,7 @@
       "category": "partial-api",
       "reason": "The independent TUI lacks a native hot-load entry; the accepted command roster explicitly labels this API limitation instead of promising unsupported behavior.",
       "reference": {
-        "text": "    Mayfly Cordis  Mayfly \u7ec8\u7aef UI \u7684\u521b\u9020\u6a21\u5f0f\uff1a\u4e0a\u6e38 Cordis \u80fd\u529b\uff0c\u52a0\u4f1a\u8bdd\u5185\u70ed\u6302\u2026",
+        "text": "    Mayfly Cordis  Mayfly 终端 UI 的创造模式：上游 Cordis 能力，加会话内热挂…",
         "styles": [
           {
             "from": 4,
@@ -267,7 +267,7 @@
         ]
       },
       "candidate": {
-        "text": "    Mayfly Cordis  TUI \u70ed\u6302\u8f7d API \u6682\u7f3a\uff1bMayfly \u521b\u9020\u6a21\u5f0f\u652f\u6301 Host \u6269\u5c55\u4e0e\u7528\u6237\u7ec4\u2026",
+        "text": "    Mayfly Cordis  TUI 热挂载 API 暂缺；Mayfly 创造模式支持 Host 扩展与用户组…",
         "styles": [
           {
             "from": 4,
@@ -291,7 +291,7 @@
       "category": "native-fact",
       "reason": "The native Harness 0.2.2-rc.1 reports these version, context and adapter-default selection facts; retain the captured native values and exact field styling.",
       "reference": {
-        "text": "  \u2192 1. DeepSeek/DeepSeek-V4.1-Flash \u2713  977k context",
+        "text": "  → 1. DeepSeek/DeepSeek-V4.1-Flash ✓  977k context",
         "styles": [
           {
             "from": 2,
@@ -321,7 +321,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2192 1. DeepSeek/DeepSeek-V4.1-Flash \u2713  1m context",
+        "text": "  → 1. DeepSeek/DeepSeek-V4.1-Flash ✓  1m context",
         "styles": [
           {
             "from": 2,
@@ -409,7 +409,7 @@
       "category": "native-fact",
       "reason": "The native Harness 0.2.2-rc.1 reports these version, context and adapter-default selection facts; retain the captured native values and exact field styling.",
       "reference": {
-        "text": "    \u25cf Thinking: high",
+        "text": "    ● Thinking: high",
         "styles": [
           {
             "from": 4,
@@ -429,7 +429,7 @@
         ]
       },
       "candidate": {
-        "text": "    \u25cb Thinking: high (default)",
+        "text": "    ○ Thinking: high (default)",
         "styles": [
           {
             "from": 4,
@@ -455,10 +455,10 @@
       "cols": 80,
       "rows": 24,
       "row": 23,
-      "category": "native-fact",
-      "reason": "The native Harness 0.2.2-rc.1 reports these version, context and adapter-default selection facts; retain the captured native values and exact field styling.",
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the native adapter default has no pin to clear, so the model picker shows Ctrl+R refresh instead of the previous thinking hint.",
       "reference": {
-        "text": "  Enter choose \u00b7 Delete use default \u00b7 Esc close",
+        "text": "  Enter choose · Delete use default · Esc close",
         "styles": [
           {
             "from": 2,
@@ -493,36 +493,36 @@
         ]
       },
       "candidate": {
-        "text": "  \u2190/\u2192 thinking \u00b7 Enter choose \u00b7 Esc close",
+        "text": "  Enter choose · Ctrl+R refresh · Esc close",
         "styles": [
           {
             "from": 2,
-            "to": 4,
+            "to": 6,
             "style": "fg:#ededf2"
           },
           {
-            "from": 6,
+            "from": 8,
             "to": 16,
             "style": "fg:#5c6476"
           },
           {
             "from": 17,
-            "to": 21,
+            "to": 22,
             "style": "fg:#ededf2"
           },
           {
-            "from": 23,
-            "to": 31,
+            "from": 24,
+            "to": 33,
             "style": "fg:#5c6476"
           },
           {
-            "from": 32,
-            "to": 34,
+            "from": 34,
+            "to": 36,
             "style": "fg:#ededf2"
           },
           {
-            "from": 36,
-            "to": 40,
+            "from": 38,
+            "to": 42,
             "style": "fg:#5c6476"
           }
         ]
@@ -537,7 +537,7 @@
       "category": "release-content",
       "reason": "The owner accepted this release content on 2026-11-08: the 0.1.6-rc.1 release copy describes the four-package native Host and independent TUI split and its verification repairs.",
       "reference": {
-        "text": "  \u2500\u2500 v0.1.4-rc.2 \u00b7 current \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.4-rc.2 · current ─────────────────────────────────────────────────",
         "styles": [
           {
             "from": 2,
@@ -547,7 +547,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2500\u2500 v0.1.6-rc.1 \u00b7 current \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.6-rc.1 · current ─────────────────────────────────────────────────",
         "styles": [
           {
             "from": 2,
@@ -881,7 +881,7 @@
       "category": "release-content",
       "reason": "The owner accepted this release content on 2026-11-08: the 0.1.6-rc.1 release copy describes the four-package native Host and independent TUI split and its verification repairs.",
       "reference": {
-        "text": "  \u2500\u2500 v0.1.4-rc.2 \u00b7 current \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.4-rc.2 · current ─────────",
         "styles": [
           {
             "from": 2,
@@ -891,7 +891,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2500\u2500 v0.1.6-rc.1 \u00b7 current \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.6-rc.1 · current ─────────",
         "styles": [
           {
             "from": 2,
@@ -1055,7 +1055,7 @@
       "category": "release-content",
       "reason": "The owner accepted this release content on 2026-11-08: the 0.1.6-rc.1 release copy describes the four-package native Host and independent TUI split and its verification repairs.",
       "reference": {
-        "text": "  \u2500\u2500 v0.1.4-rc.2 \u00b7 current \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.4-rc.2 · current ─────────────────────────────────────────────────────────────────────────────────────────",
         "styles": [
           {
             "from": 2,
@@ -1065,7 +1065,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2500\u2500 v0.1.6-rc.1 \u00b7 current \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.6-rc.1 · current ─────────────────────────────────────────────────────────────────────────────────────────",
         "styles": [
           {
             "from": 2,
@@ -1477,7 +1477,7 @@
       "category": "release-content",
       "reason": "The owner accepted this release content on 2026-11-08: the 0.1.6-rc.1 release copy describes the four-package native Host and independent TUI split and its verification repairs.",
       "reference": {
-        "text": "  \u2500\u2500 v0.1.4-rc.1 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.4-rc.1 ───────────────────────────────────────────────────────────────────────────────────────────────────",
         "styles": [
           {
             "from": 2,
@@ -1647,7 +1647,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2500\u2500 v0.1.5 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+        "text": "  ── v0.1.5 ────────────────────────────────────────────────────────────────────────────────────────────────────────",
         "styles": [
           {
             "from": 2,
@@ -1797,7 +1797,7 @@
       "category": "owner-design",
       "reason": "The owner accepted this exact row live on 2026-11-08: at 40 columns, elastic tool arguments retain the closing parenthesis and truncate the argument one character earlier.",
       "reference": {
-        "text": "  \u25cf AskUserQuestion(Choose a delivery\u2026",
+        "text": "  ● AskUserQuestion(Choose a delivery…",
         "styles": [
           {
             "from": 2,
@@ -1827,7 +1827,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u25cf AskUserQuestion(Choose a deliver\u2026)",
+        "text": "  ● AskUserQuestion(Choose a deliver…)",
         "styles": [
           {
             "from": 2,
@@ -1871,7 +1871,7 @@
       "category": "owner-design",
       "reason": "The owner accepted this exact row live on 2026-11-08: the wizard uses plain left and right arrows for question navigation, and this hint names the current keys.",
       "reference": {
-        "text": "  \u2191/\u2193 options \u00b7 Enter choose \u00b7 Alt+\u2190/\u2192 question \u00b7 Esc cancel",
+        "text": "  ↑/↓ options · Enter choose · Alt+←/→ question · Esc cancel",
         "styles": [
           {
             "from": 0,
@@ -1921,7 +1921,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2191/\u2193 options \u00b7 Enter choose \u00b7 \u2190/\u2192 question \u00b7 Esc cancel",
+        "text": "  ↑/↓ options · Enter choose · ←/→ question · Esc cancel",
         "styles": [
           {
             "from": 0,
@@ -1980,7 +1980,7 @@
       "category": "owner-design",
       "reason": "The owner accepted this exact row live on 2026-11-08: the wizard uses plain left and right arrows for question navigation, and this hint names the current keys.",
       "reference": {
-        "text": "  Space toggle \u00b7 Enter choose \u00b7 Alt+\u2190/\u2192 question \u00b7 Esc back",
+        "text": "  Space toggle · Enter choose · Alt+←/→ question · Esc back",
         "styles": [
           {
             "from": 0,
@@ -2030,7 +2030,7 @@
         ]
       },
       "candidate": {
-        "text": "  Space toggle \u00b7 Enter choose \u00b7 \u2190/\u2192 question \u00b7 Esc back",
+        "text": "  Space toggle · Enter choose · ←/→ question · Esc back",
         "styles": [
           {
             "from": 0,
@@ -2089,7 +2089,7 @@
       "category": "owner-design",
       "reason": "The owner accepted this exact row live on 2026-11-08: the wizard uses plain left and right arrows for question navigation, and this hint names the current keys.",
       "reference": {
-        "text": "  \u2191/\u2193 options \u00b7 Enter choose \u00b7 Alt+\u2190/\u2192 question \u00b7 Esc back",
+        "text": "  ↑/↓ options · Enter choose · Alt+←/→ question · Esc back",
         "styles": [
           {
             "from": 0,
@@ -2139,7 +2139,7 @@
         ]
       },
       "candidate": {
-        "text": "  \u2191/\u2193 options \u00b7 Enter choose \u00b7 \u2190/\u2192 question \u00b7 Esc back",
+        "text": "  ↑/↓ options · Enter choose · ←/→ question · Esc back",
         "styles": [
           {
             "from": 0,
@@ -2198,7 +2198,7 @@
       "category": "native-fact",
       "reason": "The native Harness 0.2.2-rc.1 reports these version, context and adapter-default selection facts; retain the captured native values and exact field styling.",
       "reference": {
-        "text": "  Context:           1% \u00b7 32 / 977k",
+        "text": "  Context:           1% · 32 / 977k",
         "styles": [
           {
             "from": 2,
@@ -2213,7 +2213,7 @@
         ]
       },
       "candidate": {
-        "text": "  Context:           1% \u00b7 32 / 1M",
+        "text": "  Context:           1% · 32 / 1M",
         "styles": [
           {
             "from": 2,
@@ -2237,7 +2237,7 @@
       "category": "release-content",
       "reason": "The owner accepted this release content on 2026-11-08: the session statistics version field names Mayfly 0.1.6-rc.1 alongside the current native Harness 0.2.2-rc.1.",
       "reference": {
-        "text": "  Version:           Mayfly 0.1.4-rc.2 \u00b7 Harness 0.2.1-rc.2",
+        "text": "  Version:           Mayfly 0.1.4-rc.2 · Harness 0.2.1-rc.2",
         "styles": [
           {
             "from": 2,
@@ -2252,7 +2252,7 @@
         ]
       },
       "candidate": {
-        "text": "  Version:           Mayfly 0.1.6-rc.1 \u00b7 Harness 0.2.2-rc.1",
+        "text": "  Version:           Mayfly 0.1.6-rc.1 · Harness 0.2.2-rc.1",
         "styles": [
           {
             "from": 2,
@@ -2276,7 +2276,7 @@
       "category": "native-fact",
       "reason": "The native Harness 0.2.2-rc.1 reports these version, context and adapter-default selection facts; retain the captured native values and exact field styling.",
       "reference": {
-        "text": "  Context:           1% \u00b7 32 / 977k",
+        "text": "  Context:           1% · 32 / 977k",
         "styles": [
           {
             "from": 2,
@@ -2291,7 +2291,7 @@
         ]
       },
       "candidate": {
-        "text": "  Context:           1% \u00b7 32 / 1M",
+        "text": "  Context:           1% · 32 / 1M",
         "styles": [
           {
             "from": 2,
@@ -2315,7 +2315,7 @@
       "category": "release-content",
       "reason": "The owner accepted this release content on 2026-11-08: the session statistics version field names Mayfly 0.1.6-rc.1 alongside the current native Harness 0.2.2-rc.1.",
       "reference": {
-        "text": "  Version:           Mayfly 0.1.4-rc.2 \u00b7 Harness 0.2.1-rc.2",
+        "text": "  Version:           Mayfly 0.1.4-rc.2 · Harness 0.2.1-rc.2",
         "styles": [
           {
             "from": 2,
@@ -2330,7 +2330,7 @@
         ]
       },
       "candidate": {
-        "text": "  Version:           Mayfly 0.1.6-rc.1 \u00b7 Harness 0.2.2-rc.1",
+        "text": "  Version:           Mayfly 0.1.6-rc.1 · Harness 0.2.2-rc.1",
         "styles": [
           {
             "from": 2,
@@ -2635,6 +2635,1533 @@
             "from": 47,
             "to": 77,
             "style": "fg:#c9c0f0 b"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "panels",
+      "checkpoint": "context",
+      "cols": 80,
+      "rows": 24,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the top-level Context overlay labels Escape as close, not back.",
+      "reference": {
+        "text": "  Ctrl+E expand · r refresh · Esc back",
+        "styles": [
+          {
+            "from": 2,
+            "to": 7,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 9,
+            "to": 17,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 18,
+            "to": 18,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 20,
+            "to": 29,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 30,
+            "to": 32,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 34,
+            "to": 37,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Ctrl+E expand · r refresh · Esc close",
+        "styles": [
+          {
+            "from": 2,
+            "to": 7,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 9,
+            "to": 17,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 18,
+            "to": 18,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 20,
+            "to": 29,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 30,
+            "to": 32,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 34,
+            "to": 38,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "changelog",
+      "checkpoint": "changelog",
+      "cols": 80,
+      "rows": 24,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the top-level Changelog overlay labels Escape as close, not back.",
+      "reference": {
+        "text": "  ↑/↓ scroll · Ctrl+E expand · Esc back",
+        "styles": [
+          {
+            "from": 2,
+            "to": 4,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 6,
+            "to": 14,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 15,
+            "to": 20,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 22,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 38,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  ↑/↓ scroll · Ctrl+E expand · Esc close",
+        "styles": [
+          {
+            "from": 2,
+            "to": 4,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 6,
+            "to": 14,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 15,
+            "to": 20,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 22,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 39,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-history-range",
+      "cols": 80,
+      "rows": 24,
+      "row": 22,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: r refreshes Stats history instead of cycling the range; d now cycles it, so All time stays highlighted.",
+      "reference": {
+        "text": "  All time · Last 7 days · Last 30 days   all workspaces",
+        "styles": [
+          {
+            "from": 2,
+            "to": 12,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 13,
+            "to": 23,
+            "style": "fg:#9a86e6 b"
+          },
+          {
+            "from": 24,
+            "to": 55,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  All time · Last 7 days · Last 30 days   all workspaces",
+        "styles": [
+          {
+            "from": 2,
+            "to": 9,
+            "style": "fg:#9a86e6 b"
+          },
+          {
+            "from": 10,
+            "to": 55,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "rename",
+      "checkpoint": "rename-prefilled",
+      "cols": 80,
+      "rows": 24,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: Ctrl+S save is shown alongside Enter submit and Esc cancel in the Rename form.",
+      "reference": {
+        "text": "  Enter submit · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 19,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 21,
+            "to": 26,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Enter submit · Ctrl+S save · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 22,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 24,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 40,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "panels",
+      "checkpoint": "version",
+      "cols": 80,
+      "rows": 24,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the Version overlay labels Escape as close.",
+      "reference": {
+        "text": "  Esc back",
+        "styles": [
+          {
+            "from": 2,
+            "to": 4,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 6,
+            "to": 9,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Esc close",
+        "styles": [
+          {
+            "from": 2,
+            "to": 4,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 6,
+            "to": 10,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "changelog",
+      "checkpoint": "changelog-narrow",
+      "cols": 40,
+      "rows": 16,
+      "row": 15,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the narrow Changelog overlay labels Escape as close.",
+      "reference": {
+        "text": "  Ctrl+E expand · Esc back",
+        "styles": [
+          {
+            "from": 2,
+            "to": 7,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 9,
+            "to": 17,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 18,
+            "to": 20,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 22,
+            "to": 25,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Ctrl+E expand · Esc close",
+        "styles": [
+          {
+            "from": 2,
+            "to": 7,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 9,
+            "to": 17,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 18,
+            "to": 20,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 22,
+            "to": 26,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "changelog",
+      "checkpoint": "changelog-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 39,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the wide Changelog overlay labels Escape as close.",
+      "reference": {
+        "text": "  ↑/↓ scroll · Ctrl+E expand · Esc back",
+        "styles": [
+          {
+            "from": 2,
+            "to": 4,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 6,
+            "to": 14,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 15,
+            "to": 20,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 22,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 38,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  ↑/↓ scroll · Ctrl+E expand · Esc close",
+        "styles": [
+          {
+            "from": 2,
+            "to": 4,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 6,
+            "to": 14,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 15,
+            "to": 20,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 22,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 39,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-history-workspace",
+      "cols": 80,
+      "rows": 24,
+      "row": 22,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: r refreshes without cycling the date range, preserving All time.",
+      "reference": {
+        "text": "  All time · Last 7 days · Last 30 days   this workspace",
+        "styles": [
+          {
+            "from": 2,
+            "to": 12,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 13,
+            "to": 23,
+            "style": "fg:#9a86e6 b"
+          },
+          {
+            "from": 24,
+            "to": 55,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  All time · Last 7 days · Last 30 days   this workspace",
+        "styles": [
+          {
+            "from": 2,
+            "to": 9,
+            "style": "fg:#9a86e6 b"
+          },
+          {
+            "from": 10,
+            "to": 55,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 14,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "styles": [
+          {
+            "from": 0,
+            "to": 119,
+            "style": "fg:#9a86e6"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 15,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  Stats",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#9a86e6 b"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 17,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  Session   Account   History    Models",
+        "styles": [
+          {
+            "from": 2,
+            "to": 8,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 12,
+            "to": 18,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 22,
+            "to": 28,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 32,
+            "to": 39,
+            "style": "fg:#9a86e6 b r"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 19,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  Tokens per day                                            Cost per day (USD)",
+        "styles": [
+          {
+            "from": 2,
+            "to": 15,
+            "style": "fg:#ededf2 b"
+          },
+          {
+            "from": 60,
+            "to": 77,
+            "style": "fg:#ededf2 b"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 20,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  2┤                                               █         0.0000025┤                                         ▆",
+        "styles": [
+          {
+            "from": 51,
+            "to": 51,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 112,
+            "to": 112,
+            "style": "fg:#c9c0f0"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 21,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "   │                                               █                  │                                         █",
+        "styles": [
+          {
+            "from": 51,
+            "to": 51,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 112,
+            "to": 112,
+            "style": "fg:#c9c0f0"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 22,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "   │                                               █                  │                                         █",
+        "styles": [
+          {
+            "from": 51,
+            "to": 51,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 112,
+            "to": 112,
+            "style": "fg:#c9c0f0"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  1┤                                               █        0.00000125┤                                         █",
+        "styles": [
+          {
+            "from": 51,
+            "to": 51,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 112,
+            "to": 112,
+            "style": "fg:#c9c0f0"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 24,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "   │                                               █                  │                                         █",
+        "styles": [
+          {
+            "from": 51,
+            "to": 51,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 112,
+            "to": 112,
+            "style": "fg:#c9c0f0"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 25,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "   │                                               █                  │                                         █",
+        "styles": [
+          {
+            "from": 51,
+            "to": 51,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 112,
+            "to": 112,
+            "style": "fg:#c9c0f0"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 26,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  0┤                                               █                 0┤                                         █",
+        "styles": [
+          {
+            "from": 51,
+            "to": 51,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 112,
+            "to": 112,
+            "style": "fg:#c9c0f0"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 27,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "   └────────────────────────────────────────────────                  └──────────────────────────────────────────",
+        "styles": []
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 28,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "    Nov 15 Nov 22 Nov 29 Dec 6  Dec 13 Dec 20 Dec 27                   Nov 21 Nov 28 Dec 5  Dec 12 Dec 19 Dec 26",
+        "styles": [
+          {
+            "from": 4,
+            "to": 51,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 71,
+            "to": 111,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 30,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  All time · Last 7 days · Last 30 days   this workspace",
+        "styles": [
+          {
+            "from": 2,
+            "to": 9,
+            "style": "fg:#9a86e6 b"
+          },
+          {
+            "from": 10,
+            "to": 55,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 31,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "styles": [
+          {
+            "from": 0,
+            "to": 119,
+            "style": "fg:#9a86e6"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "",
+        "styles": []
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 32,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "  Stats",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#9a86e6 b"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  ● deepseek-official/deepseek-flash",
+        "styles": [
+          {
+            "from": 2,
+            "to": 3,
+            "style": "fg:#c9c0f0"
+          },
+          {
+            "from": 4,
+            "to": 35,
+            "style": "fg:#ededf2 b"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 33,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  100.0% · ≈ $ < 0.01",
+        "styles": [
+          {
+            "from": 2,
+            "to": 20,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 34,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "  Session   Account   History    Models",
+        "styles": [
+          {
+            "from": 2,
+            "to": 8,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 12,
+            "to": 18,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 22,
+            "to": 28,
+            "style": "fg:#9aa3b8"
+          },
+          {
+            "from": 32,
+            "to": 39,
+            "style": "fg:#9a86e6 b r"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Input 0 · Output 2",
+        "styles": [
+          {
+            "from": 2,
+            "to": 19,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 35,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "",
+        "styles": []
+      },
+      "candidate": {
+        "text": "  Cache read 0 · Cache write 0",
+        "styles": [
+          {
+            "from": 2,
+            "to": 29,
+            "style": "fg:#9aa3b8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 36,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "  Mayfly UI rejected: control id \"stats-models-scroll\" is duplicated",
+        "styles": [
+          {
+            "from": 2,
+            "to": 67,
+            "style": "fg:#e85454"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "",
+        "styles": []
+      }
+    },
+    {
+      "scenario": "stats",
+      "checkpoint": "stats-models-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 38,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: rc.2 rejected the duplicated stats-models-scroll control, while the candidate displays the complete wide chart.",
+      "reference": {
+        "text": "  Enter open · r dates · w workspace · c copy · Alt+←/→ tabs · Esc close",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 14,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 15,
+            "to": 15,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 17,
+            "to": 24,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 25,
+            "to": 25,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 27,
+            "to": 38,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 39,
+            "to": 39,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 41,
+            "to": 47,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 48,
+            "to": 54,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 56,
+            "to": 62,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 63,
+            "to": 65,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 67,
+            "to": 71,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Enter open · d dates · w workspace · r refresh · Alt+←/→ tabs · Esc close",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 14,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 15,
+            "to": 15,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 17,
+            "to": 24,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 25,
+            "to": 25,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 27,
+            "to": 38,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 39,
+            "to": 39,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 41,
+            "to": 50,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 51,
+            "to": 57,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 59,
+            "to": 65,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 66,
+            "to": 68,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 70,
+            "to": 74,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "rename",
+      "checkpoint": "rename-edited",
+      "cols": 80,
+      "rows": 24,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the Rename form shows Ctrl+S save with its existing Enter and Escape actions.",
+      "reference": {
+        "text": "  Enter submit · Esc done",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 19,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 21,
+            "to": 24,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Enter submit · Ctrl+S save · Esc done",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 22,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 24,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 38,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "rename",
+      "checkpoint": "rename-edited-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 39,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the Rename form shows Ctrl+S save with its existing Enter and Escape actions.",
+      "reference": {
+        "text": "  Enter submit · Esc done",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 19,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 21,
+            "to": 24,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Enter submit · Ctrl+S save · Esc done",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 22,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 24,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 38,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "rename",
+      "checkpoint": "rename-reopened",
+      "cols": 80,
+      "rows": 24,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the Rename form shows Ctrl+S save with its existing Enter and Escape actions.",
+      "reference": {
+        "text": "  Enter submit · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 19,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 21,
+            "to": 26,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Enter submit · Ctrl+S save · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 22,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 24,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 40,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "rename",
+      "checkpoint": "rename-after-cancel",
+      "cols": 80,
+      "rows": 24,
+      "row": 23,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the Rename form shows Ctrl+S save with its existing Enter and Escape actions.",
+      "reference": {
+        "text": "  Enter submit · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 19,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 21,
+            "to": 26,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Enter submit · Ctrl+S save · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 22,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 24,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 40,
+            "style": "fg:#5c6476"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "rename",
+      "checkpoint": "rename-persisted-wide",
+      "cols": 120,
+      "rows": 40,
+      "row": 39,
+      "category": "owner-design",
+      "reason": "The owner accepted this exact row on 2026-11-16: the Rename form shows Ctrl+S save with its existing Enter and Escape actions.",
+      "reference": {
+        "text": "  Enter submit · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 19,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 21,
+            "to": 26,
+            "style": "fg:#5c6476"
+          }
+        ]
+      },
+      "candidate": {
+        "text": "  Enter submit · Ctrl+S save · Esc cancel",
+        "styles": [
+          {
+            "from": 2,
+            "to": 6,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 8,
+            "to": 16,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 17,
+            "to": 22,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 24,
+            "to": 30,
+            "style": "fg:#5c6476"
+          },
+          {
+            "from": 31,
+            "to": 33,
+            "style": "fg:#ededf2"
+          },
+          {
+            "from": 35,
+            "to": 40,
+            "style": "fg:#5c6476"
           }
         ]
       }

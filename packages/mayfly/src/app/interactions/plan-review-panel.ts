@@ -34,8 +34,16 @@ export function planReviewCard(t: MayflyTranslate): MayflySurfaceNode {
       { id: 'reject', label: t('Reject') },
     ],
     note: { label: t('Revise'), placeholder: t('type the revision in place') },
-    keys: [],
+    keys: [
+      { id: 'copy', semantic: 'copy', label: t('Copy plan'), hintLabel: t('copy') },
+      { id: 'open', semantic: 'external', label: t('Open plan'), hintLabel: t('open plan') },
+    ],
   })
+}
+
+/** Markdown text of the plan under review, for clipboard copy and `$EDITOR`. */
+export function planReviewText(question: Question): string {
+  return question.detail ?? question.question
 }
 
 export function planReviewAnswer(question: Question, choices: PlanReviewChoices, event: MayflyUiActionEvent): QuestionAnswer | undefined {

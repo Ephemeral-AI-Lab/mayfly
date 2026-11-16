@@ -23,7 +23,7 @@ import type { MayflyAutocompleteItem, MayflyAutocompleteProvider, MayflyAutocomp
 import { compileMayflyEditorShellNode } from '../core/ui-compiler.ts'
 import type { MayflyEditorShellNode } from '../core/ui-contracts.ts'
 import { validateMayflyUiNode } from '../core/ui-validator.ts'
-import { printableKey } from '../core/key-actions.ts'
+import { modifierKey } from '../core/key-actions.ts'
 import { interactionTranslator } from '../interaction/locale.ts'
 
 const MAX_COMPLETIONS = 200
@@ -258,6 +258,7 @@ export class EditorExtensionRuntime<Prepared extends { readonly text: string } =
   private initialized = false
   private disposed = false
   private readonly unsubscribeExtensions: () => void
+  private readonly unsubscribeKeymap: () => void
   private unsubscribeSources: () => void = () => {}
   private bindings: EditorExtensionRuntimeBindings<Prepared> | undefined
 
@@ -275,6 +276,9 @@ export class EditorExtensionRuntime<Prepared extends { readonly text: string } =
         .map(entry => ({ ...entry.definition, source: entry.source, ...entry.decoration, events: entry.events }))
       if (this.initialized) this.syncExtensions()
     })
+    this.unsubscribeKeymap = options.ctx.mayflyKeymap.subscribe?.(() => {
+      if (this.initialized && !this.disposed) this.refreshPresentation()
+    }) ?? (() => {})
     this.subscribeSources()
     this.initialized = true
     this.syncExtensions()
@@ -352,6 +356,7 @@ export class EditorExtensionRuntime<Prepared extends { readonly text: string } =
     if (this.disposed) return
     this.disposed = true
     this.unsubscribeExtensions()
+    this.unsubscribeKeymap()
     this.unsubscribeSources()
     this.bindingGeneration += 1
     this.bindings = undefined
@@ -457,7 +462,7 @@ export class EditorExtensionRuntime<Prepared extends { readonly text: string } =
          a modifier accelerator that no Mayfly binding or earlier decoration already claims. */
       const reachable = Array.isArray(entry.actions) ? entry.actions.filter(action => {
         const key = (action as { readonly key?: unknown }).key
-        if (typeof key !== 'string' || key.length === 0 || printableKey(key)) {
+        if (typeof key !== 'string' || !modifierKey(key)) {
           this.report('definition', 'editor extension actions need a modifier key such as ctrl+r or alt+r')
           return false
         }

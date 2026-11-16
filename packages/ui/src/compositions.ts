@@ -269,13 +269,17 @@ export interface RailProps {
 export function rail(props: RailProps): MayflyUiNode {
   const { rail: railNode, pages, content } = props
   if ((pages === undefined) === (content === undefined)) throw new TypeError('rail needs exactly one of pages or content')
+  const railWidth = props.railWidth ?? 26
+  const gap = props.separator === false ? 2 : 3
+  // At 80 columns and above, the rail keeps its full width and the page grows; below 80, both shrink together.
+  const pageBasis = Math.max(1, 76 - railWidth - gap)
   const pageChildren = pages === undefined
-    ? [ui.child(content!, { grow: 1 })]
-    : railNode.items.flatMap(item => pages[item.id] === undefined ? [] : [ui.child(pages[item.id]!, { grow: 1, tab: { controlId: railNode.id, itemId: item.id } })])
+    ? [ui.child(content!, { basis: pageBasis, grow: 1 })]
+    : railNode.items.flatMap(item => pages[item.id] === undefined ? [] : [ui.child(pages[item.id]!, { basis: pageBasis, grow: 1, tab: { controlId: railNode.id, itemId: item.id } })])
   return ui.stack.row([
-    ui.child(ui.tabs({ ...railNode, orientation: 'vertical' }), { basis: props.railWidth ?? 26, shrink: 0 }),
+    ui.child(ui.tabs({ ...railNode, orientation: 'vertical' }), { basis: railWidth, shrink: 1 }),
     ...pageChildren,
-  ], { gap: props.separator === false ? 2 : 3, ...props.separator === false ? {} : { rule: 'column' as const } })
+  ], { gap, ...props.separator === false ? {} : { rule: 'column' as const } })
 }
 
 export interface BrowserProps {

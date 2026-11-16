@@ -11,12 +11,14 @@ it.each([[512, '512'], [1024, '1k'], [1536, '1.5k'], [12 * 1024, '12k'], [1024 *
 it('keeps an unknown or retired native default unselected instead of inventing an inherited effort', () => {
   const node = ModelPicker({
     title: 'Select a model', description: 'Choose the native route', thinking: 'Thinking', empty: 'No models',
+    refresh: 'Refresh', refreshHint: 'refresh',
     rows: [
       { id: 'unset', label: 'Provider/Unset', group: 'Provider', strip: { efforts: ['low', 'high'] } },
       { id: 'retired', label: 'Provider/Retired', group: 'Provider', strip: { efforts: ['low', 'high'], inherited: 'removed', pinned: 'high' } },
     ],
   })
   if (node.child.kind !== 'list') throw new Error('The model picker must expose its shared list')
+  expect(node.footer).toMatchObject({ kind: 'actions', id: 'model-picker-actions', items: [{ id: 'refresh', label: 'Refresh', hintLabel: 'refresh', key: 'ctrl+r', hidden: true }] })
   const [unset, retired] = node.child.items
   expect(unset?.segment).toEqual({ label: 'Thinking', options: [{ id: 'low', label: 'low' }, { id: 'high', label: 'high' }] })
   expect(retired?.segment).toMatchObject({ selectedId: 'high' })

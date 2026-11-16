@@ -277,7 +277,7 @@ describe('shared wire command panels', () => {
   it('shows the reference changelog with scrolling, live locale and app-owned dismissal', async () => {
     const { ctx, panels, text } = await fixture()
     const t = interactionTranslator(ctx)
-    const expected = () => panel({ title: t('Changelog'), escapeLabel: 'back',
+    const expected = () => panel({ title: t('Changelog'), escapeLabel: 'close',
       body: ui.stack.column([ui.child(ui.scroll(changelogNode(CHANGELOG_ENTRIES, t), { scrollbar: true }), { basis: 0, grow: 1, minSize: 1 })]),
     })
     try {

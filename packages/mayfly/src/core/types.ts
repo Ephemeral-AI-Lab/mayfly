@@ -74,6 +74,8 @@ export interface MayflyFocusIdentity {
   readonly tabControlId?: string
   /** Core-owned edit mode for a focused text or select field. */
   readonly editing?: boolean
+  /** Core-owned horizontal arrow ownership for the focused control or an open confirmation. */
+  readonly horizontal?: boolean
 }
 
 /** Absolute column/row count or a percentage of the terminal dimension. */
@@ -236,6 +238,8 @@ export interface MayflyScreen {
   readonly columns: number
   /** Current terminal height in rows. */
   readonly rows: number
+  /** Active keymap dispatch scope for the currently focused region. */
+  readonly activeScope?: MayflyKeyScope
 }
 
 /**
@@ -421,12 +425,13 @@ export interface MayflyKeymap {
   matches(data: string, action: string): boolean
   /**
    * Run the global dispatch: walk the actions carrying a handler in
-   * registration order, invoke the first whose key matches `data`, and
-   * report whether any handler consumed the input.
+   * registration order, invoke the first matching action active in `scope`,
+   * and report whether any handler consumed the input.
    * @param data - the input sequence as read from the terminal.
+   * @param scope - active focus scope; when supplied, only `'global'` and matching entries run.
    * @returns whether a handler ran for the input.
    */
-  dispatch(data: string): boolean
+  dispatch(data: string, scope?: MayflyKeyScope): boolean
   /**
    * Resolve the key ids currently bound to an action.
    * @param action - the action id.
@@ -454,6 +459,12 @@ export interface MayflyKeymap {
    * @param actions - the actions with their labels and default keys.
    */
   see?(actions: readonly MayflySeenAction[]): void
+  /**
+   * Listen for committed changes to registered or overridden bindings.
+   * @param listener - invoked after each change.
+   * @returns a disposer; safe to call twice.
+   */
+  subscribe?(listener: () => void): () => void
 }
 
 /** An RGB color sampled from the terminal (pi-tui's `RgbColor` shape, re-owned). */

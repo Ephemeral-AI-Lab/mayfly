@@ -71,6 +71,13 @@ describe('Remote approval common card and native ownership', () => {
     f.model().invoke('send-note')
     await flushApproval()
     expect(f.ctx.mayflyOverlays.list()).toHaveLength(1)
+    expect(f.model().form({ pagePath: [], formId: 'decision.note' })?.fields.note?.error).toBe('Write what to change first')
+    const entry = f.ctx.mayflyOverlays.list()[0]!
+    const unrelated = await entry.events.prepare({ kind: 'activate', pagePath: [], controlId: 'decision.keys', actionId: 'unrelated' }, {
+      surfaceId: entry.id, revision: entry.revision, source: entry.source, operationId: 'unrelated', signal: new AbortController().signal, report: vi.fn(),
+    })
+    expect(unrelated.reply).toEqual({ kind: 'completed' })
+    expect(f.ctx.mayflyOverlays.list()).toHaveLength(1)
     f.model().edit(note, 'unsafe')
     f.model().invoke('send-note')
     await expect(pending).resolves.toBe('rejected')

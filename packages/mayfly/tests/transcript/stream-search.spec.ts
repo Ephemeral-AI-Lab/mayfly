@@ -57,6 +57,7 @@ function fakeScreen(options: { queued?: { id: string, text: string, lane: 'turn'
   const lines: { options: MayflySearchLineOptions, status: string[], disposed: boolean, frozen: boolean }[] = []
   const screen = {
     mountNodeSlot: (_id: string, options: Parameters<TranscriptScreen['mountNodeSlot']>[1]) => {
+      if (options.keys !== undefined) slot.keys.push({ ...options.keys })
       slot.handlers = { onEvent: options.onEvent as never, onLeave: () => { options.onLeave?.() }, onFocus: () => { options.onFocus?.() } }
       slot.onMove = (options.cursor as { onMove?: (itemId: string | undefined) => void } | undefined)?.onMove
       slot.onFocusChange = options.onFocusChange as never
@@ -102,7 +103,7 @@ describe('opening and typing a search', () => {
     expect(s.lines).toHaveLength(1)
     expect(s.lines[0]!.options.prefix).toBe('/')
     expect(s.slot.spotlit.at(-1)).toBe(true)
-    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp, d: 'queued-cancel', e: 'queued-edit', s: 'queued-steer', u: 'queued-undo' })
+    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
     expect(s.focusMode.at(-1)).toBe('search')
     expect(s.lines[0]!.status.at(-1)).toBe('Type a regular expression · Enter to select · Esc to cancel')
   })
@@ -302,7 +303,7 @@ describe('ending a search', () => {
     s.abandon()
     expect(s.lines[0]!.disposed).toBe(true)
     expect(s.slot.spotlit.at(-1)).toBe(false)
-    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp, d: 'queued-cancel', e: 'queued-edit', s: 'queued-steer', u: 'queued-undo' })
+    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
     expect(s.slot.focusRows).toHaveLength(before)
     expect(s.focusMode.at(-1)).toBe('conversation')
     expect(s.listOf().highlight).toBeUndefined()
@@ -423,5 +424,73 @@ describe('the keys of a queued message under the cursor', () => {
     const published = s.slot.published.length
     s.slot.handlers!.onEvent({ kind: 'selection-accept', controlId: STREAM.list, selectedIds: ['queued.m1'] })
     expect(s.slot.published.length).toBeGreaterThan(published)
+  })
+
+  it('binds queued keys only on queued rows, keeps undo after cancel until focus or view changes, and honors keymap rebinds', () => {
+    const s = rig()
+    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
+    s.slot.onFocusChange!(true)
+    s.slot.onMove!('queued.m1')
+    expect(s.slot.keys.at(-1)).toMatchObject({ e: STREAM.queuedEdit, s: STREAM.queuedSteer, d: STREAM.queuedCancel, u: STREAM.queuedUndo })
+    s.slot.onMove!('queued.m2')
+    expect(s.slot.keys.at(-1)?.['s']).toBeUndefined()
+    expect(s.slot.keys.at(-1)).toMatchObject({ e: STREAM.queuedEdit, d: STREAM.queuedCancel, u: STREAM.queuedUndo })
+    s.slot.cursor = 'queued.m2'
+    s.press(STREAM.queuedCancel)
+    s.slot.onMove!('user:1')
+    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp, u: STREAM.queuedUndo })
+    s.slot.onFocusChange!(false)
+    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
+    s.slot.onFocusChange!(true)
+    s.slot.cursor = 'queued.m1'
+    s.slot.onMove!('queued.m1')
+    s.press(STREAM.queuedCancel)
+    s.slot.cursor = 'user:1'
+    s.slot.onMove!('user:1')
+    expect(s.slot.keys.at(-1)?.['u']).toBe(STREAM.queuedUndo)
+    s.controller.setView('other', modelOf(entries()))
+    s.controller.show('other')
+    expect(s.slot.keys.at(-1)?.['u']).toBeUndefined()
+
+    const listeners = new Set<() => void>()
+    let editKeys: readonly string[] = ['alt+e']
+    const keymap = {
+      resolve: (action: string, fallback: readonly string[]) => action === 'mayfly.stream.queued-edit' ? editKeys : fallback,
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    }
+    const keysPublished: Record<string, string>[] = []
+    let onMove!: (id: string | undefined) => void
+    let onFocusChange!: (focused: boolean) => void
+    const screenWithCtx = {
+      ctx: { get: (name: string) => name === 'mayflyKeymap' ? keymap : undefined },
+      mountNodeSlot: (_id: string, opts: Parameters<TranscriptScreen['mountNodeSlot']>[1]) => {
+        keysPublished.push(opts.keys ?? {})
+        onMove = (opts.cursor as { onMove: (id: string | undefined) => void }).onMove
+        onFocusChange = opts.onFocusChange!
+        return {
+          id: 'transcript.conversation', disposed: false,
+          set: () => {}, setTurns: () => {}, track: () => {}, setMarked: () => {},
+          focus: () => {}, dispose: () => {}, release: () => {},
+          cursor: () => 'queued.m1', focusRow: () => {},
+          setKeys: (next: Record<string, string>) => { keysPublished.push(next) },
+          spotlight: () => {},
+        } as unknown as MayflyNodeSlot
+      },
+      mountSearchLine: () => ({ disposed: false, set: () => {}, edit: () => {}, freeze: () => {}, dispose: () => {} }),
+      followContent: vi.fn(), requestRender: vi.fn(), watchContentTail: () => () => {}, contentTail: () => undefined, scrollContentTo: vi.fn(),
+    } as unknown as TranscriptScreen
+    const controller = new TranscriptController({ t: interpolateLocaleMessage, queued: () => queuedMessages })
+    controller.setView('main', modelOf(entries()))
+    controller.show('main')
+    controller.attach(screenWithCtx)
+    onFocusChange(true)
+    onMove('queued.m1')
+    expect(keysPublished.at(-1)?.['alt+e']).toBe(STREAM.queuedEdit)
+    expect(keysPublished.at(-1)?.['e']).toBeUndefined()
+    editKeys = ['ctrl+e']
+    for (const fn of listeners) fn()
+    expect(keysPublished.at(-1)?.['ctrl+e']).toBe(STREAM.queuedEdit)
+    controller.dispose()
+    expect(listeners.size).toBe(0)
   })
 })

@@ -311,15 +311,26 @@ describe('ViewsLane keys', () => {
     expect(a.panel.target.input).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves the arrows to a panel that is editing', () => {
+  it('leaves the arrows to a panel that is editing, horizontal, in a decision, or the lone view', () => {
     const { lane } = harness()
     const a = view(lane, 'a', { priority: 1 })
-    view(lane, 'b', { priority: 2 })
     lane.enter('a')
-    a.panel.target.identity = { controlId: 'name', editing: true }
     lane.component.handleInput!('\x1b[C')
-    expect(lane.active).toBe('a')
     expect(a.panel.target.input).toHaveBeenCalledWith('\x1b[C')
+
+    view(lane, 'b', { priority: 2 })
+    a.panel.target.input.mockClear()
+    for (const identity of [
+      { controlId: 'name', editing: true },
+      { controlId: 'effort', horizontal: true },
+      { controlId: 'mayfly.decision.yes' },
+    ] as const) {
+      a.panel.target.identity = identity
+      expect(lane.hints()).toEqual([])
+      lane.component.handleInput!('\x1b[C')
+      expect(lane.active).toBe('a')
+    }
+    expect(a.panel.target.input).toHaveBeenCalledTimes(3)
     a.panel.target.identity = { controlId: 'name' }
     lane.component.handleInput!('\x1b[C')
     expect(lane.active).toBe('b')

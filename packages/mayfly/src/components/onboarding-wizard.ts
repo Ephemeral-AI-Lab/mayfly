@@ -106,7 +106,7 @@ function preferencesBody(facts: OnboardingFacts['preferences'], labels: Onboardi
   return ui.stack.column([
     ui.text(labels.preferencesIntro),
     ui.form({
-      id: ONBOARDING_PREFERENCES_FORM, enterSubmits: next(ONBOARDING_PREFERENCES), autofocus: true,
+      id: ONBOARDING_PREFERENCES_FORM, autofocus: true,
       fields: [
         { kind: 'select' as const, id: 'language', label: labels.language, value: language.value, options: language.languages.map(item => ({ id: item.id, label: item.label })) },
         { kind: 'select' as const, id: 'theme', label: labels.theme, value: language.theme, options: language.themes.map(item => ({ id: item.id, label: item.label })) },

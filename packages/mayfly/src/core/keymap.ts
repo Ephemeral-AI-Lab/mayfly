@@ -205,13 +205,16 @@ export class MayflyKeymapService extends Service implements MayflyKeymap {
 
   /**
    * Run the global dispatch: walk handler-carrying actions in registration
-   * order (Map insertion order), invoking the first whose effective key matches.
+   * order (Map insertion order), invoking the first matching action active in
+   * `scope` (or any action when `scope` is omitted).
    * @param data - the input sequence as read from the terminal.
+   * @param scope - active focus scope; when supplied, only `'global'` and matching entries run.
    * @returns whether a handler ran for the input.
    */
-  dispatch(data: string): boolean {
+  dispatch(data: string, scope?: MayflyKeyScope): boolean {
     for (const [id, entry] of this.actions) {
       if (entry.handler === undefined) continue
+      if (scope !== undefined && entry.scope !== 'global' && entry.scope !== scope) continue
       if (this.matches(data, id)) {
         entry.handler()
         return true

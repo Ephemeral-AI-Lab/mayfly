@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { MayflyFieldValue, MayflyUiActionEvent } from '@ephemeral-ai/mayfly-ui'
 import { DECISION } from '../../src/components/decision-card.ts'
 import { readDecision } from '../../src/app/interactions/decision-actions.ts'
-import { planReviewAction, planReviewAnswer, planReviewChoices } from '../../src/app/interactions/plan-review-panel.ts'
+import { planReviewAction, planReviewAnswer, planReviewChoices, planReviewText } from '../../src/app/interactions/plan-review-panel.ts'
 import { questionnaireAnswer, questionnaireView } from '../../src/app/interactions/questionnaire.ts'
 import type { QuestionItem } from '../../src/app/interactions/official.ts'
 
@@ -53,6 +53,8 @@ describe('native plan-review model', () => {
     expect(await planReviewAction(action(DECISION.choose, 'approve'), t)).toBeUndefined()
     expect(await planReviewAction(action(DECISION.choose, 'keep', 'Add validation'), t)).toBeUndefined()
     expect(await planReviewAction(action(DECISION.send), t)).toEqual({ kind: 'invalid', errors: [{ pagePath: [], formId: DECISION.note, fieldId: DECISION.field, message: 'Write what to change first' }] })
+    expect(planReviewText(question)).toBe('Review')
+    expect(planReviewText({ ...question, detail: '## Full Plan\n- Step 1' })).toBe('## Full Plan\n- Step 1')
   })
 })
 
@@ -61,5 +63,31 @@ describe('questionnaire skipped-answer boundary', () => {
     expect(() => questionnaireView([], t)).toThrow('requires at least one question')
     expect(questionnaireAnswer([question], { kind: 'dismiss', pagePath: [] })).toBeUndefined()
     expect(questionnaireAnswer([question], { kind: 'submit', pagePath: [], controlId: 'questions', submission: { actionId: 'submit', draftRevision: 0, source: [], forms: [] } })).toEqual({ answers: [{ id: 'plan', selected: [] }] })
+    expect(questionnaireAnswer([question], {
+      kind: 'submit', pagePath: [], controlId: 'questions',
+      submission: {
+        actionId: 'submit', draftRevision: 0, source: [], forms: [],
+        selections: [{ pagePath: [], controlId: 'options', selectedIds: ['0'], inputs: { other: '   ' } }],
+      },
+    })).toEqual({ answers: [{ id: 'plan', selected: ['Stay in planning'] }] })
+    const multi: QuestionItem = { id: 'multi', question: 'Select', multiSelect: true, options: [{ label: 'Alpha' }, { label: 'Beta' }] }
+    expect(questionnaireAnswer([multi], {
+      kind: 'submit', pagePath: [], controlId: 'questions',
+      submission: {
+        actionId: 'submit', draftRevision: 0, source: [], forms: [],
+        selections: [{ pagePath: [], controlId: 'options', selectedIds: [], inputs: { other: '   ' } }],
+      },
+    })).toBeUndefined()
+    expect(questionnaireAnswer([multi], {
+      kind: 'submit', pagePath: [], controlId: 'questions',
+      submission: {
+        actionId: 'submit', draftRevision: 0, source: [], forms: [],
+        selections: [{ pagePath: [], controlId: 'options', selectedIds: [], inputs: { other: 'Custom multi' } }],
+      },
+    })).toEqual({ answers: [{ id: 'multi', selected: [], custom: 'Custom multi' }] })
+    expect(questionnaireAnswer([{ id: 'free-multi', question: 'Free', multiSelect: true, options: [] }], {
+      kind: 'submit', pagePath: [], controlId: 'questions',
+      submission: { actionId: 'submit', draftRevision: 0, source: [], forms: [] },
+    })).toEqual({ answers: [{ id: 'free-multi', selected: [] }] })
   })
 })

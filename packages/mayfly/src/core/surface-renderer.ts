@@ -670,6 +670,7 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
     }
     const selected = stops[next]!
     navigationId = selected.id
+    ctx.mayflyScreen.abandonSearch()
     selected.go()
   }
   ctx.effect(() => ctx.mayflyKeymap.register([
@@ -736,7 +737,7 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
     keymap: ctx.mayflyKeymap,
     translate: contextHints?.translate ?? interpolateLocaleMessage,
     glyphs: components.presentation?.glyphs,
-    focus: component => { runtime.setFocus(component) },
+    focus: component => { ctx.mayflyScreen.abandonSearch(); runtime.setFocus(component) },
     release: () => { runtime.releaseSurfaceFocus(VIEWS_FOCUS_ID) },
     requestRender: () => { runtime.requestRender() },
     viewport: () => ({ columns: runtime.columns, rows: runtime.rows }),

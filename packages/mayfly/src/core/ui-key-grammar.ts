@@ -9,7 +9,7 @@
 import {
   ACTION_CANCEL, ACTION_CLEAR_SEARCH, ACTION_END, ACTION_EXPAND, ACTION_FILTER, ACTION_FOCUS_NEXT, ACTION_FOCUS_PREV, ACTION_HOME, ACTION_INTERRUPT, ACTION_MOVE_DOWN,
   ACTION_MOVE_UP, ACTION_NEWLINE, ACTION_NEXT_CONTROL, ACTION_NEXT_TAB, ACTION_PAGE_DOWN, ACTION_PAGE_UP,
-  ACTION_PREV_TAB, ACTION_RESET_FIELD, ACTION_SAVE, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT, ACTION_SHIFT_TAB, ACTION_SUBMIT, ACTION_TOGGLE, displayKey, printableKey,
+  ACTION_PREV_TAB, ACTION_RESET_FIELD, ACTION_SAVE, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT, ACTION_SHIFT_TAB, ACTION_SUBMIT, ACTION_TOGGLE, DEFAULT_ACTION_KEYS, displayKey, printableKey,
 } from './key-actions.ts'
 
 /** The layer one Escape press leaves, innermost first. */
@@ -31,8 +31,8 @@ export type GrammarControl =
   /** `completes`: the field is being edited and one of its suggestions starts with what is typed, so `Tab` takes it. */
   | { readonly kind: 'text', readonly field: 'input' | 'textarea' | 'secret' | 'number', readonly editing: boolean, readonly enterSubmits: boolean, readonly completes?: boolean }
   /** `stuckLeft`: `←` would change nothing (the first option is current), so it is not this control's key now. */
-  | { readonly kind: 'select', readonly multiple: boolean, readonly picker: boolean, readonly adjustable: boolean, readonly enterSubmits?: boolean, readonly stuckLeft?: true }
-  | { readonly kind: 'toggle', readonly enterSubmits?: boolean }
+  | { readonly kind: 'select', readonly multiple: boolean, readonly picker: boolean, readonly adjustable: boolean, readonly empty?: true, readonly stuckLeft?: true }
+  | { readonly kind: 'toggle' }
   | { readonly kind: 'submit' }
   | { readonly kind: 'field-action' }
   | { readonly kind: 'tab', readonly vertical?: boolean }
@@ -291,12 +291,28 @@ function scrollKeys(bindings: GrammarBinding[]): void {
   for (const [index, [id, movement]] of MOVEMENTS.entries()) push(bindings, action(id), { kind: 'scroll', movement }, index === 0 ? hint : undefined)
 }
 
+/** Core text-editing chords reserved for the field's own editor while editing. */
+const TEXT_EDITING_MODIFIER_KEYS = new Set([
+  'ctrl+a', 'ctrl+b', 'ctrl+c', 'ctrl+d', 'ctrl+e', 'ctrl+f', 'ctrl+h', 'ctrl+j',
+  'ctrl+k', 'ctrl+s', 'ctrl+u', 'ctrl+w', 'ctrl+y',
+  'alt+b', 'alt+d', 'alt+f', 'alt+backspace', 'alt+enter',
+])
+
+function textEditingAccelerators(bindings: GrammarBinding[], state: GrammarState): void {
+  for (const keyed of state.keyed) {
+    const lower = keyed.key.toLowerCase()
+    if ((!lower.includes('ctrl+') && !lower.includes('alt+')) || TEXT_EDITING_MODIFIER_KEYS.has(lower)) continue
+    push(bindings, { kind: 'key', key: keyed.key }, { kind: 'keyed', control: keyed.control }, { id: `keyed:${String(keyed.control)}`, keys: hintNotation([keyed.key]), label: keyed.label.toLowerCase(), priority: PRIORITY.accelerator })
+  }
+}
+
 function formSave(bindings: GrammarBinding[], state: GrammarState): void {
-  if (state.save === true) push(bindings, action(ACTION_SAVE), { kind: 'form-save' })
+  if (state.save === true) push(bindings, action(ACTION_SAVE), { kind: 'form-save' }, { id: 'save', label: 'save', priority: PRIORITY.accelerator, actions: [ACTION_SAVE] })
 }
 
 function textEditing(bindings: GrammarBinding[], state: GrammarState, control: Extract<GrammarControl, { readonly kind: 'text' }>): void {
   formSave(bindings, state)
+  textEditingAccelerators(bindings, state)
   // A suggestion that matches takes Tab; the group move is hinted only when Tab has nothing to complete.
   if (control.completes === true) push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'complete' }, { id: 'complete', label: 'complete', priority: PRIORITY.adjust, actions: [ACTION_NEXT_CONTROL] })
   groupMoves(bindings)
@@ -393,10 +409,10 @@ function rowInputBindings(bindings: GrammarBinding[], caret: { readonly atStart:
   push(bindings, { kind: 'key', key: 'ctrl+u' }, edit)
   push(bindings, { kind: 'backspace' }, edit)
   push(bindings, { kind: 'text', space: true }, edit, { id: 'type', keys: 'Type', label: 'your answer', priority: PRIORITY.adjust })
-  push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'swallow' })
-  push(bindings, action(ACTION_SHIFT_TAB), { kind: 'swallow' })
   push(bindings, action(ACTION_NEWLINE), { kind: 'swallow' })
   if (caret.atStart && caret.atEnd) return
+  push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'swallow' })
+  push(bindings, action(ACTION_SHIFT_TAB), { kind: 'swallow' })
   if (!caret.atStart) push(bindings, action(ACTION_SEGMENT_LEFT), edit)
   push(bindings, action(ACTION_SEGMENT_RIGHT), caret.atEnd ? { kind: 'swallow' } : edit)
   push(bindings, action(ACTION_HOME), edit)
@@ -416,6 +432,7 @@ function promptBindings(bindings: GrammarBinding[], state: GrammarState, control
   if (control.pasting) { type(); return bindings }
   if (control.completions) {
     push(bindings, action(ACTION_CANCEL), op('complete-dismiss'), { id: 'escape', label: 'close', priority: PRIORITY.escape, actions: [ACTION_CANCEL] })
+    push(bindings, action(ACTION_INTERRUPT), op('complete-dismiss'))
     push(bindings, action(ACTION_MOVE_UP), op('complete-previous'), { id: 'navigate', label: 'options', priority: PRIORITY.navigate, actions: [ACTION_MOVE_UP, ACTION_MOVE_DOWN] })
     push(bindings, action(ACTION_MOVE_DOWN), op('complete-next'))
     push(bindings, action(ACTION_NEWLINE), op('newline'))
@@ -461,6 +478,7 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
   if (state.expanded) {
     push(bindings, action(ACTION_EXPAND), { kind: 'collapse' }, { id: 'expand', label: ESCAPE_LABEL.collapse, priority: PRIORITY.escape - 1, actions: [ACTION_EXPAND] })
     push(bindings, action(ACTION_CANCEL), { kind: 'collapse' }, { id: 'escape', label: ESCAPE_LABEL.collapse, priority: PRIORITY.escape, actions: [ACTION_CANCEL] })
+    push(bindings, action(ACTION_INTERRUPT), { kind: 'collapse' })
     scrollKeys(bindings)
     push(bindings, { kind: 'any' }, { kind: 'swallow' })
     return bindings
@@ -557,13 +575,10 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
         if (control.stuckLeft !== true) push(bindings, action(ACTION_SEGMENT_LEFT), { kind: 'select-cycle', delta: -1 }, adjust)
         push(bindings, action(ACTION_SEGMENT_RIGHT), { kind: 'select-cycle', delta: 1 }, control.stuckLeft === true ? adjust : undefined)
       }
-      // A form that Enter submits keeps Enter for that, and Space opens the picker.
-      if (control.enterSubmits === true) {
-        push(bindings, action(ACTION_SUBMIT), { kind: 'enter-submits' }, { id: 'activate', label: 'continue', priority: PRIORITY.primary, actions: [ACTION_SUBMIT] })
-        push(bindings, action(ACTION_TOGGLE), { kind: 'picker-open' })
-      } else {
+      // Both Enter and Space open the picker; an empty select has no picker to open.
+      if (control.empty !== true) {
         push(bindings, action(ACTION_SUBMIT), { kind: 'picker-open' }, { id: 'activate', label: 'pick', priority: PRIORITY.primary, actions: [ACTION_SUBMIT] })
-        if (control.multiple) push(bindings, action(ACTION_TOGGLE), { kind: 'picker-open' })
+        push(bindings, action(ACTION_TOGGLE), { kind: 'picker-open' })
       }
       // `←` is the rail's unless this select steps with it.
       navigation(bindings, state, ['left', 'right'], 'fields', ['left', 'right'], control.multiple || !control.adjustable || control.stuckLeft === true)
@@ -587,12 +602,6 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
     case 'action':
     case 'cancel': {
       if (control.kind === 'toggle' || control.kind === 'submit') formSave(bindings, state)
-      if (control.kind === 'toggle' && control.enterSubmits === true) {
-        push(bindings, action(ACTION_SUBMIT), { kind: 'enter-submits' }, { id: 'activate', label: 'continue', priority: PRIORITY.primary, actions: [ACTION_SUBMIT] })
-        push(bindings, action(ACTION_TOGGLE), { kind: 'activate' })
-        navigation(bindings, state, ['up', 'down', 'left', 'right'], 'fields', ['up', 'down'])
-        break
-      }
       const label = control.kind === 'toggle' ? 'toggle' : control.kind === 'submit' ? 'submit' : control.kind === 'field-action' ? 'apply'
         : control.kind === 'cancel' ? 'cancel' : control.decision ? 'confirm' : 'run'
       push(bindings, action(ACTION_SUBMIT), { kind: 'activate' }, control.kind === 'cancel' && control.work === true ? undefined : { id: 'activate', label, priority: PRIORITY.primary, actions: [ACTION_SUBMIT] })
@@ -604,8 +613,16 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
       break
     }
   }
-  // What is left of a text row's keys (word moves, Delete, Ctrl+W) are its editor's.
-  push(bindings, { kind: 'any' }, control.kind === 'row' && control.input !== undefined ? { kind: 'row-input' } : { kind: 'swallow' })
+  // What is left of a text row's keys (word moves, Delete, Ctrl+W) are its editor's; an empty row still swallows unbound Tab.
+  if (control.kind === 'row' && control.input !== undefined) {
+    if (control.input.atStart && control.input.atEnd) {
+      push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'swallow' })
+      push(bindings, action(ACTION_SHIFT_TAB), { kind: 'swallow' })
+    }
+    push(bindings, { kind: 'any' }, { kind: 'row-input' })
+  } else {
+    push(bindings, { kind: 'any' }, { kind: 'swallow' })
+  }
   return bindings
 }
 
@@ -622,14 +639,22 @@ export function hintNotation(keys: readonly string[]): string {
   return shown.join('/')
 }
 
-/** The first hint for each id, in binding order. */
-export function grammarHints(bindings: readonly GrammarBinding[]): readonly GrammarHint[] {
-  const seen = new Set<string>()
+/** The first hint for each id and displayed key, in binding order. */
+export function grammarHints(
+  bindings: readonly GrammarBinding[],
+  actionKeys: (actionId: string) => readonly string[] = id => DEFAULT_ACTION_KEYS[id] ?? [],
+): readonly GrammarHint[] {
+  const seenIds = new Set<string>()
+  const seenKeys = new Set<string>()
   const hints: GrammarHint[] = []
   for (const binding of bindings) {
-    if (binding.hint === undefined || seen.has(binding.hint.id)) continue
-    seen.add(binding.hint.id)
-    hints.push(binding.hint)
+    const hint = binding.hint
+    if (hint === undefined || seenIds.has(hint.id)) continue
+    const key = hint.keys ?? (hint.actions === undefined ? '' : hintNotation(hint.actions.flatMap(id => actionKeys(id).slice(0, 1))))
+    if (key.length > 0 && seenKeys.has(key)) continue
+    seenIds.add(hint.id)
+    if (key.length > 0) seenKeys.add(key)
+    hints.push(hint)
   }
   return hints
 }

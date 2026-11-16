@@ -71,6 +71,18 @@ describe('a surface contains focus and input failures', () => {
     expect(view.frame()).toContain('B')
   })
 
+  it('turns a post-paint focus walk failure into one recoverable error frame', () => {
+    const view = open()
+    view.surface.focused = true
+    view.frame()
+    const broken = view.breakControls()
+    expect(view.frame()).toContain('A')
+    broken.mockRestore()
+    expect(view.frame()).toContain('boom')
+    view.invalidate()
+    expect(view.frame()).toContain('A')
+  })
+
   it('answers no focus identity and no restore when reading the controls fails', () => {
     const view = open()
     view.surface.focused = true

@@ -91,7 +91,7 @@ export function rewindCandidates(events: readonly RewindEvent[]): readonly Rewin
 /** The immutable rc.2 filterable earlier-turn picker; choosing never mutates history. */
 export function rewindNode(candidates: readonly RewindCandidate[], t: MayflyTranslate = interpolateLocaleMessage): MayflyUiNode {
   return panel({ title: t('Rewind current session'), escapeLabel: 'close', body: ui.stack.column([
-    ui.list({ id: 'rewind-candidates', role: 'choose', selectedIds: candidates.length === 0 ? [] : [String(candidates[0]!.boundarySeq)], filterable: true, items: candidates.map(candidate => ({ id: String(candidate.boundarySeq), label: t('Turn {turn} · {prompt}', { turn: candidate.turn, prompt: candidate.prompt }), detail: `${candidate.response === undefined ? '' : `↳ ${candidate.response} · `}${t('rewinds')} ${t(candidate.discarded === 1 ? '{count} message' : '{count} messages', { count: candidate.discarded })}` })) }),
+    ui.list({ id: 'rewind-candidates', role: 'choose', selectedIds: candidates.length === 0 ? [] : [String(candidates[0]!.boundarySeq)], filterable: true, filterMode: 'slash', items: candidates.map(candidate => ({ id: String(candidate.boundarySeq), label: t('Turn {turn} · {prompt}', { turn: candidate.turn, prompt: candidate.prompt }), detail: `${candidate.response === undefined ? '' : `↳ ${candidate.response} · `}${t('rewinds')} ${t(candidate.discarded === 1 ? '{count} message' : '{count} messages', { count: candidate.discarded })}` })) }),
     ui.text(t('The original session stays available in /sessions.'), { tone: 'muted' }),
   ]) })
 }

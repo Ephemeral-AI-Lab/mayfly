@@ -229,4 +229,50 @@ describe('shared editor extension owner', () => {
     expect(runtime.render(80)).toEqual([])
     expect(action).not.toHaveBeenCalled()
   })
+
+  it('rejects unmodified function and special keys and rechecks conflicts when mayflyKeymap updates', async () => {
+    const { ctx, keymap } = fakeMayflyContext()
+    const keymapListeners = new Set<() => void>()
+    ;(keymap as unknown as { subscribe: (listener: () => void) => () => void }).subscribe = listener => {
+      // Exercise pre-initialized synchronous callback safely before returning disposer.
+      listener()
+      keymapListeners.add(listener)
+      return () => { keymapListeners.delete(listener) }
+    }
+    const notifyKeymap = (): void => { for (const listener of [...keymapListeners]) listener() }
+    const editor = new FakeMayflyEditor()
+    const notices = vi.fn()
+    const runtime = new EditorExtensionRuntime({ ctx, editor, report: notices, frame: ({ parked }) => Editor({ shell: false, parked }) })
+    cleanup.push(() => { runtime.dispose() })
+
+    const f1Reg = ctx.mayflyEditorExtensions.register({ id: 'ext.f1' }, { actions: [{ id: 'help', label: 'Help', key: 'f1' }] })
+    cleanup.push(() => { f1Reg.dispose() })
+    expect(notices).toHaveBeenCalledWith('definition', expect.objectContaining({ message: expect.stringContaining('need a modifier key') }))
+
+    notices.mockClear()
+    const insertReg = ctx.mayflyEditorExtensions.register({ id: 'ext.insert' }, { actions: [{ id: 'ins', label: 'Insert', key: 'insert' }] })
+    cleanup.push(() => { insertReg.dispose() })
+    expect(notices).toHaveBeenCalledWith('definition', expect.objectContaining({ message: expect.stringContaining('need a modifier key') }))
+    insertReg.dispose()
+    f1Reg.dispose()
+
+    notices.mockClear()
+    const validReg = ctx.mayflyEditorExtensions.register({ id: 'ext.reload' }, { actions: [{ id: 'reload', label: 'Reload', key: 'ctrl+r' }] })
+    cleanup.push(() => { validReg.dispose() })
+    expect(runtime.render(80).join('\n')).toContain('Reload')
+
+    const disposeKey = keymap.register([{ id: 'app.reload', keys: 'ctrl+r', scope: 'editor' }])
+    notifyKeymap()
+    expect(notices).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: expect.stringContaining('ctrl+r') }))
+    disposeKey()
+    notifyKeymap()
+    expect(runtime.render(80).join('\n')).toContain('Reload')
+
+    const lateListener = [...keymapListeners][0]
+    runtime.dispose()
+    expect(keymapListeners.size).toBe(0)
+    notices.mockClear()
+    lateListener?.()
+    expect(notices).not.toHaveBeenCalled()
+  })
 })

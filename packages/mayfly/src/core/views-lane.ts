@@ -244,6 +244,13 @@ export class ViewsLane implements MayflyViewsSource {
     }
   }
 
+  /** Whether entering `id` (or the active/first view when omitted) can succeed right now. */
+  canEnter(id?: string): boolean {
+    if (this.host === undefined) return false
+    const tabs = this.tabs()
+    return id === undefined ? tabs.length > 0 : tabs.some(view => view.id === id)
+  }
+
   /**
    * Enter a view: its panel opens under the status row and takes focus.
    * @param id - the view; absent means the first enterable one (or the one already active).
@@ -304,12 +311,19 @@ export class ViewsLane implements MayflyViewsSource {
     for (const view of this.views.values()) view.panel?.invalidate()
   }
 
+  /** Whether horizontal arrows belong to the active panel (or there is no second view to switch to). */
+  private blocksSwitch(active: ViewState | undefined): boolean {
+    if (this.tabs().length <= 1) return true
+    const focus = active?.focusTarget?.captureFocusIdentity?.()
+    return focus?.editing === true || focus?.horizontal === true || focus?.controlId.startsWith('mayfly.decision.') === true
+  }
+
   /** The `←/→ items` hint of an entered panel, when there is more than one view to switch to. */
   hints(): readonly ViewHint[] {
     const keymap = this.host?.keymap
     const left = keyActionKeys(keymap, ACTION_SEGMENT_LEFT)[0]
     const right = keyActionKeys(keymap, ACTION_SEGMENT_RIGHT)[0]
-    if (this.tabs().length < 2 || left === undefined || right === undefined) return []
+    if (this.blocksSwitch(this.entered ? this.activeView() : undefined) || left === undefined || right === undefined) return []
     return [{ id: 'views', keys: `${displayKey(left)}/${displayKey(right)}`, label: 'items' }]
   }
 
@@ -373,16 +387,15 @@ export class ViewsLane implements MayflyViewsSource {
     return tallest
   }
 
-  /** The component's key route: `←/→` switch views unless the panel is editing; every other key is the panel's. */
+  /** The component's key route: `←/→` switch views unless the panel owns horizontal arrows; every other key is the panel's. */
   handleInput(data: string): void {
     const active = this.entered ? this.activeView() : undefined
     if (active === undefined) return
-    // A field being edited and a Yes/No being answered both keep `←/→` for themselves.
-    const focus = active.focusTarget!.captureFocusIdentity?.()
-    const editing = focus?.editing === true || focus?.controlId.startsWith('mayfly.decision.') === true
     const keymap = this.host?.keymap
-    if (!editing && matchesKeyAction(keymap, data, ACTION_SEGMENT_LEFT)) { this.switchView(-1); return }
-    if (!editing && matchesKeyAction(keymap, data, ACTION_SEGMENT_RIGHT)) { this.switchView(1); return }
+    if (!this.blocksSwitch(active)) {
+      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_LEFT)) { this.switchView(-1); return }
+      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_RIGHT)) { this.switchView(1); return }
+    }
     active.focusTarget!.handleInput?.(data)
   }
 
