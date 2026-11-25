@@ -11,7 +11,7 @@ import type { MayflyPaneRegistration, MayflyTranslate, MayflyUiActionEvent, Mayf
 import type { MayflySubagentTreeEntry } from '../../hosts/host-contract.ts'
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import type { RemoteFeatureContext } from '../features.ts'
-import { RemoteFeatureLifecycle } from '../features/lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from '../features/lifecycle.ts'
 import { agentMembers, agentsLive, agentsPanel, agentsSummary, AGENTS_VIEW_LIST_ID, AGENTS_VIEW_STOP_ID, type AgentMember } from '../panels/agents.ts'
 
 const VIEW_ID = 'mayfly.view.agents'
@@ -87,7 +87,7 @@ class RemoteAgentsViewController {
       update()
     }
     this.publish()
-    if (this.entered) void this.read()
+    if (this.entered && current !== undefined && isRemoteHostConnected(current.client)) void this.read()
   }
 
   private readonly followViews = (): void => {

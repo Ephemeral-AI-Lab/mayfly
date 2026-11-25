@@ -141,24 +141,27 @@ export function mountEditorComposition(options: EditorCompositionOptions): Edito
   }
   const controller = attachEditorFeatures(featureOptions)
   const connectionListeners = new Map<HostClient, () => void>()
-  const connectionGenerations = new Map<HostClient, number>()
+  const connectionStates = new Map<HostClient, { readonly generation: number, readonly connected: boolean }>()
   const syncConnections = (): void => {
     const attached = new Set(options.app.registry.list())
     for (const [client, dispose] of connectionListeners) {
       if (attached.has(client)) continue
       dispose()
       connectionListeners.delete(client)
-      connectionGenerations.delete(client)
+      connectionStates.delete(client)
     }
     for (const client of attached) {
       if (connectionListeners.has(client)) continue
-      connectionGenerations.set(client, client.state.getSnapshot().generation)
+      const initial = client.state.getSnapshot()
+      connectionStates.set(client, { generation: initial.generation, connected: initial.status === 'connected' })
       let active = true
       const stop = client.state.subscribe(() => {
         if (!active) return
         const snapshot = client.state.getSnapshot()
-        if (connectionGenerations.get(client) === snapshot.generation) return
-        connectionGenerations.set(client, snapshot.generation)
+        const connected = snapshot.status === 'connected'
+        const previous = connectionStates.get(client)
+        if (previous?.generation === snapshot.generation && previous.connected === connected) return
+        connectionStates.set(client, { generation: snapshot.generation, connected })
         generation += 1
         controller.hostReconnected()
       })
@@ -186,7 +189,7 @@ export function mountEditorComposition(options: EditorCompositionOptions): Edito
       offSelection?.()
       for (const dispose of connectionListeners.values()) dispose()
       connectionListeners.clear()
-      connectionGenerations.clear()
+      connectionStates.clear()
       controller.dispose()
     },
   }

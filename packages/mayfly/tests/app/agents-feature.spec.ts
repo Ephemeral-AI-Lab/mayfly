@@ -204,6 +204,10 @@ describe('the Agents view owner', () => {
     f.spawn([call('a', 'Explore', {})])
     f.setChildren(known({ a: { state: 'running' } }))
     expect(JSON.stringify(f.pane()?.node)).not.toContain('↓9k')
+    f.setConnection('disconnected', true)
+    expect(f.seam.tree).toHaveBeenCalledTimes(2)
+    f.setConnection('connected', false)
+    expect(f.seam.tree).toHaveBeenCalledTimes(3)
   })
 
   it('keeps the last readable tree when a read fails or finds no Session, and stops following on deselection', async () => {

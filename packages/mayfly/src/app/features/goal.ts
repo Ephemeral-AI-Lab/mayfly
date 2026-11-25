@@ -6,7 +6,7 @@ import { mountTranscriptLocale, transcriptTranslator, observeTranscriptLocale, T
 import type { MayflyPaneRegistration, MayflyTranslate, MayflyUiActionEvent, MayflyUiActionReply, MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
 import type { HostClient } from '../../client/types.ts'
 import type { RemoteFeatureContext } from '../features.ts'
-import { RemoteFeatureLifecycle } from './lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from './lifecycle.ts'
 import { RemoteFeatureController, type RemoteFeatureOperation } from './official.ts'
 
 class RemoteGoalController extends RemoteFeatureController<RemoteFeatureContext> {
@@ -99,7 +99,7 @@ class RemoteGoalController extends RemoteFeatureController<RemoteFeatureContext>
     const current = owner.selection!
     const projected = current.binding.session.projections.faceOf('goal').getSnapshot() as GoalProjection | null | undefined
     let activation: GoalView['activation'] = 'disarmed'
-    if (projected !== undefined && projected !== null) {
+    if (projected !== undefined && projected !== null && isRemoteHostConnected(current.client)) {
       try {
         const result = await current.client.remote.goals.get(current.ref.sessionId)
         if (!owner.valid() || ticket !== this.refreshTicket) return

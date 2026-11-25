@@ -6,6 +6,11 @@
 import type { HostClient } from '../../client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../features.ts'
 
+/** Whether one attached Host Client currently has an active connected WebSocket. */
+export function isRemoteHostConnected(client: HostClient): boolean {
+  return client.state.getSnapshot().status === 'connected'
+}
+
 /** One feature-local selection generation, invalidated by topology and Host connection replacement. */
 export class RemoteFeatureLifecycle {
   private readonly listeners = new Map<HostClient, () => void>()
@@ -63,13 +68,17 @@ export class RemoteFeatureLifecycle {
     }
     for (const client of attached) {
       if (this.listeners.has(client)) continue
-      let generation = client.state.getSnapshot().generation
+      const initial = client.state.getSnapshot()
+      let generation = initial.generation
+      let connected = initial.status === 'connected'
       let active = true
       const off = client.state.subscribe(() => {
         if (!active) return
-        const next = client.state.getSnapshot().generation
-        if (generation === next) return
-        generation = next
+        const next = client.state.getSnapshot()
+        const nextConnected = next.status === 'connected'
+        if (generation === next.generation && connected === nextConnected) return
+        generation = next.generation
+        connected = nextConnected
         this.invalidate()
       })
       this.listeners.set(client, () => { active = false; off() })

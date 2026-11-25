@@ -259,4 +259,17 @@ describe('native Schedule reads and observations', () => {
     f.event('schedule/changed'); f.stop(); failed.reject('unloaded'); await tick()
     expect(f.ctx.mayflyStatus.list()).toEqual([])
   })
+
+  it('waits for WebSocket reconnection before polling schedule catalog automatically', async () => {
+    const f = await fixture('schedule')
+    const before = f.schedule.catalog.mock.calls.length
+    f.setConnection('disconnected', true); await tick()
+    expect(f.schedule.catalog).toHaveBeenCalledTimes(before)
+    f.setConnection('connecting', false); await tick()
+    expect(f.schedule.catalog).toHaveBeenCalledTimes(before)
+    f.schedule.catalog.mockResolvedValueOnce(good([reminder()]))
+    f.setConnection('connected', false); await tick()
+    expect(f.schedule.catalog).toHaveBeenCalledTimes(before + 1)
+    expect(JSON.stringify(f.status())).toContain('Reminders 1')
+  })
 })

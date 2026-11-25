@@ -912,4 +912,22 @@ describe('mounted editor routes and ownership', () => {
     expect(f.key('mayfly.interaction.steer')).toBe(false)
     expect(f.host.prompt).not.toHaveBeenCalled()
   })
+
+  it('skips automatic command and skill refreshes while disconnected and resumes when connected', async () => {
+    const f = await fixture()
+    await flush()
+    const commandsBefore = f.host.listCommands.mock.calls.length
+    const skillsBefore = f.host.listSkills.mock.calls.length
+    let status: 'connected' | 'disconnected' = 'disconnected'
+    Object.assign(f.host.selected.client.state, { getSnapshot: () => ({ status, generation: 2 }) })
+    f.controller.hostReconnected()
+    await flush()
+    expect(f.host.listCommands).toHaveBeenCalledTimes(commandsBefore)
+    expect(f.host.listSkills).toHaveBeenCalledTimes(skillsBefore)
+    status = 'connected'
+    f.controller.hostReconnected()
+    await flush()
+    expect(f.host.listCommands).toHaveBeenCalledTimes(commandsBefore + 1)
+    expect(f.host.listSkills).toHaveBeenCalledTimes(skillsBefore + 1)
+  })
 })

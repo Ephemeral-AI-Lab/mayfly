@@ -4,7 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { EditorFeatureOptions, EditorLocalCommandInvocation } from '../../src/app/editor/types.ts'
 import type { RemoteFeatureSelection } from '../../src/app/features/contracts.ts'
-import type { HostClient } from '../../src/client/types.ts'
+import type { HostClient, HostConnectionState } from '../../src/client/types.ts'
 import { HostKey } from '../../src/client/types.ts'
 import { EditorCommands } from '../../src/app/editor/commands.ts'
 import { mergeRemoteFeatureCommandSources, RemoteFeatureCommandRegistry, type RemoteFeatureCommandSource } from '../../src/app/features/commands.ts'
@@ -24,12 +24,13 @@ async function fixture(injected = false, contributed = false, source?: RemoteFea
   const ctx = new Context()
   const topology = new Set<() => void>(), side = new Set<() => void>(), states = new Set<() => void>()
   let generation = 1
+  let status: HostConnectionState['status'] = 'connected'
   const native = { stat: vi.fn(async () => ({ ok: true, value: {} })), readBytes: vi.fn(async () => ({ ok: true, value: {} })) }
   const upload = vi.fn(async () => ({ ok: true, value: {} }))
   const openWorkspacePath = vi.fn(async () => ({ ok: true, value: { opened: true } }))
   const client = {
     key: HostKey('exact-host'), remote: { workspaceFiles: native, session: { openWorkspacePath } }, fileUpload: { upload },
-    state: { getSnapshot: () => ({ generation }), subscribe: (listener: () => void) => { states.add(listener); return () => states.delete(listener) } },
+    state: { getSnapshot: () => ({ status, generation }), subscribe: (listener: () => void) => { states.add(listener); return () => states.delete(listener) } },
   } as unknown as HostClient
   const ref = { host: client.key, sessionId: SessionId('native-session') }
   const session = {}
@@ -56,7 +57,7 @@ async function fixture(injected = false, contributed = false, source?: RemoteFea
   return { ctx, options: captured.options!, handle, app, client, ref, binding, session, native, upload, openWorkspacePath, topology, states, side, commands, notice, focusEditor, startupKey, exit,
     clearRef: () => { currentRef = undefined }, clearBinding: () => { reference = undefined }, restore: () => { currentRef = ref; reference = { binding }; available = client },
     available: (value: HostClient | undefined) => { available = value }, attached: (value: HostClient[]) => { attached = value },
-    select: (value: typeof selection) => { selection = value }, generation: () => { generation += 1 }, extensionRuntime,
+    select: (value: typeof selection) => { selection = value }, generation: () => { generation += 1 }, setStatus: (next: HostConnectionState['status']) => { status = next }, extensionRuntime,
   }
 }
 function invocation(name: string, extra: Partial<EditorLocalCommandInvocation> = {}): EditorLocalCommandInvocation {
@@ -132,8 +133,14 @@ describe('Remote editor composition', () => {
     f.generation(); for (const listener of f.states) listener()
     expect(captured.controller.hostReconnected).toHaveBeenCalledOnce()
     expect(f.options.session()?.generation).toBe(2)
+    f.generation(); f.setStatus('disconnected'); for (const listener of f.states) listener()
+    expect(captured.controller.hostReconnected).toHaveBeenCalledTimes(2)
+    f.setStatus('connecting'); for (const listener of f.states) listener()
+    expect(captured.controller.hostReconnected).toHaveBeenCalledTimes(2)
+    f.setStatus('connected'); for (const listener of f.states) listener()
+    expect(captured.controller.hostReconnected).toHaveBeenCalledTimes(3)
     for (const listener of f.topology) listener()
-    expect(f.options.session()?.generation).toBe(3)
+    expect(f.options.session()?.generation).toBe(5)
     expect(captured.controller.selectionChanged).toHaveBeenCalledTimes(2)
   })
 

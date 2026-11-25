@@ -140,4 +140,24 @@ describe('Host Git badge owner', () => {
     g.silentlyDeselect(); await vi.advanceTimersByTimeAsync(5000); expect(g.gitStatus).toHaveBeenCalledOnce()
     g.stop(); await vi.advanceTimersByTimeAsync(0)
   })
+
+  it('defers capability probes while disconnected and restores the git badge on same-generation reconnect', async () => {
+    const f = await fixture(); await vi.advanceTimersByTimeAsync(0)
+    expect(f.capabilities).toHaveBeenCalledTimes(1)
+    expect(f.text()).toContain('main')
+
+    f.capabilities.mockImplementation(async () => f.client.state.getSnapshot().status === 'connected'
+      ? good({ features: ['gitStatus'] })
+      : Promise.reject(new Error('client api: mayflyHost/capabilities failed: Host connection is unavailable until its WebSocket reconnects')))
+    f.setConnection('disconnected', true); await vi.advanceTimersByTimeAsync(0)
+    expect(f.capabilities).toHaveBeenCalledTimes(1)
+    expect(f.text()).toBe('null')
+
+    f.setConnection('connecting', false); await vi.advanceTimersByTimeAsync(0)
+    expect(f.capabilities).toHaveBeenCalledTimes(1)
+
+    f.setConnection('connected', false); await vi.advanceTimersByTimeAsync(0)
+    expect(f.capabilities).toHaveBeenCalledTimes(2)
+    expect(f.text()).toContain('main')
+  })
 })

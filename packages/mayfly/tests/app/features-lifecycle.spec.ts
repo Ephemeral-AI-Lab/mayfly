@@ -1,16 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import { HostKey } from '../../src/client/types.ts'
-import type { HostClient } from '../../src/client/types.ts'
+import { HostKey, type HostClient, type HostConnectionState } from '../../src/client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../../src/app/features.ts'
-import { RemoteFeatureLifecycle } from '../../src/app/features/lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from '../../src/app/features/lifecycle.ts'
 
 interface HostStateSnapshot {
+  readonly status: HostConnectionState['status']
   readonly generation: number
 }
 
 function fixture() {
-  const state: { generation: number } = { generation: 1 }
+  const state: { status: HostConnectionState['status'], generation: number } = { status: 'connected', generation: 1 }
   const stateListeners = new Set<() => void>()
   const subscribeState = vi.fn((listener: () => void) => {
     stateListeners.add(listener)
@@ -19,7 +19,7 @@ function fixture() {
   const client = {
     key: HostKey('local'),
     state: {
-      getSnapshot: (): HostStateSnapshot => ({ generation: state.generation }),
+      getSnapshot: (): HostStateSnapshot => ({ status: state.status, generation: state.generation }),
       subscribe: subscribeState,
     },
   } as unknown as HostClient
@@ -135,6 +135,35 @@ describe('RemoteFeatureLifecycle', () => {
     expect(f.changed).toHaveBeenLastCalledWith(3)
     expect(f.lifecycle.owns(2)).toBe(false)
     expect(f.lifecycle.owns(3)).toBe(true)
+  })
+
+  it('invalidates on disconnect, skips non-connected retries of the same generation, and re-invalidates when connected', () => {
+    const f = fixture()
+    f.lifecycle.start()
+    expect(isRemoteHostConnected(f.client)).toBe(true)
+
+    // socketLost increments generation and moves status to disconnected.
+    f.state.generation = 2
+    f.state.status = 'disconnected'
+    f.fireState()
+    expect(isRemoteHostConnected(f.client)).toBe(false)
+    expect(f.changed).toHaveBeenCalledTimes(2)
+
+    // Backoff enters connecting at the same generation: still disconnected, no extra attach.
+    f.state.status = 'connecting'
+    f.fireState()
+    expect(isRemoteHostConnected(f.client)).toBe(false)
+    expect(f.changed).toHaveBeenCalledTimes(2)
+
+    // Reconnection finishes at that same generation: status flips to connected and re-attaches features.
+    f.state.status = 'connected'
+    f.fireState()
+    expect(isRemoteHostConnected(f.client)).toBe(true)
+    expect(f.changed).toHaveBeenCalledTimes(3)
+
+    // Duplicate connected snapshot at the same generation is ignored.
+    f.fireState()
+    expect(f.changed).toHaveBeenCalledTimes(3)
   })
 
   it('detaches every listener once, is idempotent, and refuses generations after dispose', () => {

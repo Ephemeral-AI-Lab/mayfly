@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type MayflySettings } from '../../src/frontend/settin
 import { FLY_IN_TOTAL_MS } from '../../src/core/quad-mark.ts'
 import { type SplashContent } from '../../src/transcript/splash.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { HostKey, type HostClient, type SessionRef } from '../../src/client/types.ts'
+import { HostKey, type HostClient, type HostConnectionState, type SessionRef } from '../../src/client/types.ts'
 import { RemoteStartupController } from '../../src/app/startup.ts'
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -29,6 +29,7 @@ function host(key: string, rows: readonly SessionSummary[] = []) {
   const refresh = vi.fn(async () => {})
   let summaries = rows
   let generation = 1
+  let status: HostConnectionState['status'] = 'connected'
   const client = {
     key: HostKey(key),
     sessions: {
@@ -39,14 +40,19 @@ function host(key: string, rows: readonly SessionSummary[] = []) {
       },
     },
     state: {
-      getSnapshot: () => ({ status: 'connected', generation }),
+      getSnapshot: () => ({ status, generation }),
       subscribe: (listener: () => void) => { connections.add(listener); return () => { connections.delete(listener) } },
     },
   } as unknown as HostClient
   return {
     client, refresh, catalog, connections,
     rows(next: readonly SessionSummary[]) { summaries = next; for (const listener of [...catalog]) listener() },
-    reconnect() { generation += 1; for (const listener of [...connections]) listener() },
+    reconnect() { generation += 1; status = 'connected'; for (const listener of [...connections]) listener() },
+    setConnection(next: HostConnectionState['status'], bumpGeneration = false) {
+      if (bumpGeneration) generation += 1
+      status = next
+      for (const listener of [...connections]) listener()
+    },
   }
 }
 async function fixture(options: { readonly settings?: Partial<MayflySettings>, readonly rows?: readonly SessionSummary[], readonly selected?: boolean } = {}) {
@@ -238,6 +244,12 @@ describe('Remote startup', () => {
     expect(f.splash().recent?.[0]?.id).toBe('new')
     f.primary.reconnect()
     await vi.waitFor(() => { expect(f.primary.refresh).toHaveBeenCalledTimes(2) })
+    f.primary.setConnection('disconnected', true)
+    expect(f.primary.refresh).toHaveBeenCalledTimes(2)
+    f.primary.setConnection('connecting', false)
+    expect(f.primary.refresh).toHaveBeenCalledTimes(2)
+    f.primary.setConnection('connected', false)
+    await vi.waitFor(() => { expect(f.primary.refresh).toHaveBeenCalledTimes(3) })
   })
 
   it('plays the canonical fly-in once per start appearance and never replays on theme/settings refresh', async () => {

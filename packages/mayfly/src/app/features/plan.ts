@@ -7,7 +7,7 @@ import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import type { MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
 import type { MayflyStatusNode, MayflyStatusRegistration } from '@ephemeral-ai/mayfly-ui'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../features.ts'
-import { RemoteFeatureLifecycle } from './lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from './lifecycle.ts'
 import { assertRemoteSessionWritable, onRemoteSettingsDocumentUpdated } from './official.ts'
 import { RemoteConfigurationHost } from './configuration-host.ts'
 
@@ -88,7 +88,7 @@ class RemotePlanController {
     const client = current?.client ?? this.options.hosts.active?.() ?? this.options.hosts.list()[0]
     const signal = this.commandLifetime.signal
     const refreshPermissions = (): void => {
-      if (!this.lifecycle.owns(generation) || client === undefined) return
+      if (!this.lifecycle.owns(generation) || client === undefined || !isRemoteHostConnected(client)) return
       const ticket = ++this.permissionTicket
       void this.permissions.resolve(client, current?.ref, signal).then(details => {
         if (!this.lifecycle.owns(generation) || signal.aborted || ticket !== this.permissionTicket) return

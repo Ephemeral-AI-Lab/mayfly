@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import { HostKey } from '../../src/client/types.ts'
-import type { HostClient } from '../../src/client/types.ts'
+import { HostKey, type HostClient, type HostConnectionState } from '../../src/client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../../src/app/features.ts'
 import { mountPlanFeature } from '../../src/app/features/plan.ts'
 import { flush, submissionFixture, wire } from './editor-feature-fixture.ts'
@@ -42,11 +41,12 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
   const events = new Map<string, Set<(...args: unknown[]) => void>>()
   const stateListeners = new Set<() => void>()
   let connection = 1
+  let statusKind: HostConnectionState['status'] = 'connected'
   const permissionDetails = vi.fn(async (_request: unknown, _signal?: AbortSignal): Promise<unknown> => ({ ok: true, value: { yolo: false, specs: {} } }))
   const executeNative = vi.fn(async (_id: unknown, _line: string, _attachments: readonly unknown[], _signal: AbortSignal): Promise<unknown> => ({ ok: true, value: { result: { kind: 'success' } } }))
   const client = {
     key: HostKey('local'),
-    state: { getSnapshot: () => ({ generation: connection }), subscribe: vi.fn((listener: () => void) => { stateListeners.add(listener); return () => { stateListeners.delete(listener) } }) },
+    state: { getSnapshot: () => ({ status: statusKind, generation: connection }), subscribe: vi.fn((listener: () => void) => { stateListeners.add(listener); return () => { stateListeners.delete(listener) } }) },
     remote: { commands: { execute: executeNative },
       mayflyHost: { capabilities: async () => ({ ok: true, value: { features: ['permissionCatalogDetails'] } }), permissionCatalogDetails: permissionDetails },
       $on: (event: string, listener: (...args: unknown[]) => void) => {
@@ -156,7 +156,12 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
     emitLocale: () => { for (const listener of localeListeners) listener() },
     emitPermissions: () => { for (const listener of permissionsListeners) listener() },
     event: (name: string, ...args: unknown[]) => { for (const listener of events.get(name) ?? []) listener(...args) },
-    reconnect: () => { connection += 1; for (const listener of stateListeners) listener() },
+    reconnect: () => { connection += 1; statusKind = 'connected'; for (const listener of stateListeners) listener() },
+    setConnection: (next: HostConnectionState['status'], bumpGeneration = false) => {
+      if (bumpGeneration) connection += 1
+      statusKind = next
+      for (const listener of stateListeners) listener()
+    },
     select: (next: RemoteFeatureSelection | undefined) => { selected = next; topology?.() },
     hosts: (next: readonly HostClient[], nextActive?: HostClient) => { clients = next; active = nextActive; topology?.() },
     startupPlan,
@@ -550,5 +555,24 @@ describe('mountPlanFeature', () => {
     await command.execute('')
     expect(f.executeNative).toHaveBeenCalledOnce()
     expect(f.notice.set).not.toHaveBeenCalled()
+  })
+
+  it('skips automatic permission catalog probes while disconnected and restores yolo on reconnect', async () => {
+    const f = fixture({ plan: { active: false, pending: false } })
+    const dispose = mountPlanFeature(f.context)
+    await flush()
+    expect(f.permissionDetails).toHaveBeenCalledTimes(1)
+    f.setConnection('disconnected', true)
+    await flush()
+    expect(f.permissionDetails).toHaveBeenCalledTimes(1)
+    f.setConnection('connecting', false)
+    await flush()
+    expect(f.permissionDetails).toHaveBeenCalledTimes(1)
+    f.permissionDetails.mockResolvedValueOnce({ ok: true, value: { yolo: true, specs: {} } })
+    f.setConnection('connected', false)
+    await flush()
+    expect(f.permissionDetails).toHaveBeenCalledTimes(2)
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'yolo', tone: 'warning' })
+    dispose()
   })
 })

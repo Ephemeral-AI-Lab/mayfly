@@ -11,7 +11,7 @@ import type { RemoteFeatureContext } from '../features.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
 import { scheduleNode as remoteScheduleNode } from '../../interaction/schedule-model.ts'
 import { isRemoteFeatureSelection } from '../interactions/selection.ts'
-import { RemoteFeatureLifecycle } from './lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from './lifecycle.ts'
 
 /** Official selected-Session reminder record. */
 export type RemoteScheduleRecord = Extract<Awaited<ReturnType<HostClient['remote']['schedule']['catalog']>>, { readonly ok: true }>['value'][number]
@@ -76,7 +76,8 @@ class RemoteScheduleController {
     this.browser?.close()
     this.browser = undefined
     this.stopTimer()
-    if (this.lifecycle.selection(generation) !== undefined) void this.refresh(generation)
+    const current = this.lifecycle.selection(generation)
+    if (current !== undefined && isRemoteHostConnected(current.client)) void this.refresh(generation)
     this.publish()
   }
 

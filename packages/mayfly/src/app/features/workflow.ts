@@ -15,7 +15,7 @@ import type { RemoteFeatureContext } from '../features.ts'
 import { isRemoteJobLive } from '../panels/jobs.ts'
 import { isWorkflowRunLive, shownWorkflowRuns, workflowPanel, workflowSummary, WORKFLOW_VIEW_LIST_ID, WORKFLOW_VIEW_STOP_ID } from '../panels/workflow.ts'
 import { hasMayflyHostFeature, unavailableCapability } from './capabilities.ts'
-import { RemoteFeatureLifecycle } from './lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from './lifecycle.ts'
 import { remoteErrorMessage, remoteValue, type JobView } from './official.ts'
 
 type WorkflowBaseline = Extract<MayflyWorkflowFrame, { readonly type: 'baseline' }>
@@ -81,8 +81,9 @@ class RemoteWorkflowController {
     this.jobsRef = undefined
     void this.jobs.attach(null)
     const current = this.lifecycle.selection(generation)
-    // Passive child history has no live Agent for automatic Workflow reads.
-    if (current === undefined || (current.access !== undefined && current.access !== 'interactive')) {
+    // Passive child history has no live Agent for automatic Workflow reads, and
+    // a disconnected transport rejects unary capability checks until reconnect.
+    if (current === undefined || (current.access !== undefined && current.access !== 'interactive') || !isRemoteHostConnected(current.client)) {
       this.publish()
       return
     }

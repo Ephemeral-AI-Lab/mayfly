@@ -12,7 +12,7 @@ import type { RemoteFeatureContext, RemoteFeatureSelection } from '../features.t
 import { formatGitBadge as formatRemoteGitBadge } from '../../transcript/status-git-model.ts'
 import { isRemoteFeatureSelection } from '../interactions/selection.ts'
 import { hasMayflyHostFeature, unavailableCapability } from './capabilities.ts'
-import { RemoteFeatureLifecycle } from './lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from './lifecycle.ts'
 
 class RemoteGitController {
   private readonly t: MayflyTranslate
@@ -67,8 +67,9 @@ class RemoteGitController {
     this.capabilityError = undefined
     this.poller.attach(null)
     const current = this.lifecycle.selection(generation)
-    // Passive child history has no live Agent for automatic Git reads.
-    if (current !== undefined && (current.access === undefined || current.access === 'interactive')) {
+    // Passive child history has no live Agent for automatic Git reads, and a
+    // disconnected transport rejects unary capability checks until reconnect.
+    if (current !== undefined && (current.access === undefined || current.access === 'interactive') && isRemoteHostConnected(current.client)) {
       const directory = current.binding.session.projections.faceOf('workingDirectory')
       const update = (): void => {
         if (!this.lifecycle.owns(generation)) return

@@ -157,6 +157,17 @@ describe('native Goal status facts', () => {
     expect(f.ctx.mayflyPanes.list()).toEqual([])
     expect(f.events.get('goal/activation-changed')?.size).toBe(0)
   })
+
+  it('skips live goal activation RPC while disconnected and restores activation after reconnect', async () => {
+    const f = await fixture()
+    const before = f.goals.get.mock.calls.length
+    f.setConnection('disconnected', true); await tick()
+    expect(f.goals.get).toHaveBeenCalledTimes(before)
+    f.setConnection('connecting', false); await tick()
+    expect(f.goals.get).toHaveBeenCalledTimes(before)
+    f.setConnection('connected', false); await tick()
+    expect(f.goals.get).toHaveBeenCalledTimes(before + 1)
+  })
 })
 
 describe('reference Goal status actions', () => {

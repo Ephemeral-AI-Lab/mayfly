@@ -13,7 +13,7 @@ import { interactionTranslator, mountInteractionLocale } from '../../interaction
 import { listPanel as mcpListNode, serverPage as mcpServerPageNode, toolPanel as mcpToolNode, resourcePanel as mcpResourceNode, resourceBodyPanel as mcpResourceBodyNode, toolsBrowserNode, type ResourceState as McpResourceFacts, type ServerTab as McpServerTab } from '../../interaction/catalog-model.ts'
 import { isRemoteFeatureSelection } from '../interactions/selection.ts'
 import { unavailableCapability } from './capabilities.ts'
-import { RemoteFeatureLifecycle } from './lifecycle.ts'
+import { isRemoteHostConnected, RemoteFeatureLifecycle } from './lifecycle.ts'
 import { remoteErrorMessage } from './official.ts'
 import { loadRemoteMcpResources, readRemoteMcpResource, type RemoteMcpResourceItem } from './mcp-resources.ts'
 
@@ -110,7 +110,8 @@ class RemoteCatalogController {
     this.focusedTool = undefined
     this.toolDetailMode = false
     this.resetResourceState()
-    if (this.lifecycle.selection(generation) !== undefined) void this.refresh(generation)
+    const current = this.lifecycle.selection(generation)
+    if (current !== undefined && isRemoteHostConnected(current.client)) void this.refresh(generation)
   }
 
   private async refresh(generation: number, parent?: AbortSignal): Promise<void> {

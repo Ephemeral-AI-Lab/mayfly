@@ -185,6 +185,13 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
     })
   }
 
+  const refreshSelected = (): void => {
+    const selected = options.session()
+    if (selected === undefined || selected.client.state.getSnapshot().status !== 'connected') return
+    void refreshCommands()
+    void refreshSkills()
+  }
+
   const selectionChanged = (): void => {
     if (disposed) return
     routeKey = selectionKey(options.session())
@@ -197,8 +204,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
     panel.close()
     closePreview()
     bindHost()
-    void refreshCommands()
-    void refreshSkills()
+    refreshSelected()
     refreshPresentation()
   }
 
@@ -638,8 +644,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
   submit.restoreEditor()
   setMode(mode)
   bindHost()
-  void refreshCommands()
-  void refreshSkills()
+  refreshSelected()
   offLocale = options.ctx.mayflyLocale.subscribe(() => {
     // Locale memo observers may follow this subscriber; read only after the whole snapshot publication.
     queueMicrotask(() => {

@@ -27,6 +27,7 @@ export class RemoteStartupController {
   private stateOff: (() => void) | undefined
   private client: HostClient | undefined
   private generation: number | undefined
+  private connected = false
   private epoch = 0
   private shown = false
   private booted = false
@@ -120,8 +121,10 @@ export class RemoteStartupController {
   private sync(): void {
     if (this.disposed) return
     const client = this.options.client()
-    const generation = client?.state.getSnapshot().generation
-    if (client !== this.client || generation !== this.generation) {
+    const state = client?.state.getSnapshot()
+    const generation = state?.generation
+    const connected = state?.status === 'connected'
+    if (client !== this.client || generation !== this.generation || connected !== this.connected) {
       if (client !== this.client) {
         this.stateOff?.()
         this.stateOff = client?.state.subscribe(() => { this.sync() })
@@ -131,6 +134,7 @@ export class RemoteStartupController {
       this.catalogOff = undefined
       this.client = client
       this.generation = generation
+      this.connected = connected
       this.loading = false
       this.loaded = false
       this.recent = undefined
@@ -147,7 +151,7 @@ export class RemoteStartupController {
       this.stopAnimation()
     }
     if (this.reducedMotion()) this.stopAnimation()
-    if (this.booted && this.isSplash() && client !== undefined) {
+    if (this.booted && this.isSplash() && client !== undefined && connected) {
       if (this.catalogOff === undefined) {
         const epoch = this.epoch
         this.catalogOff = client.sessions.list.subscribe(() => {

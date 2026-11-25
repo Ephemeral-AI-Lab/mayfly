@@ -101,7 +101,7 @@ function fixture(options: {
   const toolCatalogRead = vi.fn(async () => ({ ok: true, value: options.tools ?? toolCatalog([]) }))
   const client = {
     key: HostKey('local'),
-    state: { getSnapshot: () => ({ generation: 1 }), subscribe: vi.fn(() => () => {}) },
+    state: { getSnapshot: () => ({ status: 'connected', generation: 1 }), subscribe: vi.fn(() => () => {}) },
     remote: {
       $on: vi.fn(() => () => {}),
       mayflyHost: { capabilities, mcpCatalog: mcpCatalogRead, toolCatalog: toolCatalogRead },

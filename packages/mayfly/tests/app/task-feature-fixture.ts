@@ -6,7 +6,7 @@ import * as frontend from '../../src/frontend/index.ts'
 import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
 import type { MayflyUiActionEvent, MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { vi } from 'vitest'
-import { HostKey, type HostClient } from '../../src/client/types.ts'
+import { HostKey, type HostClient, type HostConnectionState } from '../../src/client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../../src/app/features.ts'
 import { RemoteFeatureCommandRegistry } from '../../src/app/features/commands.ts'
 import { projection } from './approval-feature-fixture.ts'
@@ -26,7 +26,7 @@ export async function taskFixture(selected = true) {
   const topology = new Set<() => void>()
   const connections = new Set<() => void>()
   const events = new Map<string, Set<(event: unknown) => void>>()
-  const generation = { generation: 1 }
+  const generation: { status: HostConnectionState['status'], generation: number } = { status: 'connected', generation: 1 }
   const state = { goal: projection<unknown>(undefined), todos: projection<unknown>(undefined), mayflyConversation: projection<unknown>(undefined), mayflyConversationFacts: projection<unknown>(undefined) }
   const goals = { get: vi.fn(async (): Promise<unknown> => good(undefined)), create: vi.fn(async (..._args: unknown[]) => good(undefined)), edit: vi.fn(async (..._args: unknown[]) => good(undefined)), pause: vi.fn(async (..._args: unknown[]) => good(undefined)), resume: vi.fn(async (..._args: unknown[]) => good(undefined)), complete: vi.fn(async (..._args: unknown[]) => good(undefined)), clear: vi.fn(async (..._args: unknown[]) => good(undefined)) }
   const schedule = { catalog: vi.fn(async (): Promise<unknown> => good([])) }
@@ -54,7 +54,12 @@ export async function taskFixture(selected = true) {
     select: (value: boolean) => { current = value ? original : undefined; notify() },
     silentlyDeselect: () => { current = undefined },
     detach: () => { current = undefined; attached = []; notify() },
-    reconnect: () => { generation.generation += 1; for (const fn of connections) fn() },
+    reconnect: () => { generation.generation += 1; generation.status = 'connected'; for (const fn of connections) fn() },
+    setConnection: (status: HostConnectionState['status'], bumpGeneration = false) => {
+      if (bumpGeneration) generation.generation += 1
+      generation.status = status
+      for (const fn of connections) fn()
+    },
     dispose: async () => { await front.dispose(); await ui.dispose(); await ctx.fiber.dispose() },
   }
 }

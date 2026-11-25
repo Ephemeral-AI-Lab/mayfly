@@ -345,6 +345,17 @@ describe('native paged MCP resources', () => {
       await tick(); f.reconnect(); pending.resolve(good(kind === 'list' ? { items: [] } : { text: 'retired' })); await retired
     }
   })
+
+  it('skips automatic catalog probes while disconnected and refreshes on same-generation reconnect', async () => {
+    const f = await fixture()
+    const before = f.capabilities.mock.calls.length
+    f.setConnection('disconnected', true); await tick()
+    expect(f.capabilities).toHaveBeenCalledTimes(before)
+    f.setConnection('connecting', false); await tick()
+    expect(f.capabilities).toHaveBeenCalledTimes(before)
+    f.setConnection('connected', false); await tick()
+    expect(f.capabilities).toHaveBeenCalledTimes(before + 1)
+  })
 })
 
 describe('catalog safe presentation and native row narrowing', () => {

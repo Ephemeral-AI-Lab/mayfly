@@ -8,7 +8,7 @@ import { visibleWidth } from '@earendil-works/pi-tui'
 import * as frontend from '../../src/frontend/index.ts'
 import type { MayflyUiActionReply, MayflyUiEvent, MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { HostKey, type HostClient } from '../../src/client/types.ts'
+import { HostKey, type HostClient, type HostConnectionState } from '../../src/client/types.ts'
 import type { MayflyWorkflowFrame, MayflyWorkflowRun, MayflyWorkflowSnapshot } from '../../src/hosts/host-contract.ts'
 import { RemoteJobSource } from '../../src/hosts/jobs.ts'
 import { RemoteWorkflowSource } from '../../src/hosts/workflow.ts'
@@ -81,7 +81,7 @@ async function fixture({ selected = true, capable = true, access, roster = [] }:
   const front = await ctx.plugin(frontend)
   const topology = new Set<() => void>()
   const states = new Set<() => void>()
-  const state = { generation: 1 }
+  const state: { status: HostConnectionState['status'], generation: number } = { status: 'connected', generation: 1 }
   const native = wire()
   const rosters = new Set<(frame: { readonly jobs: readonly unknown[] }) => void>()
   const jobList = vi.fn((_request: unknown, signal: AbortSignal) => ({
@@ -152,7 +152,12 @@ async function fixture({ selected = true, capable = true, access, roster = [] }:
     rows: (width = 80) => render(node(), width),
     select: (value: boolean) => { current = value ? selection : undefined; for (const listener of topology) listener() },
     setAccess: (access: NonNullable<RemoteFeatureSelection['access']>) => { current = { ...current!, access }; for (const listener of topology) listener() },
-    reconnect: () => { state.generation += 1; for (const listener of states) listener() },
+    reconnect: () => { state.generation += 1; state.status = 'connected'; for (const listener of states) listener() },
+    setConnection: (status: HostConnectionState['status'], bumpGeneration = false) => {
+      if (bumpGeneration) state.generation += 1
+      state.status = status
+      for (const listener of states) listener()
+    },
   }
 }
 
@@ -166,6 +171,39 @@ describe('Remote Workflow shared presentation and physical stream ownership', ()
     expect(f.capabilities).not.toHaveBeenCalled()
     expect(f.native.follow).not.toHaveBeenCalled()
     expect(f.rows()).toEqual([])
+  })
+
+  it('waits for WebSocket reconnection before probing capabilities and recovers without workflow unavailable', async () => {
+    const f = await fixture()
+    f.native.emit(frame([run({ name: 'Deploy' })]))
+    await flush()
+    expect(f.capabilities).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(f.summary())).toContain('workflow')
+
+    // Simulate NodeConnectionTransport.socketLost: generation bumps while status is disconnected
+    // and unary RPCs reject with the unavailable WebSocket message until reconnected.
+    f.capabilities.mockImplementation(async () => f.state.status === 'connected'
+      ? { ok: true, value: { features: ['followWorkflow'] } }
+      : Promise.reject(new Error('client api: mayflyHost/capabilities failed: Host connection is unavailable until its WebSocket reconnects')))
+    f.setConnection('disconnected', true)
+    await flush()
+    expect(f.capabilities).toHaveBeenCalledTimes(1)
+    expect(f.summary()).toBeNull()
+    expect(f.node()).toBeNull()
+
+    // Retry backoff enters connecting at the same generation: still no unary probe.
+    f.setConnection('connecting', false)
+    await flush()
+    expect(f.capabilities).toHaveBeenCalledTimes(1)
+
+    // Reconnection completes at the same generation: capabilities probe runs again and stream recovers.
+    f.setConnection('connected', false)
+    await flush()
+    expect(f.capabilities).toHaveBeenCalledTimes(2)
+    f.native.emit(frame([run({ name: 'Recovered' })]))
+    await flush()
+    expect(f.rows().join('\n')).toContain('Recovered')
+    expect(JSON.stringify(f.summary())).not.toContain('workflow unavailable')
   })
 
   it.each(['readonly', 'resumable'] as const)('retires a live Workflow when access becomes %s and resumes observing only explicit interactive access', async access => {
