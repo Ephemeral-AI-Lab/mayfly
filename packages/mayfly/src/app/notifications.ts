@@ -10,7 +10,12 @@ import { NotificationLine, type NotificationFacts, type NotificationKeyPart, typ
 import { memoizedLocaleTranslator } from '../frontend/locale.ts'
 
 import type { MayflyFeedback, MayflyFeedbackRecord, MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
-import type { RemoteNotice } from './notice.ts'
+
+/** Transient command and operation feedback owned by the remote editor. */
+export interface RemoteNotice {
+  /** Replace the current notice; an empty string clears it. */
+  set(text: string, severity?: MayflyFeedbackRecord['severity'], detail?: string): void
+}
 
 /** Readonly facts of the currently displayed Remote conversation and prompt. */
 export interface RemoteNotificationPresentation {

@@ -16,7 +16,7 @@ import { EditorSkills } from '../../src/app/editor/skills.ts'
 import { EditorSubmit } from '../../src/app/editor/submit.ts'
 import { EditorDraftStore } from '../../src/app/editor/utils.ts'
 import type { EditorFeatureSession, EditorLocalAdapter } from '../../src/app/editor/types.ts'
-import type { RemoteNotice } from '../../src/app/notice.ts'
+import type { RemoteNotice } from '../../src/app/notifications.ts'
 
 export function deferred<T>() {
   let resolve!: (value: T) => void

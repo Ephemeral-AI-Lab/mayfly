@@ -11,7 +11,7 @@ import type { MayflyComponents, MayflyFocusable, MayflyOverlayOptions, MayflySem
 import type { MayflyScreenService } from '../../core/screen.ts'
 import type { MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
 import type { HostClient, SessionRef } from '../../client/types.ts'
-import type { RemoteNotice } from '../notice.ts'
+import type { RemoteNotice } from '../notifications.ts'
 
 /** Exact selected Client generation and borrowed Session binding. */
 export interface RemoteFeatureSelection {

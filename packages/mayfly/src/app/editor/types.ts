@@ -19,7 +19,7 @@ import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Context } from '@deepseek-ai/cordis'
 import type { HostClient, SessionRef } from '../../client/types.ts'
-import type { RemoteNotice } from '../notice.ts'
+import type { RemoteNotice } from '../notifications.ts'
 import type { EditorExtensionRuntime } from '../../frontend/editor-extension-runtime.ts'
 import type { CapturedAttachments } from './attachments.ts'
 

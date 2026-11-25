@@ -19,7 +19,7 @@ import type {
   RemoteEditorPrepared,
 } from './editor/types.ts'
 import type { RemoteFeatureCommandSource } from './features/commands.ts'
-import type { RemoteNotice } from './notice.ts'
+import type { RemoteNotice } from './notifications.ts'
 import type { RemoteFeatureSelection } from './features/contracts.ts'
 import type { EditorExtensionRuntime } from '../frontend/editor-extension-runtime.ts'
 

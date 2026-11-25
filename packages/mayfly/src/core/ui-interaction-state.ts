@@ -6,7 +6,7 @@ import type { MayflyFeedbackRecord, MayflyOverlayEntry, MayflyPaneEntry } from '
 import { UiSurfaceModel, type UiSurfaceBindings, type UiSurfaceSnapshot } from './ui-interaction-surface.ts'
 import { UiNotificationOwner, UiNotificationStore } from './ui-interaction-notifications.ts'
 import { contextHintTranslator } from './context-hint-locale.ts'
-import type { UiTranslate } from './ui-interaction-locale.ts'
+import type { UiTranslate } from '../frontend/locale.ts'
 
 type UiSurfaceKind = 'pane' | 'overlay' | 'editor-panel' | 'slot'
 

@@ -16,7 +16,7 @@ import { admittedListIndex, admittedListItem, createAdmissionCache, validateMayf
 import type { MayflyWorkCounters } from './ui-work-counters.ts'
 import { moveDocument, reconcileDocument, type UiDocumentAnchor, type UiDocumentState } from './ui-interaction-document.ts'
 import { admitNotificationMessage, UiNotificationStore } from './ui-interaction-notifications.ts'
-import { untranslated, type UiTranslate } from './ui-interaction-locale.ts'
+import { untranslated, type UiTranslate } from '../frontend/locale.ts'
 import { listSelectedIds } from './ui-list-selection.ts'
 
 export interface UiSurfaceSnapshot {

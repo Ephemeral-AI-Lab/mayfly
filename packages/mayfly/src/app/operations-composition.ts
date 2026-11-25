@@ -18,12 +18,13 @@ import { mountRemoteExportOperations } from './operations/export.ts'
 import { mountRemoteRetractOperations } from './operations/retract.ts'
 import { mountRemoteCopyOperations } from './operations/copy.ts'
 import { mountRemoteFilesOperations } from './operations/files.ts'
-import { mountRemotePluginOperations } from './operations/plugins.ts'
+import { mountRemoteMarketplace } from './operations/plugin-marketplace.ts'
 import { mountRemotePresetOperations } from './operations/presets.ts'
 import { mountRemoteProviderOperations } from './operations/providers.ts'
 import { mountRemoteStatsOperations } from './operations/stats.ts'
 import { mountRemoteTitleOperations } from './operations/title.ts'
 import { mountRemoteTraceOperations } from './operations/trace.ts'
+import { mountRemoteUpdate } from './operations/update.ts'
 import {
   RemotePresentSlot,
   type RemoteOperationsContext,
@@ -74,7 +75,8 @@ const MOUNTS = [
   mountRemoteExportOperations,
   mountRemoteTraceOperations,
   mountRemoteStatsOperations,
-  mountRemotePluginOperations,
+  mountRemoteMarketplace,
+  mountRemoteUpdate,
   mountRemoteCopyOperations,
   mountRemoteFilesOperations,
   mountRemotePresetOperations,

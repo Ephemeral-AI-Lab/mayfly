@@ -4,7 +4,7 @@ import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/t
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { HostKey, HostTransportError, type HostClient, type HostConnectionState } from '../../src/client/types.ts'
 import { RemoteApp, type RemoteAppView } from '../../src/app/app.ts'
-import type { RemoteNotice } from '../../src/app/notice.ts'
+import type { RemoteNotice } from '../../src/app/notifications.ts'
 import type { RemoteAppPanels } from '../../src/app/interactions/plain-panels.ts'
 import type { RemoteConversationModelSource } from '../../src/transcript/remote-model.ts'
 import { mergeRemoteFeatureCommandSources, RemoteFeatureCommandRegistry } from '../../src/app/features/commands.ts'

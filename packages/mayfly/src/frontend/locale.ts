@@ -288,6 +288,15 @@ function createMemoTranslator(ctx: Context, namespace: string): MayflyMemoTransl
   }
 }
 
+/** Interpolation values accepted by core UI translation helpers. */
+export type UiTranslateValues = Readonly<Record<string, string | number>>
+
+/** Pure translation function accepted by core UI interaction surfaces. */
+export type UiTranslate = (key: string, values?: UiTranslateValues) => string
+
+/** Interpolate `{name}` placeholders without a catalog. */
+export const untranslated: UiTranslate = (key, values) => interpolateLocaleMessage(key, values)
+
 /**
  * Interpolate catalog placeholders without exposing a locale service.
  * @param message - source message.

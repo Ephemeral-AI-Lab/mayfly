@@ -9,12 +9,12 @@ import type { MayflyStatusRegistration } from '@ephemeral-ai/mayfly-ui'
 import type { HostClient } from '../../client/types.ts'
 import type { RemoteFeatureContext } from '../features.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
-import {
-  remoteScheduleNode,
-  type RemoteScheduleRecord,
-} from '../panels/schedule.ts'
+import { scheduleNode as remoteScheduleNode } from '../../interaction/schedule-model.ts'
 import { isRemoteFeatureSelection } from '../interactions/selection.ts'
 import { RemoteFeatureLifecycle } from './lifecycle.ts'
+
+/** Official selected-Session reminder record. */
+export type RemoteScheduleRecord = Extract<Awaited<ReturnType<HostClient['remote']['schedule']['catalog']>>, { readonly ok: true }>['value'][number]
 
 class RemoteScheduleController {
   private readonly options: RemoteFeatureContext

@@ -5,7 +5,7 @@
 
 import type { MayflyAutocompleteItem, MayflyAutocompleteProvider, MayflyAutocompleteSuggestions, MayflyComponents } from '../../core/types.ts'
 import type { MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
-import type { RemoteNotice } from '../notice.ts'
+import type { RemoteNotice } from '../notifications.ts'
 import type { EditorCommands } from './commands.ts'
 import type { EditorSkills } from './skills.ts'
 import type { EditorFeatureSession, EditorTokenSpan } from './types.ts'

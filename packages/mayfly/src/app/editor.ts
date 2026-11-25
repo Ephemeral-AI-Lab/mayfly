@@ -13,7 +13,7 @@ import { EditorExtensionRuntime } from '../frontend/editor-extension-runtime.ts'
 import { mountInteractionLocale } from '../interaction/locale.ts'
 import { placeholderLadder, placeholderState, type PlaceholderView } from '../interaction/placeholder.ts'
 import { ui } from '@ephemeral-ai/mayfly-ui'
-import type { RemoteNotice } from './notice.ts'
+import type { RemoteNotice } from './notifications.ts'
 import type { RemoteEditorPrepared } from './editor/types.ts'
 import { RemoteNotifications, type RemoteNotificationPresentation } from './notifications.ts'
 

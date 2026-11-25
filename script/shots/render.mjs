@@ -100,14 +100,6 @@ const components = {
   wrapText: wrapTextWithAnsi,
   truncateToWidth,
   createEditor: createTestEditor,
-  createMarkdown: (options) => {
-    let value = options?.text ?? ''
-    return {
-      setText: text => { value = text },
-      render: width => wrapTextWithAnsi(value, width),
-      invalidate: () => {},
-    }
-  },
 }
 
 /**

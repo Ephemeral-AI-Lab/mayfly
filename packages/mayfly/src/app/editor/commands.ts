@@ -5,7 +5,7 @@
 
 import type { CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types'
 import type { MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
-import type { RemoteNotice } from '../notice.ts'
+import type { RemoteNotice } from '../notifications.ts'
 import type {
   EditorCommandDescriptor,
   EditorFeatureSession,

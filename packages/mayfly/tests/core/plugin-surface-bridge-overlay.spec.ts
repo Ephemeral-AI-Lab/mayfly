@@ -22,7 +22,7 @@ const promptStandIn = (): MayflyFocusable => ({ focused: false, render: () => ['
 import { FakeTerminal, waitForRender } from './fake-terminal.ts'
 import * as frontend from '../../src/frontend/index.ts'
 import { MayflyScreenService } from '../../src/core/screen.ts'
-import { untranslated } from '../../src/core/ui-interaction-locale.ts'
+import { untranslated } from '../../src/frontend/locale.ts'
 import { FilesBrowser } from '../../src/interaction/files-browser-model.ts'
 import { MayflyUiSurfaceRuntime } from '../../src/core/ui-compiler.ts'
 

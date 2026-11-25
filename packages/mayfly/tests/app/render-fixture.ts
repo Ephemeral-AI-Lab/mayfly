@@ -29,14 +29,8 @@ export function fakeMayflyComponents(): MayflyComponents {
     visibleWidth,
     truncateToWidth: (text, width, ellipsis) => primitives.truncateToWidth(text, width, ellipsis),
     wrapText: (text, width) => primitives.wrapText(text, width),
-    topRule: (width, options) => primitives.topRule(width, options),
-    createMarkdown(options = {}) {
-      let text = options.text ?? ''
-      return { setText(next) { text = next }, render: width => primitives.wrapText(text, width), invalidate() {} }
-    },
     createEditor() { throw new Error('Editor creation is outside this fixture') },
     createImage(options) { return { render: () => [`<image ${options.data.length}B>`], invalidate() {} } },
-    createSelectList() { throw new Error('Select list creation is outside this fixture') },
     imageProtocol: () => false, imageDimensions: () => undefined,
     fuzzyMatch() { throw new Error('Fuzzy matching is outside this fixture') },
     fuzzyFilter() { throw new Error('Fuzzy filtering is outside this fixture') },

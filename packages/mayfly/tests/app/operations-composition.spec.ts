@@ -9,21 +9,22 @@ import type { RemoteFeatureContext, RemoteFeatureSelection } from '../../src/app
 import { mountRemoteOperationsComposition } from '../../src/app/operations-composition.ts'
 import type { RemoteOperationsContext } from '../../src/app/operations/support.ts'
 
-const mounts = vi.hoisted(() => ({ mount: vi.fn(), disposers: Array.from({ length: 12 }, () => vi.fn()) }))
+const mounts = vi.hoisted(() => ({ mount: vi.fn(), disposers: Array.from({ length: 13 }, () => vi.fn()) }))
 vi.mock('../../src/app/operations/agents.ts', () => ({ mountRemoteAgentsOperations: mounts.mount }))
 vi.mock('../../src/app/operations/btw.ts', () => ({ mountRemoteBtwOperations: mounts.mount }))
 vi.mock('../../src/app/operations/retract.ts', () => ({ mountRemoteRetractOperations: mounts.mount }))
 vi.mock('../../src/app/operations/export.ts', () => ({ mountRemoteExportOperations: mounts.mount }))
 vi.mock('../../src/app/operations/trace.ts', () => ({ mountRemoteTraceOperations: mounts.mount }))
 vi.mock('../../src/app/operations/stats.ts', () => ({ mountRemoteStatsOperations: mounts.mount }))
-vi.mock('../../src/app/operations/plugins.ts', () => ({ mountRemotePluginOperations: mounts.mount }))
+vi.mock('../../src/app/operations/plugin-marketplace.ts', () => ({ mountRemoteMarketplace: mounts.mount }))
+vi.mock('../../src/app/operations/update.ts', () => ({ mountRemoteUpdate: mounts.mount }))
 vi.mock('../../src/app/operations/copy.ts', () => ({ mountRemoteCopyOperations: mounts.mount }))
 vi.mock('../../src/app/operations/files.ts', () => ({ mountRemoteFilesOperations: mounts.mount }))
 vi.mock('../../src/app/operations/presets.ts', () => ({ mountRemotePresetOperations: mounts.mount }))
 vi.mock('../../src/app/operations/providers.ts', () => ({ mountRemoteProviderOperations: mounts.mount }))
 vi.mock('../../src/app/operations/title.ts', () => ({ mountRemoteTitleOperations: mounts.mount }))
 
-beforeEach(() => { mounts.mount.mockReset(); for (const dispose of mounts.disposers) dispose.mockClear(); mounts.mount.mockImplementation(() => mounts.disposers[(mounts.mount.mock.calls.length - 1) % 12]) })
+beforeEach(() => { mounts.mount.mockReset(); for (const dispose of mounts.disposers) dispose.mockClear(); mounts.mount.mockImplementation(() => mounts.disposers[(mounts.mount.mock.calls.length - 1) % 13]) })
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -196,7 +197,7 @@ describe('retained child operation composition', () => {
 
   it('uses the shared owner, resolves unknown native mode, and retains different children independently', async () => {
     const f = fixture()
-    expect(f.contexts).toHaveLength(12)
+    expect(f.contexts).toHaveLength(13)
     expect(f.contexts.every(context => context === f.contexts[0])).toBe(true)
     expect(f.contexts[0]!.options.primary?.()).toEqual(f.primary())
     f.contexts[0]!.options.showPrimary?.()
