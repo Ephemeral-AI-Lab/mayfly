@@ -45,6 +45,8 @@ interface ConversationAssistantEntry extends ConversationEntryBase {
   readonly step: number
   readonly text: string
   readonly streaming: boolean
+  /** Durable message id of the finalized `assistant/message`; absent while streaming. */
+  readonly messageId?: string | undefined
 }
 
 /** One assistant reasoning block, separate from its visible answer. */

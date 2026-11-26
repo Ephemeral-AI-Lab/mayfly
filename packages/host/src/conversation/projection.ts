@@ -67,7 +67,7 @@ const entryBase = {
 
 const conversationEntriesSchema = z.array(z.discriminatedUnion('kind', [
   z.object({ ...entryBase, kind: z.literal('user'), text: z.string(), attachments: z.array(z.discriminatedUnion('kind', [imageSchema, z.object({ kind: z.literal('file'), attachmentId: z.string(), name: z.string(), bytes: z.number().nonnegative() })])) }),
-  z.object({ ...entryBase, kind: z.literal('assistant'), step: z.number().int().nonnegative(), text: z.string(), streaming: z.boolean() }),
+  z.object({ ...entryBase, kind: z.literal('assistant'), step: z.number().int().nonnegative(), text: z.string(), streaming: z.boolean(), messageId: z.string().optional() }),
   z.object({ ...entryBase, kind: z.literal('thinking'), step: z.number().int().nonnegative(), text: z.string(), streaming: z.boolean(), outputProgress: outputProgressSchema.optional(), durationMs: z.number().nonnegative().optional() }),
   z.object({
     ...entryBase,
@@ -502,14 +502,16 @@ function finalizeAssistant(
     entries.splice(assistantIndex < 0 ? entries.length : assistantIndex, 0, thinking)
     next = { ...next, entries }
   }
+  const messageId = typeof message.id === 'string' && message.id !== '' ? String(message.id) : undefined
+  const identity = messageId === undefined ? {} : { messageId }
   const assistantIndex = entryIndex(next.entries, next.streamingAssistantId)
   if (assistantIndex >= 0) {
     next = replaceEntry(next, next.streamingAssistantId!, event.seq, entry => entry.kind === 'assistant'
-      ? { ...entry, text: answer, streaming: false }
+      ? { ...entry, text: answer, streaming: false, ...identity }
       : entry)
   } else if (answer !== '') {
     next = appendEntry(next, {
-      kind: 'assistant', id: assistantId, seq: event.seq, updatedSeq: event.seq, turn, step, text: answer, streaming: false,
+      kind: 'assistant', id: assistantId, seq: event.seq, updatedSeq: event.seq, turn, step, text: answer, streaming: false, ...identity,
     })
   }
   return {
@@ -850,5 +852,5 @@ export const conversationProjectionDefinition: ConversationProjectionDefinition 
       return view
     },
   },
-  stateVersion: 14,
+  stateVersion: 15,
 }

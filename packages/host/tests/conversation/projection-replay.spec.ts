@@ -530,7 +530,7 @@ describe('mayflyConversation projection', () => {
     expect(conversationProjectionSchema.safeParse({ entries: [], streaming: 'yes' }).success).toBe(false)
     expect(conversationProjectionStateSchema.safeParse(state).success).toBe(true)
     expect(conversationProjectionStateSchema.safeParse({ ...state, finalizedSteps: [1] }).success).toBe(false)
-    expect(conversationProjectionDefinition.stateVersion).toBe(14)
+    expect(conversationProjectionDefinition.stateVersion).toBe(15)
   })
 
   it('covers final-only replay, mid-stream settling, nested result text, and defensive restored ids', () => {
