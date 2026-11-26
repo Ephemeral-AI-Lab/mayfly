@@ -4,11 +4,15 @@
 
 import type { SettingsDescribeValue, SettingsNamespaceView, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { MayflySettingsDocument } from '@ephemeral-ai/mayfly-host/types'
-import { settingsOperations, settingsProjection, type SettingsChoices, type SettingsProjection } from '../../interaction/settings-model.ts'
+import {
+  SETTINGS_MODEL_LOCALE, SETTINGS_MODEL_LOCALE_NAMESPACE, settingsNamespaceLabel, settingsOperations, settingsProjection,
+  SubagentModelsRequiredError, type SettingsChoices, type SettingsLocalizedText, type SettingsProjection,
+} from '../../interaction/settings-model.ts'
 import { mountInteractionLocale } from '../../interaction/locale.ts'
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import { panel, rail, ui, type MayflySourceStamp, type MayflyTranslate, type MayflyUiActionReply, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import type { HostClient } from '../../client/types.ts'
+import { HostAccessTracker } from '../../hosts/remote-access.ts'
 import type { RemoteFeatureContext } from './contracts.ts'
 import { onRemoteSettingsDocumentUpdated, RemoteCallError, RemoteFeatureController, type RemoteFeatureOperation, remoteErrorMessage, remoteValue } from './official.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
@@ -48,12 +52,24 @@ function sharedDescriptor(descriptor: SettingsNamespaceView): SharedDescriptor {
 /** One settings rail owner and revision-checked programmatic preference writes. */
 export class RemoteSettingsController extends RemoteFeatureController {
   private readonly translate: MayflyTranslate
+  private readonly access: HostAccessTracker
   private openSequence = 0
   private rail: { readonly client: HostClient, readonly operation: RemoteFeatureOperation, readonly panel: RemoteBrowserPanel } | undefined
   constructor(context: RemoteFeatureContext, private readonly documents?: RemoteSettingsDocuments, private readonly edit?: RemoteSettingsEdit) {
     super(context)
+    this.access = new HostAccessTracker(context.hosts)
     mountInteractionLocale(context.ctx)
-    this.translate = memoizedLocaleTranslator(context.ctx, 'interaction').translate
+    context.ctx.inject(['mayflyLocale'], (localeCtx) => {
+      localeCtx.effect(() => localeCtx.mayflyLocale.register(SETTINGS_MODEL_LOCALE_NAMESPACE, SETTINGS_MODEL_LOCALE))
+    })
+    const shared = memoizedLocaleTranslator(context.ctx, 'interaction').translate
+    const own = memoizedLocaleTranslator(context.ctx, SETTINGS_MODEL_LOCALE_NAMESPACE).translate
+    this.translate = (key, values) => Object.hasOwn(SETTINGS_MODEL_LOCALE.en, key) ? own(key, values) : shared(key, values)
+  }
+
+  override dispose(): void {
+    void this.access.dispose()
+    super.dispose()
   }
 
   /** Read all redacted namespaces for one current Host generation. */
@@ -143,45 +159,51 @@ export class RemoteSettingsController extends RemoteFeatureController {
     if (operation === undefined) return
     const t = this.translate
     try {
-      const [initial, initialChoices] = await Promise.all([remoteValue(client.remote.settings.describe()), this.loadChoices(client)])
+      const [initial, initialChoices, initialModels] = await Promise.all([remoteValue(client.remote.settings.describe()), this.loadChoices(client), this.loadModels(client)])
       if (!operation.valid() || sequence !== this.openSequence || initialNs !== undefined && !initial.namespaces.some(candidate => candidate.ns === initialNs)) { operation.dispose(); return }
       this.rail?.panel.close()
       let settings = initial
-      let choices = initialChoices
+      let models = initialModels
+      let choices: SettingsChoices = { ...initialChoices, ...models }
       let active = initialNs ?? initial.namespaces[0]?.ns ?? ''
       let readSequence = 0
       let mounted: RemoteBrowserPanel | undefined
       const snapshot = (): SettingsSnapshot => {
+        const locale = this.context.ctx.get('mayflyLocale')?.snapshot.locale ?? 'en'
+        const localizedChoices: SettingsChoices = { ...choices, locale }
+        const writable = settings.writable && this.access.can(client.key, 'settings/mutate')
         const entries = settings.namespaces.flatMap((descriptor): SettingsEntry[] => {
           const ns = descriptor.ns
-          const projection = settingsProjection(sharedDescriptor(descriptor), settings.writable, choices, t, [{ controlId: RAIL_ID, itemId: ns }])
+          const projection = settingsProjection(sharedDescriptor(descriptor), writable, localizedChoices, t, [{ controlId: RAIL_ID, itemId: ns }])
           return projection.bindings.size === 0 ? [] : [{ ns, descriptor, projection }]
         })
         if (!entries.some(entry => entry.ns === active)) active = entries[0]?.ns ?? ''
         return {
-          node: panel({ title: t('Settings'), escapeLabel: 'close', body: entries.length === 0 ? ui.empty({ title: t('No settings namespaces') }) : rail({
-            rail: { id: RAIL_ID, activeId: active, items: entries.map(entry => ({ id: entry.ns, label: entry.ns })) },
+          node: panel({ title: writable ? t('Settings') : t('Settings (read-only)'), escapeLabel: 'close', body: entries.length === 0 ? ui.empty({ title: t('No settings namespaces') }) : rail({
+            rail: { id: RAIL_ID, activeId: active, items: entries.map(entry => ({ id: entry.ns, label: settingsNamespaceLabel(entry.ns, t) })) },
             pages: Object.fromEntries(entries.map(entry => [entry.ns, entry.projection.node])),
           }), footer: ui.actions({ id: 'settings-global-actions', items: [{
             id: 'open-file', label: t('Open settings.yaml in $EDITOR'), hintLabel: 'settings.yaml', semantic: 'external', hidden: true,
-            disabled: !settings.writable || this.documents === undefined || this.edit === undefined,
+            disabled: !writable || !this.access.can(client.key, 'mayflyHost/writeSettingsDocument') || this.documents === undefined || this.edit === undefined,
           }] }) }),
           source: entries.flatMap(entry => [{ resourceId: `settings/${entry.ns}`, revision: entry.descriptor.revision }, { resourceId: `settings/${entry.ns}/fields`, revision: entry.projection.revision }]),
           entries,
         }
       }
       let current = snapshot()
-      const read = async (): Promise<boolean> => {
+      /* The model catalog may query every provider, so it is read on open and on an explicit refresh only. */
+      const read = async (reloadModels = false): Promise<boolean> => {
         const sequence = ++readSequence
-        const [next, dynamic] = await Promise.all([remoteValue(client.remote.settings.describe()), this.loadChoices(client)])
+        const [next, dynamic, catalog] = await Promise.all([remoteValue(client.remote.settings.describe()), this.loadChoices(client), reloadModels ? this.loadModels(client) : models])
         if (!operation.valid() || sequence !== readSequence) return false
         settings = next
-        choices = dynamic
+        models = catalog
+        choices = { ...dynamic, ...catalog }
         current = snapshot()
         return true
       }
-      const refresh = async (): Promise<void> => {
-        try { if (await read()) mounted?.refresh() }
+      const refresh = async (reloadModels = false): Promise<void> => {
+        try { if (await read(reloadModels)) mounted?.refresh() }
         catch (error) { if (operation.valid()) this.context.notice.set(remoteErrorMessage(error), 'error') }
       }
       mounted = openRemoteBrowser(this.context, {
@@ -190,7 +212,7 @@ export class RemoteSettingsController extends RemoteFeatureController {
         observe: event => { if (event.kind === 'tab-change' && event.pagePath.length === 0 && event.controlId === RAIL_ID) active = event.tabId },
         action: async (event, context): Promise<MayflyUiActionReply> => {
           if (context.signal.aborted || !operation.valid()) return { kind: 'cancelled' }
-          if (event.kind === 'activate' && event.actionId === 'refresh') { await refresh(); return { kind: 'completed' } }
+          if (event.kind === 'activate' && event.actionId === 'refresh') { await refresh(true); return { kind: 'completed' } }
           if (event.kind === 'activate' && event.actionId === 'open-file') {
             const reply = await this.editDocument(client, operation, context.signal)
             if (operation.valid() && !context.signal.aborted && 'feedback' in reply && reply.feedback !== undefined) await refresh()
@@ -217,6 +239,7 @@ export class RemoteSettingsController extends RemoteFeatureController {
             return { kind: 'accepted', node: current.node, source: current.source, feedback: { severity: 'success', message: t('Settings saved') } }
           } catch (error) {
             if (!operation.valid() || context.signal.aborted) return { kind: 'cancelled' }
+            if (error instanceof SubagentModelsRequiredError) return { kind: 'failed', node: current.node, source: current.source, message: t('Choose at least one subagent model before turning on model selection') }
             if (error instanceof RemoteCallError && error.code === 'settings/conflict') {
               try { await read() } catch { /* Preserve the latest safe snapshot if the follow-up read fails. */ }
               if (!operation.valid() || context.signal.aborted) return { kind: 'cancelled' }
@@ -231,8 +254,10 @@ export class RemoteSettingsController extends RemoteFeatureController {
       this.rail = { client, operation, panel: mounted }
       operation.onDispose(() => { mounted?.close() })
       operation.onDispose(this.context.subscribeLocale(() => { current = snapshot(); mounted?.refresh() }))
+      operation.onDispose(this.access.subscribe(() => { current = snapshot(); mounted?.refresh() }))
       operation.onDispose(onRemoteSettingsDocumentUpdated(client, () => { void refresh() }))
       operation.onDispose(client.remote.$on('permission-presets/catalog-changed', () => { void refresh() }))
+      operation.onDispose(client.remote.$on('web/providers-changed', () => { void refresh() }))
     } catch (error) { if (operation.valid()) this.context.notice.set(remoteErrorMessage(error), 'error'); operation.dispose() }
   }
 
@@ -266,11 +291,29 @@ export class RemoteSettingsController extends RemoteFeatureController {
     return descriptor
   }
 
+  /** Optional pickers degrade to their plain field when a namespace is unmounted or fails. */
   private async loadChoices(client: HostClient): Promise<SettingsChoices> {
-    const [permissions, presets] = await Promise.allSettled([remoteValue(client.remote.permissionPresets.catalog()), remoteValue(client.remote.agentPresets.list())])
+    const [permissions, presets, web] = await Promise.allSettled([
+      remoteValue(client.remote.permissionPresets.catalog()), remoteValue(client.remote.agentPresets.list()),
+      Promise.resolve().then(() => remoteValue(client.remote.web.listProviders())),
+    ])
+    const providers = (list: readonly { readonly id: string, readonly title?: string, readonly description?: SettingsLocalizedText }[]) => list.map(info => ({
+      id: info.id,
+      ...info.title === undefined ? {} : { title: info.title },
+      ...info.description === undefined ? {} : { description: info.description },
+    }))
     return {
       ...permissions.status === 'fulfilled' ? { permission: permissions.value.options.map(option => option.value) } : {},
       ...presets.status === 'fulfilled' ? { agentPresets: presets.value.presets.filter(preset => preset.broken === undefined).map(preset => preset.id) } : {},
+      ...web.status === 'fulfilled' ? { webProviders: { search: providers(web.value.search), fetch: providers(web.value.fetch) } } : {},
     }
+  }
+
+  /** Exact provider/model routes the subagent allowlist offers; absent when the catalog cannot be read. */
+  private async loadModels(client: HostClient): Promise<Pick<SettingsChoices, 'subagentModels'>> {
+    try {
+      const catalog = await remoteValue(client.remote.session.modelCatalog())
+      return { subagentModels: catalog.groups.flatMap(group => group.models.map(model => ({ provider: group.id, model: model.id, providerName: group.name, modelName: model.name }))) }
+    } catch { return {} }
   }
 }

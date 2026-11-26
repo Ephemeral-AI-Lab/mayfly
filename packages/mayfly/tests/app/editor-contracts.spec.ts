@@ -1,7 +1,8 @@
 /** Independent command discovery, alias routing, file-mention, and draft contracts. @module @ephemeral-ai/mayfly/tests/app/editor-contracts */
 import { describe, expect, it, vi } from 'vitest'
 import type { EditorHostFiles } from '../../src/app/editor/types.ts'
-import { activeMention, applyMention, formatMention, mentionItem, mentionPath, readHostFile } from '../../src/app/editor/mentions.ts'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
+import { activeMention, applyMention, formatMention, isSessionMention, mentionItem, mentionPath, readHostFile, sessionMentionItem } from '../../src/app/editor/mentions.ts'
 import { canonicalCommandLine, canonicalLocalCommand, editorCommandLabel, EditorDraftStore, errorMessage, filterEditorCommands, parseEditorCommand } from '../../src/app/editor/utils.ts'
 import { denied, deferred, submissionFixture, wire } from './editor-feature-fixture.ts'
 
@@ -241,6 +242,51 @@ describe('Host mention completion and file preview contracts', () => {
     const entered = applyMention(['@"my', 'second line'], 0, 4, directory, '@"my')
     expect(entered.lines).toEqual(['@"my files/"', 'second line'])
     expect(entered.cursorCol).toBe(11)
+
+    // Session mentions keep their canonical token verbatim and never drill down on trailing slashes.
+    const sameWorkspace = sessionMentionItem({
+      sessionId: SessionId('s1'),
+      label: 'Auth refactor/',
+      displayTitle: 'Auth refactor/',
+      cwd: '/home/user/repo',
+      sameWorkspace: true,
+      createdAt: 1,
+      mention: '@[Auth refactor/](dsh-session:s1)',
+    }, '/home/user')
+    expect(sameWorkspace).toEqual({
+      value: '@[Auth refactor/](dsh-session:s1)',
+      label: 'Auth refactor/',
+      description: 'session',
+    })
+    expect(isSessionMention(sameWorkspace.value)).toBe(true)
+    expect(isSessionMention('@src/file.ts')).toBe(false)
+    expect(applyMention(['see @auth next'], 0, 9, sameWorkspace, '@auth')).toEqual({
+      lines: ['see @[Auth refactor/](dsh-session:s1)  next'],
+      cursorLine: 0,
+      cursorCol: 38,
+    })
+
+    const subagentOtherCwd = sessionMentionItem({
+      sessionId: SessionId('s2'),
+      label: 'Investigate API',
+      displayTitle: 'researcher',
+      cwd: '/home/user/other-repo',
+      sameWorkspace: false,
+      createdAt: 2,
+      mention: '@[researcher](dsh-session:s2)',
+    }, '/home/user')
+    expect(subagentOtherCwd).toEqual({
+      value: '@[researcher](dsh-session:s2)',
+      label: 'Investigate API · researcher',
+      description: 'session · ~/other-repo',
+    })
+    expect(sessionMentionItem({
+      sessionId: SessionId('s3'),
+      label: 'Headless session',
+      sameWorkspace: false,
+      createdAt: 3,
+      mention: '@[Headless session](dsh-session:s3)',
+    })).toMatchObject({ label: 'Headless session', description: 'session' })
   })
 
   it('reads exact selected Host UTF-8 bytes and forwards cancellation without trusting Remote-local paths', async () => {

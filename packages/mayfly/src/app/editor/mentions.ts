@@ -1,10 +1,12 @@
 /**
- * Official-compatible file mention grammar, formatting, and Host file reads.
+ * Official-compatible file and session mention grammar, formatting, and Host file reads.
  * @module @ephemeral-ai/mayfly/app/editor/mentions
  */
 
-import type { FileReferenceCandidate } from '@deepseek-ai/dsh-api-remotes/client'
+import { homedir } from 'node:os'
+import type { FileReferenceCandidate, SessionReferenceMentionCandidate } from '@deepseek-ai/dsh-api-remotes/client'
 import type { MayflyAutocompleteItem } from '../../core/types.ts'
+import { shortenCwd } from '../../transcript/status-cwd-model.ts'
 import type { EditorFeatureSession, EditorHostFiles, EditorHostFileSnapshot } from './types.ts'
 
 /** Active `@` token at the editor cursor. */
@@ -45,6 +47,31 @@ export function mentionItem(candidate: FileReferenceCandidate, preserveQuote: bo
   return { value, label: candidate.kind === 'directory' ? `${candidate.path}/` : candidate.path }
 }
 
+/** Whether a completion value is a canonical `@[label](dsh-session:…)` session mention. */
+export function isSessionMention(token: string): boolean {
+  return token.startsWith('@[') && token.includes('](dsh-session:')
+}
+
+/** Shape one Host session candidate as a completion item whose canonical mention inserts verbatim. */
+export function sessionMentionItem(
+  candidate: SessionReferenceMentionCandidate,
+  home = homedir(),
+): MayflyAutocompleteItem {
+  const label = candidate.displayTitle !== undefined
+    && candidate.displayTitle !== ''
+    && candidate.displayTitle !== candidate.label
+    ? `${candidate.label} · ${candidate.displayTitle}`
+    : candidate.label
+  const location = !candidate.sameWorkspace && candidate.cwd !== undefined && candidate.cwd !== ''
+    ? shortenCwd(candidate.cwd, home)
+    : ''
+  return {
+    value: candidate.mention,
+    label,
+    description: location === '' ? 'session' : `session · ${location}`,
+  }
+}
+
 /** Extract the Host path from an accepted mention; it is never a local filesystem assertion. */
 export function mentionPath(token: string): string {
   const path = token.slice(1)
@@ -53,7 +80,7 @@ export function mentionPath(token: string): string {
   return path.endsWith(quote) && path.length > 1 ? path.slice(1, -1) : path.slice(1)
 }
 
-/** Apply a file or directory completion while preserving quoted directory drill-down. */
+/** Apply a file, directory, or session completion while preserving quoted directory drill-down. */
 export function applyMention(
   lines: string[],
   cursorLine: number,
@@ -64,10 +91,11 @@ export function applyMention(
   const line = lines[cursorLine] ?? ''
   const before = line.slice(0, Math.max(0, cursorCol - prefix.length))
   const after = line.slice(cursorCol)
-  const trailingQuote = prefix.startsWith('@"') && item.value.endsWith('"') && after.startsWith('"')
+  const session = isSessionMention(item.value)
+  const trailingQuote = !session && prefix.startsWith('@"') && item.value.endsWith('"') && after.startsWith('"')
     ? after.slice(1)
     : after
-  const directory = item.label.endsWith('/')
+  const directory = !session && item.label.endsWith('/')
   const suffix = directory ? '' : ' '
   const valueOffset = directory && item.value.endsWith('"') ? item.value.length - 1 : item.value.length
   return {

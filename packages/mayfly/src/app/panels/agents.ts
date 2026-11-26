@@ -17,6 +17,8 @@ import { remoteItemSummary, remoteViewList } from './view-items.ts'
 
 /** The list control of the panel. */
 export const AGENTS_VIEW_LIST_ID = 'agents-view'
+/** The interrupt action of the panel. */
+export const AGENTS_VIEW_INTERRUPT_ID = 'agents-view-interrupt'
 /** The stop action of the panel. */
 export const AGENTS_VIEW_STOP_ID = 'agents-view-stop'
 
@@ -111,6 +113,10 @@ function figuresOf(member: AgentMember, entry: ChildEntry | undefined, now: numb
 
 function rowOf(member: AgentMember, entry: ChildEntry | undefined, blocked: string | undefined, now: number, t: MayflyTranslate): MayflyListItem {
   const activity = activityOf(member, entry, t)
+  const unavailableActions = {
+    ...(isLive(member) ? {} : { [AGENTS_VIEW_INTERRUPT_ID]: t('Not running; there is nothing to interrupt') }),
+    ...(blocked === undefined ? {} : { [AGENTS_VIEW_STOP_ID]: blocked }),
+  }
   return {
     id: member.childId ?? member.callId,
     label: member.label,
@@ -121,7 +127,7 @@ function rowOf(member: AgentMember, entry: ChildEntry | undefined, blocked: stri
     ],
     right: figuresOf(member, entry, now),
     ...member.childId === undefined ? { disabled: true } : {},
-    ...blocked === undefined ? {} : { unavailableActions: { [AGENTS_VIEW_STOP_ID]: blocked } },
+    ...(Object.keys(unavailableActions).length === 0 ? {} : { unavailableActions }),
   }
 }
 
@@ -141,14 +147,24 @@ export function agentsPanel(members: readonly AgentMember[], tree: readonly Mayf
   const ordered = [...members.filter(isLive), ...members.filter(member => !isLive(member))]
   return remoteViewList(AGENTS_VIEW_LIST_ID, ordered.map(member => rowOf(member, entryOf(member), blockedText(entryOf(member), member), now, t)), ui.actions({
     id: 'agents-view-actions',
-    items: [{
-      id: AGENTS_VIEW_STOP_ID,
-      label: t('stop'),
-      hidden: true,
-      semantic: 'delete',
-      hintLabel: t('stop'),
-      selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID }],
-      confirm: { title: t('Stop selected subagent?'), detail: t('Its live Agent shuts down; the stored conversation stays browsable.'), confirmLabel: t('Stop'), tone: 'danger' },
-    }],
+    items: [
+      {
+        id: AGENTS_VIEW_INTERRUPT_ID,
+        key: 'i',
+        label: t('interrupt'),
+        hidden: true,
+        hintLabel: t('interrupt'),
+        selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID }],
+      },
+      {
+        id: AGENTS_VIEW_STOP_ID,
+        label: t('stop'),
+        hidden: true,
+        semantic: 'delete',
+        hintLabel: t('stop'),
+        selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID }],
+        confirm: { title: t('Stop selected subagent?'), detail: t('Its live Agent shuts down; the stored conversation stays browsable.'), confirmLabel: t('Stop'), tone: 'danger' },
+      },
+    ],
   }))
 }

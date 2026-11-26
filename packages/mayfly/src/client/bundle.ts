@@ -13,6 +13,8 @@ import { runInThisContext } from 'node:vm'
 import * as Cordis from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import * as GatewayClient from '@deepseek-ai/dsh-api-gateway/client'
+import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
+import remoteAccessRemote from '@deepseek-ai/dsh-api-remote-access/remote'
 import * as ClientStore from '@deepseek-ai/dsh-client-store'
 import * as zod from 'zod'
 
@@ -57,7 +59,35 @@ export async function loadClientPlugins(): Promise<{
     loadClientPlugin('@deepseek-ai/dsh-api-session-controller/client', '@deepseek-ai/dsh-api-session-controller'),
     loadClientPlugin('@deepseek-ai/dsh-api-workspace-controller/client', '@deepseek-ai/dsh-api-workspace-controller'),
   ])
-  return { remotes, fileUpload, sessions, workspaces }
+  return { remotes: withRemoteAccess(remotes), fileUpload, sessions, workspaces }
+}
+
+/**
+ * The api-remotes handoff followed by the generated `remoteAccess` face. The
+ * package's own Client entry also provides Web UI slots, so a headless Client
+ * mounts only the face and reads the stream itself.
+ */
+function withRemoteAccess(remotes: ClientPlugin): ClientPlugin {
+  return {
+    inject: [...new Set([...remotes.inject, 'remote'])],
+    async apply(ctx) {
+      const disposeRemotes = await remotes.apply(ctx)
+      const release = async (): Promise<void> => {
+        if (typeof disposeRemotes === 'function') await (disposeRemotes as () => unknown)()
+      }
+      let unmount: () => unknown
+      try {
+        unmount = await (ctx as Context & { readonly remote: ClientRemote }).remote.$mount(remoteAccessRemote)
+      } catch (error) {
+        await release()
+        throw error
+      }
+      return async () => {
+        await unmount()
+        await release()
+      }
+    },
+  }
 }
 
 async function loadClientPlugin(specifier: string, id: string): Promise<ClientPlugin> {

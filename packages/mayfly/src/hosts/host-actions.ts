@@ -6,6 +6,7 @@ import type {
   BeginSubmissionInput, ISessions, SessionFace, SessionReference, SessionSearchResultItem, SessionTarget,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PromptContentPart } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
   ClientRemote, ModelSelection, RemoteResult,
 } from '@deepseek-ai/dsh-api-remotes/client'
@@ -316,6 +317,17 @@ export class HostActions {
   listFileReferences(ref: SessionRef, query: string, signal?: AbortSignal): ReturnType<ClientRemote['fileReferences']['list']> {
     const client = this.host(ref.host)
     return this.using(ref, signal, () => client.remote.fileReferences.list(ref.sessionId, query, signal))
+  }
+
+  /** Search Host session mention candidates through the exact Session permission scope. */
+  listSessionReferences(ref: SessionRef, query: string, signal?: AbortSignal): ReturnType<ClientRemote['sessionReferenceResolver']['candidates']> {
+    const client = this.host(ref.host)
+    return this.using(ref, signal, () => client.remote.sessionReferenceResolver.candidates(ref.sessionId, query, signal))
+  }
+
+  /** Interrupt a running subagent's active turn without tearing down a continuable child. */
+  interruptSubagent(host: HostKey, childSessionId: SessionId): ReturnType<ClientRemote['subagents']['interruptByUser']> {
+    return this.host(host).remote.subagents.interruptByUser(childSessionId)
   }
 
   /**

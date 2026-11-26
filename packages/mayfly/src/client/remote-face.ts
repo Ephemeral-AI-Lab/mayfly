@@ -31,6 +31,7 @@ import type {} from '@deepseek-ai/dsh-plugin-market/types'
 import type {} from '@deepseek-ai/dsh-schedule/remote'
 import type {} from '@deepseek-ai/dsh-session-reference/remote'
 import type {} from '@deepseek-ai/dsh-subagent/remote'
+import type {} from '@deepseek-ai/dsh-user-questions/remote'
 import type {} from '@deepseek-ai/dsh-web/remote'
 
 export type { BundleInfo, ChangeResult, ManagementError } from '@deepseek-ai/dsh-plugin-manager/types'
