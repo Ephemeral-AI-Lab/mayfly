@@ -3,7 +3,13 @@ import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { HostKey, type HostClient, type HostConnectionState } from '../../src/client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../../src/app/features.ts'
 import { mountPlanFeature } from '../../src/app/features/plan.ts'
+import type { RemoteBrowserOptions } from '../../src/app/panels/browser.ts'
+import { MODE_LIST_ID } from '../../src/interaction/mode-model.ts'
+import type { MayflyUiActionEvent, MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
 import { flush, submissionFixture, wire } from './editor-feature-fixture.ts'
+
+const browserMock = vi.hoisted(() => ({ open: vi.fn() }))
+vi.mock('../../src/app/panels/browser.ts', () => ({ openRemoteBrowser: browserMock.open }))
 
 interface CommandDefinition {
   readonly name: string
@@ -21,7 +27,15 @@ interface KeymapBinding {
   handler(): void
 }
 
-function fixture(options: { readonly session?: boolean, readonly plan?: unknown, readonly access?: 'interactive' | 'resumable' | 'readonly' } = {}) {
+function fixture(options: {
+  readonly session?: boolean
+  readonly plan?: unknown
+  readonly access?: 'interactive' | 'resumable' | 'readonly'
+  readonly kind?: 'primary' | 'subagent' | 'btw'
+  readonly origin?: 'subagent'
+  readonly withEnsure?: boolean
+  readonly withOpenPermissions?: boolean
+} = {}) {
   let snapshot: unknown = options.plan
   const projectionListeners = new Set<() => void>()
   const unsubscribeProjection = vi.fn()
@@ -36,18 +50,48 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
     getSnapshot: vi.fn(() => snapshot),
     subscribe: subscribeProjection,
   }
-  const permissionsListeners = new Set<() => void>()
-  const permissionsProjection = { getSnapshot: () => ({ currentValue: 'custom' }), subscribe: (listener: () => void) => { permissionsListeners.add(listener); return () => { permissionsListeners.delete(listener) } } }
+  const makeExtraProjection = (initial: unknown) => {
+    let val = initial
+    const listeners = new Set<() => void>()
+    return {
+      getSnapshot: () => val,
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+      set: (next: unknown) => { val = next; for (const listener of listeners) listener() },
+      listeners,
+    }
+  }
+  const permissionsProjection = makeExtraProjection({ currentValue: 'default' })
+  const agentTeamProjection = makeExtraProjection({ enabled: false, tasks: [] })
+  const subagentProjection = makeExtraProjection(null)
+  const modelSelectionProjection = makeExtraProjection({ next: { provider: 'deepseek', model: 'chat' }, lastUsed: null })
   const events = new Map<string, Set<(...args: unknown[]) => void>>()
   const stateListeners = new Set<() => void>()
   let connection = 1
   let statusKind: HostConnectionState['status'] = 'connected'
   const permissionDetails = vi.fn(async (_request: unknown, _signal?: AbortSignal): Promise<unknown> => ({ ok: true, value: { yolo: false, specs: {} } }))
+  const permissionCatalog = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    value: {
+      defaultPreset: 'default',
+      defaultOptions: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }],
+      options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }],
+    },
+  }))
+  const setTeamEnabled = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ ok: true, value: undefined }))
   const executeNative = vi.fn(async (_id: unknown, _line: string, _attachments: readonly unknown[], _signal: AbortSignal): Promise<unknown> => ({ ok: true, value: { result: { kind: 'success' } } }))
   const client = {
     key: HostKey('local'),
+    sessions: options.origin === undefined ? undefined : {
+      list: {
+        getSnapshot: () => ({ byId: { 'session-1': { origin: options.origin } } }),
+        subscribe: () => () => {},
+      },
+    },
     state: { getSnapshot: () => ({ status: statusKind, generation: connection }), subscribe: vi.fn((listener: () => void) => { stateListeners.add(listener); return () => { stateListeners.delete(listener) } }) },
-    remote: { commands: { execute: executeNative },
+    remote: {
+      commands: { execute: executeNative },
+      agentTeams: { setEnabled: setTeamEnabled },
+      permissionPresets: { catalog: permissionCatalog },
       mayflyHost: { capabilities: async () => ({ ok: true, value: { features: ['permissionCatalogDetails'] } }), permissionCatalogDetails: permissionDetails },
       $on: (event: string, listener: (...args: unknown[]) => void) => {
         const listeners = events.get(event) ?? new Set<(...args: unknown[]) => void>()
@@ -57,14 +101,22 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
       },
     },
   } as unknown as HostClient
+  const faceOf = vi.fn((key: string) => {
+    if (key === 'permissions') return permissionsProjection
+    if (key === 'agentTeam') return agentTeamProjection
+    if (key === 'subagent') return subagentProjection
+    if (key === 'modelSelection') return modelSelectionProjection
+    return projection
+  })
   const selection: RemoteFeatureSelection = {
     access: options.access,
+    ...options.kind === undefined ? {} : { kind: options.kind },
     ref: { host: HostKey('local'), sessionId: SessionId('session-1') },
     client,
-    binding: { session: { command: executeNative, projections: { faceOf: vi.fn((key: string) => key === 'permissions' ? permissionsProjection : projection) } } },
+    binding: { session: { command: executeNative, projections: { faceOf } } },
   } as unknown as RemoteFeatureSelection
   let selected: RemoteFeatureSelection | undefined = options.session === false ? undefined : selection
-  let topology: (() => void) | undefined
+  const topologyListeners = new Set<() => void>()
   let clients: readonly HostClient[] = [client]
   let active: HostClient | undefined = client
   const hosts = {
@@ -72,10 +124,11 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
     active: () => active,
     current: vi.fn((): RemoteFeatureSelection | undefined => selected),
     subscribe: vi.fn((listener: () => void) => {
-      topology = listener
-      return () => {}
+      topologyListeners.add(listener)
+      return () => { topologyListeners.delete(listener) }
     }),
   }
+  const fireTopology = (): void => { for (const listener of [...topologyListeners]) listener() }
   const notice = { set: vi.fn() }
   const entries = new Map<string, CommandDefinition>()
   const unregisterCommand = vi.fn()
@@ -99,6 +152,22 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
     const dispose = callback()
     return () => { if (typeof dispose === 'function') dispose() }
   })
+  const focusOverlay = vi.fn(() => false)
+  const panels: Array<{ options: RemoteBrowserOptions, refresh: ReturnType<typeof vi.fn<() => void>>, close: ReturnType<typeof vi.fn<() => void>>, closed: boolean }> = []
+  browserMock.open.mockImplementation((_ctx: unknown, browserOptions: RemoteBrowserOptions) => {
+    const panel = {
+      options: browserOptions,
+      refresh: vi.fn(),
+      closed: false,
+      close: vi.fn(() => {
+        if (panel.closed) return
+        panel.closed = true
+        browserOptions.onClosed?.()
+      }),
+    }
+    panels.push(panel)
+    return panel
+  })
   const ctx = {
     effect,
     inject: vi.fn((_dependencies: readonly string[], callback: (scope: { mayflyLocale: typeof locale, effect: typeof effect }) => void) => {
@@ -106,14 +175,27 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
     }),
     get: vi.fn(() => undefined),
     mayflyLocale: locale,
+    mayflyOverlays: { focus: focusOverlay },
     mayflyStatus: { register: registerStatus },
     mayflyKeymap: { register: registerKeymap },
   }
   const localeListeners = new Set<() => void>()
   let pendingPlan: boolean | undefined = false
-  const startupPlan = { pending: () => pendingPlan, set: vi.fn((active: boolean) => { pendingPlan = active; topology?.() }) }
+  let pendingTeam = false
+  const startupPlan = { pending: () => pendingPlan, set: vi.fn((active: boolean) => { pendingPlan = active; fireTopology() }) }
+  const startupTeam = { pending: () => pendingTeam, set: vi.fn((enabled: boolean) => { pendingTeam = enabled; fireTopology() }) }
+  const ensureSession = vi.fn(async () => {
+    selected = selection
+    fireTopology()
+    return selection
+  })
+  const preparePrompt = vi.fn(async () => {})
+  const openPermissions = vi.fn(async () => {})
   const context = {
     startupPlan,
+    startupTeam,
+    ...options.withEnsure === false ? {} : { ensureSession, preparePrompt },
+    ...options.withOpenPermissions === false ? {} : { openPermissions },
     ctx,
     hosts,
     notice,
@@ -127,8 +209,6 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
     if (registered === undefined) throw new Error(`${name} was not registered`)
     return registered
   }
-  /** Fire the Host topology listener once, as an attach or selection commit does. */
-  const fireTopology = (): void => { topology!() }
   /** Publish a new plan snapshot through the projection subscription. */
   const emitPlan = (next: unknown): void => {
     snapshot = next
@@ -145,16 +225,29 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
     fireTopology()
   }
   const keymapBinding = (): KeymapBinding => registerKeymap.mock.calls[0]![0][0]!
+  const modeEventContext = (signal = new AbortController().signal): MayflyUiEventContext => ({
+    surfaceId: 'mayfly.mode', source: [], signal, revision: 1, operationId: 'action', report: vi.fn(),
+  })
+  const actMode = (selectedId: string, signal = new AbortController().signal) => {
+    const event: MayflyUiActionEvent = { kind: 'selection-accept', controlId: MODE_LIST_ID, selectedIds: [selectedId], pagePath: [] }
+    return panels.at(-1)!.options.action!(event, modeEventContext(signal))
+  }
   return {
     context,
     client,
     permissionDetails,
-    permissionsListeners,
+    permissionCatalog,
+    permissionsProjection,
+    permissionsListeners: permissionsProjection.listeners,
+    agentTeamProjection,
+    subagentProjection,
+    modelSelectionProjection,
+    setTeamEnabled,
     events,
     stateListeners,
     localeListeners,
     emitLocale: () => { for (const listener of localeListeners) listener() },
-    emitPermissions: () => { for (const listener of permissionsListeners) listener() },
+    emitPermissions: () => { permissionsProjection.set(permissionsProjection.getSnapshot()) },
     event: (name: string, ...args: unknown[]) => { for (const listener of events.get(name) ?? []) listener(...args) },
     reconnect: () => { connection += 1; statusKind = 'connected'; for (const listener of stateListeners) listener() },
     setConnection: (next: HostConnectionState['status'], bumpGeneration = false) => {
@@ -162,10 +255,18 @@ function fixture(options: { readonly session?: boolean, readonly plan?: unknown,
       statusKind = next
       for (const listener of stateListeners) listener()
     },
-    select: (next: RemoteFeatureSelection | undefined) => { selected = next; topology?.() },
-    hosts: (next: readonly HostClient[], nextActive?: HostClient) => { clients = next; active = nextActive; topology?.() },
+    select: (next: RemoteFeatureSelection | undefined) => { selected = next; fireTopology() },
+    hosts: (next: readonly HostClient[], nextActive?: HostClient) => { clients = next; active = nextActive; fireTopology() },
     startupPlan,
-    clearPending: () => { pendingPlan = undefined; topology?.() },
+    startupTeam,
+    ensureSession,
+    preparePrompt,
+    openPermissions,
+    focusOverlay,
+    panels,
+    actMode,
+    modeEventContext,
+    clearPending: () => { pendingPlan = undefined; fireTopology() },
     command,
     keymapBinding,
     executeNative,
@@ -297,55 +398,81 @@ describe('mountPlanFeature', () => {
     dispose()
   })
 
-  it('refuses readonly /plan, /mode and Shift+Tab writes without changing startup intent', async () => {
+  it('refuses readonly /plan and Shift+Tab writes and opens readonly /mode without changing startup intent', async () => {
     const f = fixture({ access: 'readonly', plan: { active: false, pending: false } })
     const dispose = mountPlanFeature(f.context)
     await f.command('plan').execute('')
     await f.command('plan').execute('off')
     await f.command('plan').execute('message')
-    await f.command('mode').execute('')
     f.keymapBinding().handler()
     await flush()
     expect(f.executeNative).not.toHaveBeenCalled()
     expect(f.startupPlan.set).not.toHaveBeenCalled()
     expect(f.notice.set).toHaveBeenLastCalledWith('This conversation is read-only', 'error')
-    dispose()
-  })
-  it.each(['investigate', 'OFF', 'off extra'])('runs the actual sessionless /plan %s parser without creating or prompting a Session', async input => {
-    const f = fixture({ session: false })
-    const dispose = mountPlanFeature(f.context)
-    const create = vi.fn(async () => wire().selected)
-    const editor = submissionFixture(undefined, create)
-    editor.local.list = () => [{ name: 'plan', description: f.command('plan').description }]
-    editor.local.execute = async invocation => { await f.command('plan').execute(invocation.rawInput, invocation.signal); return { kind: 'success' } }
-    editor.enter(`/plan ${input}`); await flush()
-    expect(create).not.toHaveBeenCalled()
-    expect(f.executeNative).not.toHaveBeenCalled()
-    expect(f.startupPlan.set).not.toHaveBeenCalled()
-    expect(editor.editor.getText()).toBe('')
-    expect(editor.feedback).toEqual([{ text: 'Send a message first: /plan with a message needs a session', severity: 'error' }])
+    await f.command('mode').execute('')
+    expect(f.panels).toHaveLength(1)
+    expect(JSON.stringify(f.panels[0]!.options.view())).toContain('This conversation is read-only')
+    expect(await f.actMode('plan')).toEqual({ kind: 'failed', message: 'This conversation is read-only' })
     dispose()
   })
 
-  it.each(['plan', 'mode'] as const)('reports the actual native %s returned outcome with its reference feedback path', async command => {
+  it.each(['investigate', 'OFF', 'off extra'])('auto-creates a session on sessionless /plan %s via ensureSession while refusing when un-wired', async input => {
+    const unwired = fixture({ session: false, withEnsure: false })
+    const disposeUnwired = mountPlanFeature(unwired.context)
+    await expect(unwired.command('plan').execute(input)).rejects.toThrow('Send a message first: /plan with a message needs a session')
+    disposeUnwired()
+
+    const f = fixture({ session: false })
+    const dispose = mountPlanFeature(f.context)
+    await f.command('plan').execute(input)
+    expect(f.ensureSession).toHaveBeenCalledOnce()
+    expect(f.preparePrompt).toHaveBeenCalledExactlyOnceWith(f.selection, expect.any(AbortSignal), 'plan')
+    expect(f.executeNative).toHaveBeenCalledExactlyOnceWith(f.selection.ref.sessionId, `/plan ${input}`, [], expect.any(AbortSignal))
+    dispose()
+
+    // Editor submit keeps bare /plan and /plan off sessionless
+    const f2 = fixture({ session: false })
+    const dispose2 = mountPlanFeature(f2.context)
+    const create = vi.fn(async () => wire().selected)
+    const editor = submissionFixture(undefined, create)
+    editor.local.list = () => [{ name: 'plan', description: f2.command('plan').description }]
+    editor.local.execute = async invocation => { await f2.command('plan').execute(invocation.rawInput, invocation.signal); return { kind: 'success' } }
+    editor.enter('/plan'); await flush()
+    editor.enter('/plan off'); await flush()
+    expect(create).not.toHaveBeenCalled()
+    expect(f2.executeNative).not.toHaveBeenCalled()
+    expect(f2.startupPlan.pending()).toBe(false)
+    dispose2()
+  })
+
+  it('reports the actual native Shift+Tab and /plan returned outcomes with their reference feedback paths', async () => {
     const f = fixture({ plan: { active: false, pending: false } })
     const dispose = mountPlanFeature(f.context)
     for (const kind of ['success', 'error'] as const) {
       f.executeNative.mockResolvedValueOnce({ ok: true, value: { result: { kind, text: 'native plan outcome' } } })
-      await f.command(command).execute('')
-      expect(f.notice.set).toHaveBeenLastCalledWith('native plan outcome', kind === 'error' ? 'error' : command === 'mode' ? 'success' : 'info')
+      await f.command('plan').execute('')
+      expect(f.notice.set).toHaveBeenLastCalledWith('native plan outcome', kind === 'error' ? 'error' : 'info')
+      f.executeNative.mockResolvedValueOnce({ ok: true, value: { result: { kind, text: 'native key outcome' } } })
+      f.keymapBinding().handler()
+      await flush()
+      expect(f.notice.set).toHaveBeenLastCalledWith('native key outcome', kind === 'error' ? 'error' : 'success')
     }
     f.executeNative.mockResolvedValueOnce({ ok: true, value: undefined })
-    await f.command(command).execute('')
-    expect(f.notice.set).toHaveBeenLastCalledWith(command === 'mode' ? 'mode command is unavailable: /plan' : 'plan mode is unavailable', 'error')
+    await f.command('plan').execute('')
+    expect(f.notice.set).toHaveBeenLastCalledWith('plan mode is unavailable', 'error')
+    f.executeNative.mockResolvedValueOnce({ ok: true, value: undefined })
+    f.keymapBinding().handler()
+    await flush()
+    expect(f.notice.set).toHaveBeenLastCalledWith('mode command is unavailable: /plan', 'error')
     dispose()
   })
 
-  it('enables plan intent when App has not supplied a previous choice', async () => {
+  it('enables plan intent via Shift+Tab when App has not supplied a previous choice', async () => {
     const f = fixture({ session: false })
     f.clearPending()
     const dispose = mountPlanFeature(f.context)
-    await f.command('mode').execute('')
+    f.keymapBinding().handler()
+    await flush()
     expect(f.startupPlan.pending()).toBe(true)
     dispose()
   })
@@ -398,13 +525,13 @@ describe('mountPlanFeature', () => {
     const f = fixture()
     const dispose = mountPlanFeature(f.context)
     expect([...f.entries.keys()]).toEqual(['plan', 'mode'])
-    expect(f.command('plan')).toMatchObject({ description: 'Enter or leave plan mode for the next session', scope: 'sessionless', input: { hint: '[off]' } })
-    expect(f.command('mode')).toMatchObject({ description: 'Toggle plan mode (same as Shift+Tab)', scope: 'sessionless' })
+    expect(f.command('plan')).toMatchObject({ description: 'Enter or leave plan mode for the next session', scope: 'sessionless', input: { hint: '[off|message]' } })
+    expect(f.command('mode')).toMatchObject({ description: 'Switch plan mode, agent team, or permissions', scope: 'sessionless' })
     expect(f.command('mode').input).toBeUndefined()
     expect(f.registerKeymap).toHaveBeenCalledOnce()
     expect(f.keymapBinding()).toMatchObject({ id: 'mayfly.interaction.cycle-mode', keys: ['shift+tab'], scope: 'editor', description: 'Toggle plan mode' })
     expect(f.registerStatus).toHaveBeenCalledExactlyOnceWith({ id: 'mayfly.status.mode', priority: 2 }, null)
-    const [namespace, catalog] = f.locale.register.mock.calls[0] as unknown as [string, { readonly en: Readonly<Record<string, string>>, readonly zh: Readonly<Record<string, string>> }]
+    const [namespace, catalog] = (f.locale.register.mock.calls as unknown as [string, { readonly en: Readonly<Record<string, string>>, readonly zh: Readonly<Record<string, string>> }][]).find(([ns]) => ns === 'remote-plan')!
     expect(namespace).toBe('remote-plan')
     expect(Object.keys(catalog.en).sort()).toEqual(Object.keys(catalog.zh).sort())
     expect(catalog.zh['Plan mode on for the next session']).toBe('下一个会话将进入计划模式')
@@ -428,12 +555,14 @@ describe('mountPlanFeature', () => {
     dispose()
   })
 
-  it('cycles only /mode and Shift+Tab from native active/pending facts', async () => {
+  it('cycles Shift+Tab from native active/pending facts', async () => {
     const f = fixture({ plan: { active: true, pending: false } })
     const dispose = mountPlanFeature(f.context)
-    await f.command('mode').execute('')
+    f.keymapBinding().handler()
+    await flush()
     f.emitPlan({ active: true, pending: true })
-    await f.command('mode').execute('')
+    f.keymapBinding().handler()
+    await flush()
     f.emitPlan({ active: false, pending: false })
     f.keymapBinding().handler()
     await vi.waitFor(() => { expect(f.executeNative).toHaveBeenCalledTimes(3) })
@@ -449,16 +578,16 @@ describe('mountPlanFeature', () => {
     expect(f.startupPlan.pending()).toBe(true)
     expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan…', tone: 'accent' })
     expect(f.notice.set).toHaveBeenLastCalledWith('Plan mode on for the next session', 'info')
-    await f.command('mode').execute('')
+    f.keymapBinding().handler()
+    await flush()
     expect(f.startupPlan.pending()).toBe(false)
     expect(f.status.set).toHaveBeenLastCalledWith(null)
     f.keymapBinding().handler()
+    await flush()
     expect(f.startupPlan.pending()).toBe(true)
     await f.command('plan').execute('off')
     expect(f.startupPlan.pending()).toBe(false)
     expect(f.notice.set).toHaveBeenLastCalledWith('Plan mode off for the next session', 'info')
-    await expect(f.command('plan').execute('a task')).rejects.toThrow('Send a message first: /plan with a message needs a session')
-    expect(f.executeNative).not.toHaveBeenCalled()
     dispose()
   })
 
@@ -484,7 +613,8 @@ describe('mountPlanFeature', () => {
     releaseStartup()
     const f = fixture()
     const dispose = mountPlanFeature(f.context)
-    await f.command('mode').execute('')
+    f.keymapBinding().handler()
+    await flush()
     expect(f.notice.set).toHaveBeenCalledWith('plan mode is unavailable', 'error')
     expect(f.executeNative).not.toHaveBeenCalled()
     dispose()
@@ -577,5 +707,219 @@ describe('mountPlanFeature', () => {
     expect(f.permissionDetails).toHaveBeenCalledTimes(2)
     expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'yolo', tone: 'warning' })
     dispose()
+  })
+
+  it('opens sessionless /mode quick-switcher for Plan, startupTeam, and Permissions picker', async () => {
+    const f = fixture({ session: false })
+    f.permissionDetails.mockResolvedValue({ ok: true, value: { yolo: true, specs: {} } })
+    const dispose = mountPlanFeature(f.context)
+    await f.command('mode').execute('')
+    await flush()
+    expect(f.panels).toHaveLength(1)
+    expect(f.panels[0]!.options.id).toBe('mayfly.mode')
+    expect(f.panels[0]!.options.scope).toEqual({ kind: 'app', targetId: 'mayfly.mode' })
+    const view1 = JSON.stringify(f.panels[0]!.options.view())
+    expect(view1).toContain('Next session modes')
+    expect(view1).toContain('Default · yolo')
+    expect(view1).not.toContain('Disable agent teamwork?')
+
+    // Focuses existing open panel instead of opening a duplicate
+    f.focusOverlay.mockReturnValueOnce(true)
+    await f.command('mode').execute('')
+    expect(f.panels).toHaveLength(1)
+
+    // Toggle Plan mode (startupPlan)
+    expect(await f.actMode('plan')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Plan mode on for the next session' },
+    })
+    expect(f.startupPlan.pending()).toBe(true)
+    expect(JSON.stringify(f.panels[0]!.options.view())).toContain('pending')
+
+    // Toggle Agent team (startupTeam)
+    expect(await f.actMode('team')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Agent teamwork on for the next session' },
+    })
+    expect(f.startupTeam.pending()).toBe(true)
+
+    // Open Permissions closes /mode first and opens /permissions
+    expect(await f.actMode('permissions')).toEqual({ kind: 'completed' })
+    expect(f.panels[0]!.closed).toBe(true)
+    expect(f.openPermissions).toHaveBeenCalledOnce()
+
+    // Reopening sessionlessly and attaching a Session closes stale sessionless overlay
+    await f.command('mode').execute('')
+    expect(f.panels).toHaveLength(2)
+    f.attach()
+    expect(f.panels[1]!.closed).toBe(true)
+    dispose()
+  })
+
+  it('opens active-session /mode with Plan, root-only Team with Web confirm, and error/stale fences', async () => {
+    const f = fixture({ plan: { active: false, pending: false } })
+    const dispose = mountPlanFeature(f.context)
+    await f.command('mode').execute('')
+    await flush()
+    expect(f.panels[0]!.options.scope).toEqual({ kind: 'session', sessionId: 'session-1' })
+
+    // Plan native toggle + fallback success text + refusal + transport rejection
+    f.executeNative.mockResolvedValueOnce({ ok: true, value: { result: { kind: 'success' } } })
+    expect(await f.actMode('plan')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Plan mode enabled' },
+    })
+    f.executeNative.mockResolvedValueOnce({ ok: false, error: { message: 'plan denied' } })
+    expect(await f.actMode('plan')).toEqual({ kind: 'failed', message: 'plan denied' })
+    f.executeNative.mockResolvedValueOnce({ ok: true, value: undefined })
+    expect(await f.actMode('plan')).toEqual({ kind: 'failed', message: 'mode command is unavailable: /plan' })
+    f.executeNative.mockResolvedValueOnce({ ok: true, value: { result: { kind: 'error', text: 'bad state' } } })
+    expect(await f.actMode('plan')).toEqual({ kind: 'failed', message: 'bad state' })
+    f.executeNative.mockRejectedValueOnce(new Error('offline'))
+    expect(await f.actMode('plan')).toEqual({ kind: 'failed', message: 'offline' })
+
+    // Team toggle on root session + confirmDisable when lastUsed != null + error handling
+    expect(await f.actMode('team')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Agent teamwork enabled' },
+    })
+    expect(f.setTeamEnabled).toHaveBeenCalledWith(f.selection.ref.sessionId, true, expect.any(AbortSignal))
+    f.agentTeamProjection.set({ enabled: true, tasks: [] })
+    f.modelSelectionProjection.set({ next: { provider: 'deepseek', model: 'chat' }, lastUsed: { provider: 'deepseek', model: 'chat' } })
+    expect(JSON.stringify(f.panels[0]!.options.view())).toContain('Disable agent teamwork?')
+    f.setTeamEnabled.mockRejectedValueOnce(new Error('team write failed'))
+    expect(await f.actMode('team')).toEqual({ kind: 'failed', message: 'team write failed' })
+
+    // Non-root session disables Agent team and refuses forged accept
+    f.subagentProjection.set({ mode: 'continuable', seq: 1 })
+    expect(JSON.stringify(f.panels[0]!.options.view())).toContain('Team mode can only be configured on a root session')
+    expect(await f.actMode('team')).toEqual({ kind: 'failed', message: 'Team mode can only be configured on a root session' })
+
+    // Reconnect/stale fences in-flight mode write and closes /mode cleanly
+    f.subagentProjection.set(null)
+    const gate = Promise.withResolvers<unknown>()
+    f.setTeamEnabled.mockReturnValueOnce(gate.promise)
+    const pending = f.actMode('team')
+    f.reconnect()
+    gate.resolve({ ok: true, value: undefined })
+    expect(await pending).toEqual({ kind: 'cancelled', dismiss: true })
+    expect(f.panels[0]!.closed).toBe(true)
+
+    // Pre-aborted caller signal never opens
+    await f.command('mode').execute('', AbortSignal.abort())
+    expect(f.panels).toHaveLength(1)
+    dispose()
+
+    // Handles custom preset, absent startup seams, absent permissions opener, and openPermissions failure
+    const bare = fixture({ session: false, withOpenPermissions: false })
+    delete (bare.context as { startupPlan?: unknown }).startupPlan
+    delete (bare.context as { startupTeam?: unknown }).startupTeam
+    const stopBare = mountPlanFeature(bare.context)
+    await bare.command('mode').execute('')
+    await flush()
+    expect(await bare.actMode('plan')).toEqual({ kind: 'failed', message: 'plan mode is unavailable' })
+    expect(await bare.actMode('team')).toEqual({ kind: 'failed', message: 'Team mode is unavailable' })
+    expect(await bare.actMode('permissions')).toEqual({ kind: 'failed', message: 'Permissions picker is unavailable' })
+    stopBare()
+
+    const failing = fixture({ plan: { active: false, pending: false } })
+    failing.permissionsProjection.set({ currentValue: 'custom' })
+    failing.openPermissions.mockRejectedValueOnce(new Error('permissions unavailable'))
+    const stopFailing = mountPlanFeature(failing.context)
+    await failing.command('mode').execute('')
+    await flush()
+    expect(JSON.stringify(failing.panels[0]!.options.view())).toContain('Custom')
+    expect(await failing.actMode('permissions')).toEqual({ kind: 'completed' })
+    expect(failing.notice.set).toHaveBeenLastCalledWith('permissions unavailable', 'error')
+    stopFailing()
+
+    // Live /mode subscription updates, non-selection / empty / unknown actions, aborted plan write,
+    // and ensureSession selection race in /plan <message>
+    const sub = fixture({ plan: { active: false, pending: false } })
+    Object.assign(sub.client, { sessions: { list: { getSnapshot: () => ({ byId: { 'session-1': {} } }), subscribe: (fn: () => void) => { sub.stateListeners.add(fn); return () => { sub.stateListeners.delete(fn) } } } } })
+    const stopSub = mountPlanFeature(sub.context)
+    await sub.command('mode').execute('')
+    await flush()
+    sub.emitLocale()
+    sub.event('permission-presets/catalog-changed')
+    for (const ns of ['other', 'permission', 'shell', 'approval']) sub.event('settings/document-updated', ns, 2)
+    sub.permissionsProjection.set({ currentValue: 'custom-unknown' })
+    sub.permissionDetails.mockResolvedValue({ ok: true, value: { yolo: true, specs: {} } })
+    Object.assign(sub.client.remote, { permissionPresets: {} })
+    sub.setConnection('connected', false)
+    await flush()
+    expect(JSON.stringify(sub.panels[0]!.options.view())).toContain('custom-unknown')
+    sub.emitPlan({ active: true, pending: false })
+    sub.agentTeamProjection.set({ enabled: true, tasks: [] })
+    sub.modelSelectionProjection.set({ next: { provider: 'deepseek', model: 'chat' }, lastUsed: null })
+    expect(sub.panels[0]!.refresh).toHaveBeenCalled()
+
+    // No-op events inside mode panel + error without text + pending plan off + team abort reject
+    expect(await sub.panels[0]!.options.action!({ kind: 'completion-dismiss', controlId: MODE_LIST_ID, pagePath: [] }, sub.modeEventContext())).toEqual({ kind: 'completed' })
+    expect(await sub.panels[0]!.options.action!({ kind: 'selection-accept', controlId: MODE_LIST_ID, selectedIds: [], pagePath: [] }, sub.modeEventContext())).toEqual({ kind: 'completed' })
+    expect(await sub.actMode('unknown')).toEqual({ kind: 'completed' })
+
+    sub.emitPlan({ active: false, pending: true })
+    sub.executeNative.mockResolvedValueOnce({ ok: true, value: { result: { kind: 'error' } } })
+    expect(await sub.actMode('plan')).toEqual({ kind: 'failed', message: 'plan mode is unavailable' })
+    expect(sub.executeNative).toHaveBeenLastCalledWith(sub.selection.ref.sessionId, '/plan off', [], expect.any(AbortSignal))
+    sub.executeNative.mockResolvedValueOnce({ ok: true, value: { result: { kind: 'success' } } })
+    expect(await sub.actMode('plan')).toEqual({ kind: 'completed', feedback: { severity: 'success', message: 'Plan mode disabled' } })
+
+    // Aborted plan and team actions during await -> cancelled
+    const planGate = Promise.withResolvers<unknown>()
+    sub.executeNative.mockReturnValueOnce(planGate.promise)
+    const abortPlan = sub.actMode('plan')
+    sub.reconnect()
+    planGate.reject(new Error('late error'))
+    expect(await abortPlan).toEqual({ kind: 'cancelled', dismiss: true })
+    stopSub()
+
+    // Readonly, missing plan snapshot, rejected team after reconnect, and synchronous close on open
+    const ro = fixture({ access: 'readonly', plan: undefined })
+    const stopRo = mountPlanFeature(ro.context)
+    await ro.command('mode').execute('')
+    await flush()
+    expect(await ro.actMode('plan')).toEqual({ kind: 'failed', message: 'This conversation is read-only' })
+    stopRo()
+
+    const noPlan = fixture({ plan: undefined })
+    noPlan.setConnection('connecting', false)
+    const stopNoPlan = mountPlanFeature(noPlan.context)
+    await noPlan.command('mode').execute('')
+    await flush()
+    expect(await noPlan.actMode('plan')).toEqual({ kind: 'failed', message: 'plan mode is unavailable' })
+    const teamGate = Promise.withResolvers<unknown>()
+    noPlan.setTeamEnabled.mockReturnValueOnce(teamGate.promise)
+    const abortTeam = noPlan.actMode('team')
+    noPlan.reconnect()
+    teamGate.reject(new Error('late team err'))
+    expect(await abortTeam).toEqual({ kind: 'cancelled', dismiss: true })
+    stopNoPlan()
+
+    // Synchronous close inside openRemoteBrowser returns cleanly without subscribing
+    const syncClose = fixture({ plan: { active: false, pending: false } })
+    const origOpen = browserMock.open.getMockImplementation()!
+    browserMock.open.mockImplementationOnce((ctxArg: unknown, opts: RemoteBrowserOptions) => {
+      const p = origOpen(ctxArg, opts)
+      p.close()
+      return p
+    })
+    const stopSync = mountPlanFeature(syncClose.context)
+    await syncClose.command('mode').execute('')
+    expect(syncClose.panels[0]!.closed).toBe(true)
+    stopSync()
+
+    // Cancelled ensureSession on sessionless /plan <message> returns early before preparePrompt / executeNative
+    const raced = fixture({ session: false })
+    const raceGate = Promise.withResolvers<RemoteFeatureSelection>()
+    raced.ensureSession.mockReturnValueOnce(raceGate.promise)
+    const stopRace = mountPlanFeature(raced.context)
+    const pendingCmd = raced.command('plan').execute('build')
+    raceGate.resolve(raced.selection)
+    await pendingCmd
+    expect(raced.preparePrompt).not.toHaveBeenCalled()
+    expect(raced.executeNative).not.toHaveBeenCalled()
+    stopRace()
   })
 })

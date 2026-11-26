@@ -78,7 +78,8 @@ const wiring = vi.hoisted(() => ({
   keyNotices: { report: vi.fn(), clearAll: vi.fn(), dispose: vi.fn() },
   getModelCatalog: vi.fn(), setVisible: vi.fn(), present: vi.fn(), close: vi.fn(), closeChild: vi.fn(), retainOnly: vi.fn(), showPrimary: vi.fn(),
   openChild: vi.fn(async () => {}), openBtw: vi.fn(async () => {}), subagentAddress: vi.fn(),
-  selectOrCreate: vi.fn(async () => {}), sessionsOpen: vi.fn(),
+  selectOrCreate: vi.fn(async () => {}), ensureSession: vi.fn(async () => undefined as unknown as SessionRef), preparePrompt: vi.fn(async () => {}),
+  configExecute: vi.fn(async () => true), startupTeam: { pending: () => false, set: vi.fn() }, sessionsOpen: vi.fn(),
   suspend: vi.fn(async (run: () => Promise<unknown>) => run()),
   settingsSuspend: undefined as ((run: () => Promise<unknown>) => Promise<unknown>) | undefined,
   focus: vi.fn(), setText: vi.fn(), leaveViews: vi.fn(), handleInput: vi.fn(() => false), autocomplete: vi.fn(() => false),
@@ -98,7 +99,8 @@ vi.mock('../../src/app/app.ts', () => ({ RemoteApp: class {
         detach: vi.fn(async () => {}),
       },
       attach: vi.fn(async () => {}), execute: wiring.execute, cancel: vi.fn(async () => {}), dispose: vi.fn(),
-      selectOrCreate: wiring.selectOrCreate, subscribeTopology: (listener: () => void) => { wiring.topologies.add(listener); return () => wiring.topologies.delete(listener) },
+      selectOrCreate: wiring.selectOrCreate, ensureSession: wiring.ensureSession, preparePrompt: wiring.preparePrompt,
+      startupTeam: wiring.startupTeam, subscribeTopology: (listener: () => void) => { wiring.topologies.add(listener); return () => wiring.topologies.delete(listener) },
     }
   }
 } }))
@@ -170,7 +172,7 @@ vi.mock('../../src/app/features.ts', () => ({ mountRemoteFeatures: vi.fn((option
   return { context: options, commands: { list: wiring.commandList }, dispose: vi.fn() }
 }) }))
 vi.mock('../../src/app/features/commands.ts', () => ({ mergeRemoteFeatureCommandSources: vi.fn(() => ({ list: wiring.commandList })) }))
-vi.mock('../../src/app/configuration-composition.ts', () => ({ mountRemoteConfigurationComposition: vi.fn(() => ({ commands: [], dispose: vi.fn() })), mayflyVersion: () => '0.1.4-rc.2' }))
+vi.mock('../../src/app/configuration-composition.ts', () => ({ mountRemoteConfigurationComposition: vi.fn(() => ({ commands: { execute: wiring.configExecute }, dispose: vi.fn() })), mayflyVersion: () => '0.1.4-rc.2' }))
 vi.mock('../../src/app/features/settings-editor.ts', () => ({ createRemoteSettingsEditor: vi.fn((options: { suspend: typeof wiring.settingsSuspend }) => { wiring.settingsSuspend = options.suspend; return vi.fn() }) }))
 vi.mock('../../src/app/operations-composition.ts', () => ({ mountRemoteOperationsComposition: vi.fn((_context: RemoteFeatureContext, options: RemoteOperationsCompositionOptions) => {
   wiring.operations = options
@@ -541,6 +543,15 @@ describe('standalone Remote runtime wiring', () => {
     for (const listener of wiring.topologies) listener()
     expect(wiring.closeChild).toHaveBeenCalledWith(child)
     expect(wiring.sessions!.home!(client)).toBe('/host/home'); expect(wiring.sessions!.directory!()).toBe('/local/workspace')
+    expect(wiring.operations!.cwd!()).toBe('/local/workspace')
+    wiring.ensureSession.mockResolvedValueOnce(ref)
+    await expect(wiring.features!.ensureSession!()).resolves.toMatchObject({ ref })
+    wiring.ensureSession.mockResolvedValueOnce({ host: HostKey('other'), sessionId: SessionId('stale') })
+    await expect(wiring.features!.ensureSession!()).rejects.toThrow('superseded')
+    await wiring.features!.preparePrompt!(selected()!, new AbortController().signal, 'plan')
+    expect(wiring.preparePrompt).toHaveBeenCalledWith(ref, expect.any(AbortSignal), 'plan')
+    await wiring.features!.openPermissions!()
+    expect(wiring.configExecute).toHaveBeenCalledWith('permissions', '', expect.any(AbortSignal))
     await wiring.sessions!.openChild!(client, { native: 'address' } as never, new AbortController().signal)
     expect(wiring.openChild).toHaveBeenCalled()
     const run = vi.fn(async () => 'edited'); await wiring.settingsSuspend!(run); expect(wiring.suspend).toHaveBeenCalledWith(run)

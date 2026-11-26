@@ -303,7 +303,18 @@ export class RemoteModelsController extends RemoteFeatureController {
   }
 
   private teamToggleFacts(selection: RemoteFeatureSelection | undefined) {
-    if (selection === undefined || selection.access === 'readonly') return undefined
+    const t = this.teamT
+    if (selection === undefined) {
+      if (this.context.startupTeam === undefined) return undefined
+      const enabled = this.context.startupTeam.pending()
+      return {
+        enabled,
+        label: t(enabled ? 'Turn team mode off' : 'Turn team mode on'),
+        hintLabel: t('team mode'),
+        badge: `${t('Agent teamwork')}: ${t(enabled ? 'on' : 'off')}`,
+      }
+    }
+    if (selection.access === 'readonly') return undefined
     const projections = selection.binding.session.projections
     const origin = selection.client.sessions?.list?.getSnapshot().byId[selection.ref.sessionId]?.origin
     const mode = teamModeFacts({
@@ -314,7 +325,6 @@ export class RemoteModelsController extends RemoteFeatureController {
       modelSelection: projections.faceOf('modelSelection').getSnapshot(),
     })
     if (!mode.root) return undefined
-    const t = this.teamT
     return {
       enabled: mode.enabled,
       label: t(mode.enabled ? 'Turn team mode off' : 'Turn team mode on'),
@@ -328,7 +338,21 @@ export class RemoteModelsController extends RemoteFeatureController {
     const signal = caller === undefined ? target.operation.signal : AbortSignal.any([target.operation.signal, caller])
     const valid = (): boolean => target.operation.valid() && !signal.aborted
     const t = this.teamT
-    if (!valid() || target.selection === undefined) return { kind: 'cancelled', dismiss: true }
+    if (!valid()) return { kind: 'cancelled', dismiss: true }
+    if (target.selection === undefined) {
+      if (this.context.startupTeam === undefined || this.context.hosts.current() !== undefined) {
+        return { kind: 'cancelled', dismiss: true }
+      }
+      const desired = !this.context.startupTeam.pending()
+      this.context.startupTeam.set(desired)
+      return {
+        kind: 'completed',
+        feedback: {
+          severity: 'success',
+          message: t(desired ? 'Agent teamwork on for the next session' : 'Agent teamwork off for the next session'),
+        },
+      }
+    }
     try {
       target.operation.assertWritable()
       const projections = target.selection.binding.session.projections
@@ -419,6 +443,10 @@ export class RemoteModelsController extends RemoteFeatureController {
           if (target.operation.valid()) panel.refresh()
         }))
       }
+    } else if (this.context.startupTeam !== undefined) {
+      target.operation.onDispose(this.context.hosts.subscribe(() => {
+        if (target.operation.valid() && this.context.hosts.current() === undefined) panel.refresh()
+      }))
     }
   }
 }

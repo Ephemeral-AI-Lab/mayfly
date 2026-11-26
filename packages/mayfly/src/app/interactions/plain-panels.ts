@@ -17,10 +17,17 @@ import type { RemoteContextPanelSource } from '../session-information.ts'
 
 export type { RemoteCommandDescriptor } from '../command-catalog.ts'
 
+/** Attached Host fallback shown when `/host-status` runs before any Session exists. */
+export interface RemoteHostStatusContext {
+  readonly host?: string | undefined
+  readonly status?: string | undefined
+  readonly directory?: string | undefined
+}
+
 /** Panel operations consumed by the command router. */
 export interface RemoteAppPanels {
   showHelp(commands: readonly RemoteCommandDescriptor[]): void
-  showStatus(facts: RemotePresentationFacts): void
+  showStatus(facts: RemotePresentationFacts, host?: RemoteHostStatusContext): void
   showContext(source: RemoteContextPanelSource): void
   showRewind?(candidates: readonly RewindCandidate[], choose: (seq: number) => Promise<void>, isCurrent: () => boolean, subscribe: (invalidate: () => void) => () => void): void
   showRename(title: string, save: (title: string) => Promise<void>, isCurrent: () => boolean, subscribe: (invalidate: () => void) => () => void): void
@@ -66,13 +73,15 @@ export class RemotePlainPanels implements RemoteAppPanels {
     ], this.t))
   }
 
-  showStatus(facts: RemotePresentationFacts): void {
+  showStatus(facts: RemotePresentationFacts, host?: RemoteHostStatusContext): void {
     const context = facts.contextTokens <= 0 ? this.t('no usage yet') : facts.contextWindow === undefined
       ? `${formatTokens(facts.contextTokens)} tokens`
       : `${contextPercent(facts.contextTokens, facts.contextWindow)}% (${formatTokens(facts.contextTokens)}/${formatTokens(facts.contextWindow)})`
+    const hostName = facts.ref?.host ?? host?.host ?? 'none'
+    const hostLine = host?.status === undefined ? hostName : `${hostName} (${host.status})`
     this.open('status', () => panel({ title: this.t('Session status'), escapeLabel: 'close', body: ui.text([
-      `Host: ${facts.ref?.host ?? 'none'}`, `Session: ${facts.ref?.sessionId ?? 'none'}`,
-      `Directory: ${facts.cwd || 'unknown'}`, `Model: ${facts.model ?? 'default'} · ${facts.provider ?? 'default'}`,
+      `Host: ${hostLine}`, `Session: ${facts.ref?.sessionId ?? '(none)'}`,
+      `Directory: ${facts.cwd || host?.directory || 'unknown'}`, `Model: ${facts.model ?? 'default'} · ${facts.provider ?? 'default'}`,
       `Context: ${context}`, `State: ${facts.active ? facts.phase : 'idle'}`,
       ...facts.title === undefined ? [] : [`Title: ${facts.title}`],
     ].join('\n')) }))

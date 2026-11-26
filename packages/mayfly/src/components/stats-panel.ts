@@ -119,6 +119,8 @@ export interface StatsFacts {
   readonly title: string
   readonly activeTab: string
   readonly tabs: { readonly session: string, readonly account: string, readonly history: string, readonly models: string }
+  /** Disables the Session tab when `/stats` opens before any Session is active. */
+  readonly sessionDisabled?: boolean | undefined
   /** A low balance puts a warning `!` on the Account tab. */
   readonly accountAttention: boolean
   readonly session: SessionTabFacts
@@ -295,7 +297,7 @@ export function StatsPanel(facts: StatsFacts): MayflySurfaceNode {
     title: facts.title, escapeLabel: 'close',
     body: statusPage({
     tabs: { id: TABS_ID, activeId: facts.activeTab, hintLabel: 'tabs', items: [
-      { id: 'session', label: facts.tabs.session },
+      { id: 'session', label: facts.tabs.session, ...facts.sessionDisabled ? { disabled: true } : {} },
       { id: 'account', label: facts.tabs.account, ...facts.accountAttention ? { attention: true } : {} },
       { id: 'history', label: facts.tabs.history },
       { id: 'models', label: facts.tabs.models },

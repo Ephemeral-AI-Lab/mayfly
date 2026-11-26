@@ -20,8 +20,11 @@ const TEAM_ZH: Readonly<Record<string, string>> = {
   'Agent teamwork is off': '智能体团队协作已关闭',
   'Agent teamwork enabled': '已启用智能体团队协作',
   'Agent teamwork disabled': '已停用智能体团队协作',
+  'Agent teamwork on for the next session': '下一个会话将开启智能体团队协作',
+  'Agent teamwork off for the next session': '下一个会话将关闭智能体团队协作',
   'Agent teamwork is already on': '智能体团队协作已处于开启状态',
   'Agent teamwork is already off': '智能体团队协作已处于关闭状态',
+  'Team mode is unavailable': '团队模式不可用',
   'Disable agent teamwork?': '确认停用智能体团队协作？',
   'Disabling agent teamwork during a conversation stops the use of shared task tools and team coordination instructions. Disabling it may affect cache reuse, increase subsequent token usage and costs, and affect collaboration on the current task.':
     '对话过程中停用智能体团队协作，将停止共享任务工具和团队协调指令。停用后可能影响缓存复用、增加后续 token 用量与开销，并影响当前任务的协作效果。',
@@ -269,6 +272,7 @@ export interface TeamBrowserFacts {
   readonly team: TeamProjection
   readonly members: readonly TeamMember[]
   readonly mode: TeamModeFacts
+  readonly nextSession?: boolean | undefined
 }
 
 /** The `/team` browser's local state: which row the detail follows, and the narrow detail page. */
@@ -374,7 +378,9 @@ export function teamPanelModel(facts: TeamBrowserFacts, t: MayflyTranslate, stat
   const mode = facts.mode
   return panel({
     title: t('Agent team'),
-    subtitle: t(mode.enabled ? 'Agent teamwork is on' : 'Agent teamwork is off'),
+    subtitle: t(facts.nextSession === true
+      ? (mode.enabled ? 'Agent teamwork on for the next session' : 'Agent teamwork off for the next session')
+      : (mode.enabled ? 'Agent teamwork is on' : 'Agent teamwork is off')),
     escapeLabel: detailMode ? 'back' : 'close',
     body: ui.stack.column([
       ...facts.team.failure === undefined ? [] : [ui.text(t('Team state failed to load: {failure}', { failure: facts.team.failure }), { tone: 'warning', overflow: 'wrap' })],

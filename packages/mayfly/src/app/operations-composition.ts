@@ -37,6 +37,8 @@ import {
 export interface RemoteOperationsCompositionOptions {
   /** Local working directory for relative export paths. */
   readonly localCwd: string
+  /** Current workspace directory shown on the Host before a Session exists. */
+  readonly cwd?: RemoteOperationsOptions['cwd']
   readonly primary?: RemoteOperationsOptions['primary']
   readonly showPrimary?: RemoteOperationsOptions['showPrimary']
   /** BTW orchestration over the integrator's HostActions/HostRegistry pair. */
@@ -99,6 +101,7 @@ export function mountRemoteOperationsComposition(
     base,
     options: {
       localCwd: options.localCwd,
+      ...options.cwd === undefined ? {} : { cwd: options.cwd },
       btw: options.btw,
       ...options.primary === undefined ? {} : { primary: options.primary },
       ...options.showPrimary === undefined ? {} : { showPrimary: options.showPrimary },

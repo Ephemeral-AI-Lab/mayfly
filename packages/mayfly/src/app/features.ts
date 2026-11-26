@@ -55,6 +55,12 @@ interface RemoteStartupPlan {
   set(active: boolean): void
 }
 
+/** App-owned next-Session Team intent, applied before the first prompt is admitted. */
+interface RemoteStartupTeam {
+  pending(): boolean
+  set(enabled: boolean): void
+}
+
 /** Shared composition available to every focused Remote feature module. */
 export interface RemoteFeatureMountContext {
   readonly ctx: Context
@@ -68,6 +74,13 @@ export interface RemoteFeatureMountContext {
   /** Select another session cleanly (e.g. jumping from a delivery history record). */
   readonly selectSession?: (sessionId: SessionId, signal?: AbortSignal) => Promise<void>
   readonly startupPlan?: RemoteStartupPlan
+  readonly startupTeam?: RemoteStartupTeam
+  /** Create and select a session for task-starting sessionless commands. */
+  readonly ensureSession?: (signal?: AbortSignal) => Promise<RemoteFeatureSelection>
+  /** Finish pending startup mode writes before admitting a first prompt/command. */
+  readonly preparePrompt?: (selection: RemoteFeatureSelection, signal?: AbortSignal, intent?: 'plan') => Promise<void>
+  /** Open the existing `/permissions` picker from the `/mode` quick-switcher. */
+  readonly openPermissions?: (signal?: AbortSignal) => Promise<void>
   readonly notice: RemoteNotice
 }
 

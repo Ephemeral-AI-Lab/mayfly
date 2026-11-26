@@ -382,6 +382,17 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       overlays: panels,
       notice: editor.notice,
       startupPlan: app.startupPlan,
+      startupTeam: app.startupTeam,
+      ensureSession: async (signal) => {
+        const ref = await app!.ensureSession(options.cwd, signal)
+        const selected = displayedSelection()
+        if (selected === undefined || selected.ref.host !== ref.host || selected.ref.sessionId !== ref.sessionId) {
+          throw new Error('Session selection was superseded')
+        }
+        return selected
+      },
+      preparePrompt: (selected, signal, intent) => app!.preparePrompt(selected.ref, signal, intent),
+      openPermissions: async (signal = new AbortController().signal) => { await configuration!.commands.execute('permissions', '', signal) },
       editPrompt: (text, current) => {
         if (lifetime.signal.aborted || !current()) return false
         screen.leaveViews()
@@ -424,6 +435,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     })
     operations = mountRemoteOperationsComposition(featureContext, {
       localCwd: process.cwd(),
+      cwd: () => options.cwd ?? process.cwd(),
       primary: () => {
         const ref = app!.registry.current
         const binding = app!.registry.currentReference?.binding

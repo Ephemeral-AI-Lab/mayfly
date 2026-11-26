@@ -86,6 +86,7 @@ export class RemoteApp {
   } | undefined
   private pendingPlan = false
   private pendingPlanExplicit = false
+  private pendingTeam = false
   private pendingPreset: string | undefined
   private newGeneration = 0
   private planPreparation: {
@@ -97,6 +98,15 @@ export class RemoteApp {
     readonly active: boolean
     promise?: Promise<void>
   } | undefined
+  private teamPreparation: {
+    readonly ref: SessionRef
+    readonly client: HostClient
+    readonly binding: NonNullable<HostRegistry['currentReference']>['binding']
+    readonly selectionGeneration: number
+    readonly connectionGeneration: number
+    readonly enabled: boolean
+    promise?: Promise<void>
+  } | undefined
 
   /** Sessionless plan preference; the first created Session consumes it once. */
   readonly startupPlan = {
@@ -105,6 +115,16 @@ export class RemoteApp {
       const changed = active !== this.pendingPlan
       this.pendingPlan = active
       this.pendingPlanExplicit = true
+      if (changed) this.publishTopology()
+    },
+  }
+
+  /** Sessionless Agent Team preference; the first created Session consumes it once. */
+  readonly startupTeam = {
+    pending: (): boolean => this.pendingTeam,
+    set: (enabled: boolean): void => {
+      const changed = enabled !== this.pendingTeam
+      this.pendingTeam = enabled
       if (changed) this.publishTopology()
     },
   }
@@ -276,8 +296,14 @@ export class RemoteApp {
       connectionGeneration: this.registry.get(ref.host)!.state.getSnapshot().generation,
       active: this.pendingPlan,
     } : undefined
+    this.teamPreparation = sessionId === undefined && this.pendingTeam ? {
+      ref, binding, client: this.registry.get(ref.host)!, selectionGeneration: generation,
+      connectionGeneration: this.registry.get(ref.host)!.state.getSnapshot().generation,
+      enabled: true,
+    } : undefined
     this.pendingPlan = false
     this.pendingPlanExplicit = false
+    this.pendingTeam = false
     this.pendingPreset = undefined
     this.publishTopology()
     return ref
@@ -309,7 +335,7 @@ export class RemoteApp {
     return promise
   }
 
-  /** Finish one initial mode write; an explicit plan command supersedes an unstarted startup selection. */
+  /** Finish initial mode writes; an explicit plan command supersedes an unstarted startup plan selection. */
   async preparePrompt(ref: SessionRef, signal?: AbortSignal, intent?: 'plan'): Promise<void> {
     this.assertActive()
     signal?.throwIfAborted()
@@ -319,23 +345,61 @@ export class RemoteApp {
     if (current?.host !== ref.host || current.sessionId !== ref.sessionId) {
       throw new Error('Session selection was superseded')
     }
-    const preparation = this.planPreparation
+    await this.runPreparation(
+      () => this.planPreparation,
+      () => { this.planPreparation = undefined },
+      ref,
+      signal,
+      intent === 'plan',
+      async preparation => {
+        const result = await preparation.binding.session.command(preparation.active ? '/plan' : '/plan off')
+        if (!result.ok) throw new Error(result.error.message)
+        if (!result.value.matched) throw new Error('This Host does not provide the plan command; no prompt was sent')
+      },
+    )
+    await this.runPreparation(
+      () => this.teamPreparation,
+      () => { this.teamPreparation = undefined },
+      ref,
+      signal,
+      false,
+      async preparation => {
+        const result = await preparation.client.remote.agentTeams.setEnabled(ref.sessionId, preparation.enabled)
+        if (!result.ok) throw new Error(result.error.message)
+      },
+    )
+  }
+
+  private async runPreparation<T extends {
+    readonly ref: SessionRef
+    readonly client: HostClient
+    readonly binding: NonNullable<HostRegistry['currentReference']>['binding']
+    readonly selectionGeneration: number
+    readonly connectionGeneration: number
+    promise?: Promise<void>
+  }>(
+    currentPreparation: () => T | undefined,
+    clearPreparation: () => void,
+    ref: SessionRef,
+    signal: AbortSignal | undefined,
+    discardIfUnstarted: boolean,
+    apply: (preparation: T) => Promise<void>,
+  ): Promise<void> {
+    const preparation = currentPreparation()
     if (preparation === undefined || preparation.ref.host !== ref.host || preparation.ref.sessionId !== ref.sessionId) return
-    const isCurrent = (): boolean => this.planPreparation === preparation
+    const isCurrent = (): boolean => currentPreparation() === preparation
       && this.selectionGeneration === preparation.selectionGeneration
       && this.registry.get(ref.host) === preparation.client
       && this.registry.currentReference?.binding === preparation.binding
       && preparation.client.state.getSnapshot().generation === preparation.connectionGeneration
     if (!isCurrent()) throw new Error('Session selection was superseded')
-    if (intent === 'plan' && preparation.promise === undefined) {
-      this.planPreparation = undefined
+    if (discardIfUnstarted && preparation.promise === undefined) {
+      clearPreparation()
       return
     }
     preparation.promise ??= (async () => {
-      const result = await preparation.binding.session.command(preparation.active ? '/plan' : '/plan off')
+      await apply(preparation)
       if (!isCurrent()) throw new Error('Session selection was superseded')
-      if (!result.ok) throw new Error(result.error.message)
-      if (!result.value.matched) throw new Error('This Host does not provide the plan command; no prompt was sent')
     })()
     await preparation.promise
     signal?.throwIfAborted()
@@ -347,8 +411,10 @@ export class RemoteApp {
     this.selectionGeneration += 1
     this.creating = undefined
     this.planPreparation = undefined
+    this.teamPreparation = undefined
     this.pendingPlan = false
     this.pendingPlanExplicit = false
+    this.pendingTeam = false
     this.pendingPreset = undefined
     this.registry.clearSelection()
     this.conversation.attach(null)
@@ -494,6 +560,7 @@ export class RemoteApp {
         this.selectionGeneration += 1
         this.creating = undefined
         this.planPreparation = undefined
+        this.teamPreparation = undefined
         this.defaultModelGeneration += 1
         this.attachmentWait?.abort()
         this.conversation.setModelCatalog(host, undefined)
@@ -538,7 +605,16 @@ export class RemoteApp {
       return { exit: false }
     }
     if (name === 'host-status') {
-      this.panels.showStatus(this.displayedView?.()?.presentation ?? this.conversation.presentation())
+      const presentation = this.displayedView?.()?.presentation ?? this.conversation.presentation()
+      const client = this.activeClient
+      if ((presentation.ref ?? this.displayedView?.()?.ref ?? this.registry.current) !== undefined) {
+        this.panels.showStatus(presentation)
+      } else {
+        this.panels.showStatus(presentation, client === undefined && !this.cwd ? undefined : {
+          ...client === undefined ? {} : { host: client.key, status: client.state.getSnapshot().status },
+          ...this.cwd ? { directory: this.cwd } : {},
+        })
+      }
       return { exit: false }
     }
     if (name === 'context') {

@@ -160,10 +160,18 @@ async function opsFixture(opts: {
     return result
   })
 
+  let pendingTeam = false
+  Object.assign(f.options, {
+    startupTeam: {
+      pending: () => pendingTeam,
+      set: (enabled: boolean) => { pendingTeam = enabled; f.select(false) },
+    },
+  })
   const stop = mountRemoteTeamOperations(context)
   cleanups.push(async () => { stop(); presentSlot.dispose(); await f.dispose() })
   return {
     ...f,
+    getPendingTeam: () => pendingTeam,
     agentTeam,
     subagentCatalog,
     subagent,
@@ -256,11 +264,51 @@ describe('RemoteTeamViewController (mayfly.view.team)', () => {
 })
 
 describe('RemoteTeamController (/team command, toggle, and browser overlay)', () => {
-  it('validates arguments, missing session, readonly session, and root-only gates on /team on|off', async () => {
+  it('validates arguments, supports sessionless startupTeam, readonly session, and root-only gates on /team', async () => {
     const missing = await opsFixture({ selected: false })
     await expect(missing.run('team', 'invalid')).rejects.toThrow('usage: /team [on|off]')
+    await missing.run('team', 'on')
+    expect(missing.getPendingTeam()).toBe(true)
+    expect(missing.options.notice.set).toHaveBeenLastCalledWith('Agent teamwork on for the next session', 'info')
+    await missing.run('team', 'off')
+    expect(missing.getPendingTeam()).toBe(false)
+    expect(missing.options.notice.set).toHaveBeenLastCalledWith('Agent teamwork off for the next session', 'info')
     await missing.run('team')
-    expect(missing.options.notice.set).toHaveBeenCalledWith('no session is live yet', 'error')
+    expect(missing.panels).toHaveLength(1)
+    expect(missing.panels[0]!.options.scope).toEqual({ kind: 'app', targetId: 'mayfly.team' })
+    const initialRender = missing.render(missing.panels[0]!.options.view(), 80).join('\n')
+    expect(initialRender).toContain('Agent teamwork off for the next session')
+    expect(initialRender).not.toContain('Disable agent teamwork?')
+    expect(await missing.panels[0]!.options.action!({ kind: 'activate', actionId: TEAM_TOGGLE_ACTION, controlId: 'actions', pagePath: [] }, eventContext())).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Agent teamwork on for the next session' },
+    })
+    expect(missing.getPendingTeam()).toBe(true)
+    expect(missing.render(missing.panels[0]!.options.view(), 80).join('\n')).toContain('Agent teamwork on for the next session')
+    // Switching to an active Session automatically retires the sessionless panel.
+    missing.select(true)
+    expect(missing.panels[0]!.closed).toBe(true)
+
+    // Sessionless focus guard, irrelevant action, synchronous close, and missing startupTeam gate
+    missing.select(false)
+    const focusSpy = vi.spyOn(missing.ctx.mayflyOverlays, 'focus').mockReturnValueOnce(true)
+    await missing.run('team')
+    expect(missing.panels).toHaveLength(1)
+    focusSpy.mockRestore()
+    await missing.run('team')
+    expect(await missing.panels[1]!.options.action!({ kind: 'completion-dismiss', controlId: TEAM_LIST_ID, pagePath: [] }, eventContext())).toEqual({ kind: 'completed' })
+    ;(missing.options as { startupTeam: { set(enabled: boolean): void } }).startupTeam.set(true)
+    expect(missing.panels[1]!.refresh).toHaveBeenCalled()
+    missing.panels[1]!.close()
+    delete (missing.options as { startupTeam?: unknown }).startupTeam
+    await missing.run('team', 'on')
+    expect(missing.options.notice.set).toHaveBeenLastCalledWith('Team mode is unavailable', 'error')
+    await missing.run('team')
+    expect(await missing.panels[2]!.options.action!({ kind: 'activate', actionId: TEAM_TOGGLE_ACTION, controlId: 'actions', pagePath: [] }, eventContext())).toEqual({
+      kind: 'failed',
+      message: 'Team mode is unavailable',
+    })
+    missing.panels[2]!.close()
 
     const ro = await opsFixture({ access: 'readonly' })
     await ro.run('team', 'on')

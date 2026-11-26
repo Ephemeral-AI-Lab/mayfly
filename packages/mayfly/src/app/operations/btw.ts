@@ -25,6 +25,7 @@ function labelFor(question: string): string {
 class RemoteBtwCommand {
   private readonly t: MayflyTranslate
   private readonly lifecycle: RemoteFeatureLifecycle
+  private readonly disposeController = new AbortController()
   private lifetime = new AbortController()
   private disposed = false
 
@@ -39,6 +40,7 @@ class RemoteBtwCommand {
   readonly dispose = (): void => {
     this.disposed = true
     this.lifecycle.dispose()
+    this.disposeController.abort()
     this.lifetime.abort()
   }
 
@@ -53,8 +55,22 @@ class RemoteBtwCommand {
       base.notice.set(this.t('dismissed the side question'), 'info')
       return
     }
-    const current = base.hosts.current()
-    if (current === undefined) throw new Error(this.t('no active session for a side question'))
+    let current = base.hosts.current()
+    if (current === undefined) {
+      if (base.ensureSession === undefined) throw new Error(this.t('no active session for a side question'))
+      const creationSignal = AbortSignal.any([signal, this.disposeController.signal])
+      const created = await base.ensureSession(creationSignal)
+      const live = base.hosts.current()
+      if (this.disposed || creationSignal.aborted
+        || live?.client !== created.client || live.binding !== created.binding
+        || live.ref.host !== created.ref.host || live.ref.sessionId !== created.ref.sessionId) return
+      await base.preparePrompt?.(live, creationSignal)
+      const prepared = base.hosts.current()
+      if (this.disposed || creationSignal.aborted
+        || prepared?.client !== created.client || prepared.binding !== created.binding
+        || prepared.ref.host !== created.ref.host || prepared.ref.sessionId !== created.ref.sessionId) return
+      current = prepared
+    }
     const operation = new RemoteFeatureOperation(base, current.client, current, AbortSignal.any([signal, this.lifetime.signal]))
     try {
       if (!operation.valid()) return
@@ -86,6 +102,7 @@ export function mountRemoteBtwOperations(context: RemoteOperationsContext): () =
   const command = new RemoteBtwCommand(context)
   const unregister = context.base.commands.register({
     name: 'btw',
+    scope: 'sessionless',
     description: 'Ask a side question in a temporary Agent session',
     input: { hint: '<question>' },
     execute: command.execute,

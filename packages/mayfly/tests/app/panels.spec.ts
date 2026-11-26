@@ -176,7 +176,12 @@ describe('shared wire command panels', () => {
       panels.showStatus({ ...facts, contextTokens: 0, ref: undefined, cwd: '', model: undefined, provider: undefined, active: false })
       expect(text()).toContain('Context: no usage yet')
       expect(text()).toContain('Host: none')
+      expect(text()).toContain('Session: (none)')
       expect(text()).toContain('State: idle')
+      panels.showStatus({ ...facts, contextTokens: 0, ref: undefined, cwd: '', model: undefined, provider: undefined, active: false }, { host: 'http://host/', status: 'connected', directory: '/repo' })
+      expect(text()).toContain('Host: http://host/ (connected)')
+      expect(text()).toContain('Session: (none)')
+      expect(text()).toContain('Directory: /repo')
     } finally { await ctx.fiber.dispose() }
   })
 

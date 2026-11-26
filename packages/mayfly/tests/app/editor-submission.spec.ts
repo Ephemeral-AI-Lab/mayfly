@@ -357,16 +357,87 @@ describe('editor submission through the real core editor', () => {
     expect(f.notices).toEqual([])
   })
 
-  it.each(['investigate', 'OFF', 'off extra'])('leaves sessionless /plan %s with its local command parser without creating a Session', async input => {
-    const create = vi.fn(async () => wire().selected)
+  it.each(['investigate', 'OFF', 'off extra'])('auto-creates a Session for /plan %s and dispatches native /plan after preparePrompt', async input => {
+    const host = wire()
+    const create = vi.fn(async () => { f.select(host.selected); return host.selected })
     const prepare = vi.fn(async () => {})
     const f = submissionFixture(undefined, create, prepare)
     f.enter(`/plan ${input}`)
     await flush()
+    expect(create).toHaveBeenCalledOnce()
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(host.selected, expect.any(AbortSignal), 'plan')
+    expect(host.executeCommand).toHaveBeenCalledExactlyOnceWith(host.selected.ref.sessionId, `/plan ${input}`, [], expect.any(AbortSignal))
+    expect(f.editor.getText()).toBe('')
+  })
+
+  it('auto-creates a Session for /goal <objective> while keeping bare /goal and control subcommands sessionless', async () => {
+    const host = wire()
+    const create = vi.fn(async () => { f.select(host.selected); return host.selected })
+    const prepare = vi.fn(async () => {})
+    const f = submissionFixture(undefined, create, prepare)
+    for (const bare of ['/goal', '/goal pause', '/goal clear', '/goal resume']) {
+      f.enter(bare)
+      await flush()
+      expect(create).not.toHaveBeenCalled()
+      expect(f.notices.at(-1)).toContain('/goal needs a session')
+    }
+    const pngBytes = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10,
+      0, 0, 0, 13, 73, 72, 68, 82,
+      0, 0, 0, 1, 0, 0, 0, 1,
+      8, 2, 0, 0, 0,
+    ])
+    const marker = f.attachments.addImage(undefined, pngBytes, 'image/png', 'goal.png')
+    f.enter(`/goal Ship release ${marker}`)
+    await flush()
+    expect(create).toHaveBeenCalledOnce()
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(host.selected, expect.any(AbortSignal))
+    expect(host.executeCommand).toHaveBeenCalledExactlyOnceWith(
+      host.selected.ref.sessionId,
+      '/goal Ship release',
+      [{ type: 'image', mediaType: 'image/png', data: expect.any(String), name: 'goal.png' }],
+      expect.any(AbortSignal),
+    )
+    expect(f.editor.getText()).toBe('')
+  })
+
+  it('aborts /goal <objective> or /plan <message> cleanly when ensureSession fails, returns readonly, or supersedes', async () => {
+    const host = wire()
+    const fMissing = submissionFixture(undefined, async () => undefined as unknown as typeof host.selected)
+    fMissing.enter('/goal Ship without session')
+    await flush()
+    expect(fMissing.notices).toContain('Select or create a Session before prompting')
+    expect(fMissing.editor.getText()).toBe('/goal Ship without session')
+
+    const fRo = submissionFixture(undefined, async () => ({ ...host.selected, access: 'readonly' }))
+    fRo.enter('/goal Ship readonly')
+    await flush()
+    expect(fRo.notices).toContain('This conversation is read-only')
+    expect(fRo.editor.getText()).toBe('/goal Ship readonly')
+
+    const prepGate = deferred<void>()
+    const fPrep = submissionFixture(undefined, async () => { fPrep.select(host.selected); return host.selected }, () => prepGate.promise)
+    fPrep.enter('/goal Superseded goal')
+    await flush()
+    fPrep.select(undefined)
+    prepGate.resolve()
+    await flush()
+    expect(host.executeCommand).not.toHaveBeenCalled()
+    expect(fPrep.editor.getText()).toBe('')
+  })
+
+  it('keeps bare /plan and /plan off sessionless when no attachments are attached', async () => {
+    const create = vi.fn(async () => wire().selected)
+    const f = submissionFixture(undefined, create)
+    const localPlan = vi.fn(async () => ({ kind: 'success' as const }))
+    f.local.list = () => [{ name: 'plan', description: 'plan' }]
+    f.local.execute = localPlan
+    for (const cmd of ['/plan', '/plan off']) {
+      f.enter(cmd)
+      await flush()
+    }
     expect(create).not.toHaveBeenCalled()
-    expect(prepare).not.toHaveBeenCalled()
-    expect(f.editor.getText()).toBe(`/plan ${input}`)
-    expect(f.notices.at(-1)).toContain('/plan needs a session')
+    expect(localPlan).toHaveBeenCalledTimes(2)
   })
 
   it.each(['refusal', 'unknown', 'transport'] as const)('restores a file-bearing command draft after native %s without prompting or retrying', async failure => {

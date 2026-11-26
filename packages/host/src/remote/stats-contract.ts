@@ -49,8 +49,9 @@ export interface MayflyStatsHistory {
   readonly digests: readonly MayflyStatsDigest[]
 }
 
-/** The Session supplies the workspace when the user selects this workspace. */
+/** The Session or explicit Host cwd supplies the workspace when the user selects this workspace. */
 export interface MayflyStatsHistoryRequest {
-  readonly sessionId: SessionId
+  readonly sessionId?: SessionId | undefined
+  readonly cwd?: string | undefined
   readonly allWorkspaces: boolean
 }

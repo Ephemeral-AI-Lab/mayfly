@@ -49,6 +49,12 @@ function emptyDraft(text: string): MayflySubmittedDraft {
   return { raw: text, pastes: new Map() }
 }
 
+function shouldAutoCreateSessionForCommand(name: string, input: string, attachmentCount: number): boolean {
+  if (name === 'plan') return (input !== '' && input !== 'off') || attachmentCount > 0
+  if (name === 'goal') return (input !== '' && !/^(?:clear|pause|resume)$/iu.test(input)) || attachmentCount > 0
+  return false
+}
+
 /** Owns submission identity and restoration; it never retries an admitted or ambiguous write. */
 export class EditorSubmit {
   private readonly operations = new Set<AbortController>()
@@ -228,6 +234,27 @@ export class EditorSubmit {
     })
   }
 
+  private adoptSession(
+    record: SubmissionRecord,
+    controller: AbortController,
+    selected: EditorFeatureSession | undefined,
+  ): selected is EditorFeatureSession {
+    if (this.disposed || controller.signal.aborted) { this.fail(record, false); return false }
+    if (selected === undefined) {
+      this.fail(record, false)
+      this.options.notice.set(this.options.t('Select or create a Session before prompting'), 'error')
+      return false
+    }
+    if (selected.access === 'readonly') {
+      if (this.isCurrent(selected)) record.selected = selected
+      this.fail(record, false)
+      this.options.notice.set(this.options.t('This conversation is read-only'), 'error')
+      return false
+    }
+    record.selected = selected
+    return true
+  }
+
   private async deliver(
     record: SubmissionRecord,
     captured: CapturedAttachments,
@@ -241,9 +268,16 @@ export class EditorSubmit {
         const line = captured.content.filter(part => part.type === 'text').map(part => part.text).join('').trim()
         const input = line.slice(parsed.name.length + 1).trim()
         captured.assertFileScope(record.selected)
-        if (parsed.name === 'plan' && record.selected !== undefined
-          && (input !== 'off' || attachments.length === 0) && this.options.preparePrompt !== undefined) {
-          await this.options.preparePrompt(record.selected, controller.signal, 'plan')
+        const needsSession = record.selected === undefined && shouldAutoCreateSessionForCommand(parsed.name, input, attachments.length)
+        if (needsSession && this.options.ensureSession !== undefined) {
+          const created = await this.options.ensureSession()
+          if (!this.adoptSession(record, controller, created)) return
+        }
+        const planPrepare = parsed.name === 'plan' && (input !== 'off' || attachments.length === 0)
+        if (record.selected !== undefined && this.options.preparePrompt !== undefined && (planPrepare || needsSession)) {
+          await (planPrepare
+            ? this.options.preparePrompt(record.selected, controller.signal, 'plan')
+            : this.options.preparePrompt(record.selected, controller.signal))
           if (this.disposed || controller.signal.aborted || !this.isCurrent(record.selected)) { this.fail(record, false); return }
         }
         const result = await this.options.commands.execute(line, attachments, controller.signal, () => { this.fail(record, false) })
@@ -256,18 +290,7 @@ export class EditorSubmit {
         return
       }
       const selected = record.selected ?? await this.options.ensureSession?.()
-      if (this.disposed || controller.signal.aborted) { this.fail(record, false); return }
-      record.selected = selected
-      if (selected === undefined) {
-        this.fail(record, false)
-        this.options.notice.set(this.options.t('Select or create a Session before prompting'), 'error')
-        return
-      }
-      if (selected.access === 'readonly') {
-        this.fail(record, false)
-        this.options.notice.set(this.options.t('This conversation is read-only'), 'error')
-        return
-      }
+      if (!this.adoptSession(record, controller, selected)) return
       captured.assertFileScope(selected)
       if (this.options.preparePrompt !== undefined) await this.options.preparePrompt(selected, controller.signal)
       if (this.disposed || controller.signal.aborted || !this.isCurrent(selected)) { this.fail(record, false); return }

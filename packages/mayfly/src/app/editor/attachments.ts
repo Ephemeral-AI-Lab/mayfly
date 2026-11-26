@@ -79,6 +79,16 @@ function isLimits(value: unknown): value is ImageAttachmentLimits {
     && Array.isArray(candidate.mediaTypes)
 }
 
+/** Default limits matching `@deepseek-ai/dsh-attachment-local` while no Session projection is selected. */
+export const DEFAULT_IMAGE_LIMITS: ImageAttachmentLimits = Object.freeze({
+  maxImageBytes: 50 * 1024 * 1024,
+  maxImagesPerMessage: 20,
+  maxMessageImageBytes: 200 * 1024 * 1024,
+  maxImagePixels: 64_000_000,
+  maxImageDimension: 65_535,
+  mediaTypes: Object.freeze(['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const),
+})
+
 /** Instance-owned attachments; no browser Worker, Host fs, or second upload protocol. */
 export class EditorAttachments {
   private readonly images = new Map<string, LocalImage>()
@@ -92,9 +102,9 @@ export class EditorAttachments {
     private readonly upload: EditorUpload,
   ) {}
 
-  /** Read Host projection limits with validation at the Client projection boundary. */
+  /** Read Host projection limits with validation, falling back to native defaults when sessionless. */
   limits(selected: EditorFeatureSession | undefined): ImageAttachmentLimits | undefined {
-    if (selected === undefined) return undefined
+    if (selected === undefined) return DEFAULT_IMAGE_LIMITS
     const value: unknown = selected.session.projections.faceOf('imageLimits').getSnapshot()
     return isLimits(value) ? value : undefined
   }

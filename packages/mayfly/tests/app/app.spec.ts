@@ -58,6 +58,7 @@ function clientFixture(key: HostKey) {
     connection: { generation: { getSnapshot: () => ({ id: 1 }), subscribe: () => () => {} } } as never,
     remote: {
       commands: { list: vi.fn(async () => ({ ok: true as const, value: [{ name: 'compact', description: 'Compact history' }] })) },
+      agentTeams: { setEnabled: vi.fn(async () => ({ ok: true as const, value: undefined })) },
       session: {
         modelCatalog: vi.fn(async () => ({
           ok: true as const,
@@ -2032,5 +2033,60 @@ describe('RemoteApp rewind', () => {
     expect(test.panels.showRewind).not.toHaveBeenCalled()
     expect(test.status.set).not.toHaveBeenCalledWith('no user turns to rewind', 'info')
     expect(test.app.registry.current).toBeUndefined()
+  })
+
+  it('applies startupTeam once on the first newly created session with single-flight and stale fences', async () => {
+    const fixture = clientFixture(HostKey('http://host/'))
+    const { conversation, status, panels } = appFixture()
+    const setEnabled = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    Object.assign(fixture.client.remote, { agentTeams: { setEnabled } })
+    let generation = 1
+    fixture.client.state.getSnapshot = () => ({ status: 'connected', generation })
+    const app = new RemoteApp(conversation, status, panels, () => fixture.client, '/workspace')
+    await app.attach('http://host/')
+
+    await app.execute('/host-status')
+    expect(panels.showStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cwd: '/workspace', active: false, contextTokens: 0, phase: 'idle' }),
+      { host: 'http://host/', status: 'connected', directory: '/workspace' },
+    )
+
+    expect(app.startupTeam.pending()).toBe(false)
+    app.startupTeam.set(true)
+    expect(app.startupTeam.pending()).toBe(true)
+    app.startupTeam.set(false)
+    expect(app.startupTeam.pending()).toBe(false)
+    app.startupTeam.set(true)
+    // Calling startupPlan.set then creating a session triggers planPreparation AND teamPreparation;
+    // even when /plan intent supersedes unstarted planPreparation, startupTeam still runs!
+    app.startupPlan.set(true)
+    const ref = await app.ensureSession()
+    expect(app.startupTeam.pending()).toBe(false)
+    await Promise.all([app.preparePrompt(ref, undefined, 'plan'), app.preparePrompt(ref)])
+    expect(fixture.session.command).not.toHaveBeenCalled()
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith(ref.sessionId, true)
+
+    // clearSession clears pending startupTeam and aborts unstarted/superseded teamPreparation
+    app.clearSession()
+    expect(app.startupTeam.pending()).toBe(false)
+    app.startupTeam.set(true)
+    app.clearSession()
+    expect(app.startupTeam.pending()).toBe(false)
+
+    // Fences stale connection generation and aborts before first prompt
+    app.startupTeam.set(true)
+    const ref2 = await app.ensureSession()
+    generation += 1
+    await expect(app.preparePrompt(ref2)).rejects.toThrow('superseded')
+    expect(setEnabled).toHaveBeenCalledOnce()
+
+    // Rejected setEnabled does not retry silently
+    app.clearSession()
+    app.startupTeam.set(true)
+    setEnabled.mockResolvedValueOnce({ ok: false, error: { message: 'team disabled on host' } } as never)
+    const ref3 = await app.ensureSession()
+    await expect(app.preparePrompt(ref3)).rejects.toThrow('team disabled on host')
+    await expect(app.preparePrompt(ref3)).rejects.toThrow('team disabled on host')
+    expect(setEnabled).toHaveBeenCalledTimes(2)
   })
 })

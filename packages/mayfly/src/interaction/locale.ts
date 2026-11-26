@@ -339,7 +339,7 @@ const zh: Readonly<Record<string, string>> = {
   'the classic, on beige': '经典配色，米黄底',
   'the city by day, blue ink on grey': '白日的城，灰底上的蓝墨',
   'Mayfly Dark or Light, as the terminal': '随终端在 Mayfly Dark 与 Light 间切换',
-  'Toggle plan mode (same as Shift+Tab)': '切换计划模式（同 Shift+Tab）',
+  'Switch plan mode, agent team, or permissions': '切换计划模式、智能体团队或权限',
   'unknown theme "{key}"': '未知主题「{key}」',
   'Allow once': '仅允许一次',
   'Allow {tool} for this session': '本会话允许 {tool}',
@@ -552,6 +552,7 @@ const zh: Readonly<Record<string, string>> = {
   'Enter a session name': '请输入会话名称',
   'Rename': '重命名',
   'no session is live yet': '当前还没有活动会话',
+  'Attach a Host first': '请先连接 Host',
   'The current session changed; run /rename again': '当前会话已变化，请重新运行 /rename',
   // Provider management, OAuth, trace, plugin, and update surfaces (issue #62).
   'Next step': '下一步',

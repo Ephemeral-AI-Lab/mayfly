@@ -41,6 +41,8 @@ export interface StatsInput {
   readonly range: StatsRange
   readonly allWorkspaces: boolean
   readonly session: SessionInfoFacts | undefined
+  readonly sessionDisabled?: boolean | undefined
+  readonly defaultProvider?: string | undefined
   /** The current session's tokens by model, from its own events. */
   readonly sessionTokens: readonly ModelTokens[]
   readonly digests: readonly SessionDigest[]
@@ -259,10 +261,10 @@ function balanceRows(input: StatsInput, balance: BalanceResult): StatsRow[] {
 function accountTab(input: StatsInput): AccountTabFacts {
   const { t, now } = input
   const { snapshot, loading } = input.account
-  const model = input.session?.model
+  const provider = input.session?.model?.provider ?? input.defaultProvider
   if (snapshot === undefined) {
     return {
-      rows: [{ label: t('Provider'), value: text(model === undefined ? t('not set') : model.provider) }],
+      rows: [{ label: t('Provider'), value: text(provider === undefined ? t('not set') : provider) }],
       ...loading ? { loading: t('checking balance…') } : {},
     }
   }
@@ -298,6 +300,7 @@ export function buildStatsFacts(input: StatsInput): StatsFacts {
   return {
     title: t('Stats'), activeTab: input.tab,
     tabs: { session: t('Session'), account: t('Account'), history: t('History'), models: t('Models') },
+    ...input.sessionDisabled ? { sessionDisabled: true } : {},
     accountAttention: isLowBalance(input.account.snapshot?.balance, input.lowBalance),
     session: sessionTab(input, currency),
     account: accountTab(input),

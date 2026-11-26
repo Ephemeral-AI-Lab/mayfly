@@ -42,15 +42,20 @@ export class StatsHistory {
     if (mine !== this.source) { this.source = mine; this.memo.clear() }
     const assertCurrent = (): void => {
       retire.throwIfAborted()
-      if (this.source !== mine || identity(this.ctx.get('sessionQuery')) !== mine) throw new RemoteError('mayflyHost/session-stale', 'Statistics source changed during the read', { sessionId: request.sessionId })
+      if (this.source !== mine || identity(this.ctx.get('sessionQuery')) !== mine) {
+        throw new RemoteError('mayflyHost/session-stale', 'Statistics source changed during the read', request.sessionId === undefined ? {} : { sessionId: request.sessionId })
+      }
     }
     const queue = new ChangeQueue<MayflyStatsHistory>(retire)
     const scan = async (): Promise<void> => {
-      const current = await statsSession(this.ctx, request, retire)
+      const current = request.sessionId === undefined ? undefined : await statsSession(this.ctx, { sessionId: request.sessionId }, retire)
       assertCurrent()
       const records = await source.listSessions(retire)
       assertCurrent()
-      const matching = records.filter(row => request.allWorkspaces || row.header.cwd === current.cwd).sort((a, b) => b.header.createdAt - a.header.createdAt)
+      const matching = records.filter(row => {
+        if (request.allWorkspaces) return true
+        return current !== undefined ? row.header.cwd === current.cwd : request.cwd !== undefined && row.header.cwd === request.cwd
+      }).sort((a, b) => b.header.createdAt - a.header.createdAt)
       const wanted = matching.slice(0, LIMIT)
       const digests = new Map<string, MayflyStatsDigest>()
       for (const id of this.memo.keys()) if (!records.some(row => String(row.header.id) === id)) this.memo.delete(id)

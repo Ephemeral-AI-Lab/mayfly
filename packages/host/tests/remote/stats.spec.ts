@@ -265,6 +265,17 @@ describe('Host rc.2 statistics digests', () => {
     const scoped = await f.read(false)
     expect(scoped.at(-1)!.total).toBe(2)
     expect(scoped.at(-1)!.digests.map(item => item.id)).toEqual(['4', '2'])
+    f.observe.mockClear()
+    const sessionlessAll: MayflyStatsHistory[] = []
+    for await (const frame of f.index.read({ allWorkspaces: true }, new AbortController().signal)) sessionlessAll.push(frame)
+    expect(sessionlessAll.at(-1)!.digests.map(item => item.id)).toEqual(['4', '3', '2', '1'])
+    expect(f.observe).toHaveBeenCalledTimes(4)
+    const sessionlessWork: MayflyStatsHistory[] = []
+    for await (const frame of f.index.read({ allWorkspaces: false, cwd: '/work' }, new AbortController().signal)) sessionlessWork.push(frame)
+    expect(sessionlessWork.at(-1)!.digests.map(item => item.id)).toEqual(['4', '2'])
+    const sessionlessNone: MayflyStatsHistory[] = []
+    for await (const frame of f.index.read({ allWorkspaces: false }, new AbortController().signal)) sessionlessNone.push(frame)
+    expect(sessionlessNone.at(-1)!.total).toBe(0)
   })
 
   it('never publishes unverified cached digests when a later observation fails', async () => {

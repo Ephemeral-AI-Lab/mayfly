@@ -77,6 +77,7 @@ interface FixtureOptions {
   readonly projection?: unknown
   readonly agentTeam?: unknown
   readonly subagent?: unknown
+  readonly startupTeam?: boolean
   readonly defaultSelection?: ModelSelection
   readonly withDefaultModel?: boolean
   readonly withSource?: boolean
@@ -135,15 +136,21 @@ function fixture(options: FixtureOptions = {}) {
     ...options.access === undefined ? {} : { access: options.access },
     ...options.kind === undefined ? {} : { kind: options.kind },
   }))
+  const hostListeners = new Set<() => void>()
+  let pendingTeam = options.startupTeam ?? false
   const hosts = {
     current,
     list: vi.fn(() => (attached ? [client] : [])),
-    subscribe: vi.fn(() => () => {}),
+    subscribe: vi.fn((listener: () => void) => { hostListeners.add(listener); return () => { hostListeners.delete(listener) } }),
   }
   const open = vi.fn()
   const overlays = { open, close: vi.fn() }
   const notice = { set: vi.fn() }
   const focus = vi.fn(() => false)
+  const startupTeam = options.startupTeam === undefined ? undefined : {
+    pending: () => pendingTeam,
+    set: (enabled: boolean) => { pendingTeam = enabled; for (const listener of hostListeners) listener() },
+  }
   const context = {
     ctx: { mayflyOverlays: { focus } },
     screen: { requestRender: vi.fn() },
@@ -155,6 +162,7 @@ function fixture(options: FixtureOptions = {}) {
     },
     overlays,
     hosts,
+    ...startupTeam === undefined ? {} : { startupTeam },
     notice,
     t: translate,
     subscribeLocale: vi.fn(() => () => {}),
@@ -979,5 +987,28 @@ describe('RemoteModelsController root-only Agent Team toggle', () => {
     test.controller.dispose()
     pending.reject(new Error('late error'))
     expect(await toggled).toEqual({ kind: 'cancelled', dismiss: true })
+  })
+
+  it('shows and toggles startupTeam cleanly on sessionless /model without disable confirmation', async () => {
+    const test = fixture({ current: false, startupTeam: false })
+    await test.controller.open()
+    expect(test.render()).toContain('team-toggle')
+    expect(test.render()).toContain('Agent teamwork: off')
+    expect(test.render()).not.toContain('Disable agent teamwork?')
+
+    expect(await test.act({ kind: 'activate', actionId: 'team-toggle' })).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Agent teamwork on for the next session' },
+    })
+    expect(test.render()).toContain('Agent teamwork: on')
+    expect(test.render()).not.toContain('Disable agent teamwork?')
+
+    expect(await test.act({ kind: 'activate', actionId: 'team-toggle' })).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Agent teamwork off for the next session' },
+    })
+    expect(test.render()).toContain('Agent teamwork: off')
+
+    test.controller.dispose()
   })
 })

@@ -130,7 +130,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** A child Session has no live exact Agent and cannot be resumed through ordinary Session routing. */
     'mayflyHost/agent-unavailable': MayflyHostSessionRequest
     /** The exact Agent or effective directory changed before the operation completed. */
-    'mayflyHost/session-stale': MayflyHostSessionRequest
+    'mayflyHost/session-stale': { readonly sessionId?: SessionId | undefined }
     /** Neither the working-directory projection nor Session metadata names a Host directory. */
     'mayflyHost/session-directory-unavailable': MayflyHostSessionRequest
     /** No native authorization flow or requested method exists for this key. */

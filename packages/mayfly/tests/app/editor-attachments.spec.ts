@@ -3,7 +3,7 @@ import type { ImageAttachmentLimits, ImageAttachmentRef, ImageMediaType } from '
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/client'
 import type { MayflyComponents } from '../../src/core/types.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { EditorAttachments, formatImageSize, imageMarker, sniffImageMediaType } from '../../src/app/editor/attachments.ts'
+import { DEFAULT_IMAGE_LIMITS, EditorAttachments, formatImageSize, imageMarker, sniffImageMediaType } from '../../src/app/editor/attachments.ts'
 import type { EditorUpload } from '../../src/app/editor/types.ts'
 import { deferred, denied, wire } from './editor-feature-fixture.ts'
 
@@ -34,14 +34,16 @@ describe('image marker policy and bytes', () => {
     for (const bytes of [new Uint8Array(), new Uint8Array([137]), Buffer.from('RIFF0000nope'), Buffer.from('not an image')]) expect(sniffImageMediaType(bytes)).toBeUndefined()
   })
 
-  it('refuses absent or malformed native limits and returns only positive safe integer policies', () => {
+  it('uses native default limits when sessionless and refuses absent or malformed Session limits', () => {
     const f = fixture()
-    expect(f.attachments.limits(undefined)).toBeUndefined()
+    expect(f.attachments.limits(undefined)).toBe(DEFAULT_IMAGE_LIMITS)
+    const sessionlessMarker = f.attachments.addImage(undefined, png, 'image/png')
+    expect(f.attachments.image(sessionlessMarker)).toEqual({ marker: sessionlessMarker, data: png, mediaType: 'image/png', name: 'pasted-image.png' })
     for (const policy of [null, 'policy', {}, { ...limits, mediaTypes: null }, ...['maxImageBytes', 'maxImagesPerMessage', 'maxMessageImageBytes', 'maxImagePixels', 'maxImageDimension'].flatMap(key => [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '100'].map(value => ({ ...limits, [key]: value })))]) {
       f.policy(policy)
       expect(f.attachments.limits(f.host.selected)).toBeUndefined()
+      expect(() => f.attachments.addImage(f.host.selected, png, 'image/png')).toThrow('image limits are unavailable')
     }
-    expect(() => f.attachments.addImage(undefined, png, 'image/png')).toThrow('image limits are unavailable')
     f.policy(limits)
     expect(f.attachments.limits(f.host.selected)).toBe(limits)
   })

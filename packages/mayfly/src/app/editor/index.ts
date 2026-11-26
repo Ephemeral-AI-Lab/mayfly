@@ -325,7 +325,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
     if (pasteRunning || disposed) return
     const selected = options.session()
     const limits = attachments.limits(selected)
-    if (selected === undefined || limits === undefined) {
+    if (limits === undefined) {
       options.notice.set(t('image limits are unavailable for the selected Session'))
       return
     }

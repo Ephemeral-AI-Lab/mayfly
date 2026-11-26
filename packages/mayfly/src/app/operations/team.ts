@@ -33,6 +33,7 @@ const COLD_ROLE = 'remote-agents-cold'
 class RemoteTeamController extends RemoteFeatureController<RemoteOperationsContext['base']> {
   private readonly t: MayflyTranslate
   private browserOperation: RemoteFeatureOperation | undefined
+  private sessionlessClose: (() => void) | undefined
   private confirmPanel: RemoteBrowserPanel | undefined
   private stopped = false
 
@@ -43,6 +44,7 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
 
   override dispose(): void {
     this.stopped = true
+    this.sessionlessClose?.()
     this.confirmPanel?.close()
     this.confirmPanel = undefined
     super.dispose()
@@ -130,6 +132,7 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
   }
 
   private async open(current: RemoteFeatureSelection, caller: AbortSignal): Promise<void> {
+    this.sessionlessClose?.()
     this.browserOperation?.dispose()
     const operation = this.sessionOperation(current, caller)
     if (operation === undefined) return
@@ -294,13 +297,86 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
     if (current !== undefined && !signal.aborted && !this.stopped) await this.open(current, signal)
   }
 
+  private openSessionless(caller: AbortSignal): void {
+    this.browserOperation?.dispose()
+    this.sessionlessClose?.()
+    if (this.stopped || caller.aborted) return
+    const startupTeam = this.teamContext.base.startupTeam
+    const lifetime = new AbortController()
+    const combined = AbortSignal.any([lifetime.signal, caller])
+    const isCurrent = (): boolean => !this.stopped && !combined.aborted && this.context.hosts.current() === undefined
+    let browser: RemoteBrowserPanel | undefined
+    let closed = false
+    let offHosts: (() => void) | undefined
+    const cleanup = (): void => {
+      if (closed) return
+      closed = true
+      lifetime.abort()
+      offHosts?.()
+      offHosts = undefined
+      if (this.sessionlessClose === cleanup) this.sessionlessClose = undefined
+      if (browser?.closed === false) browser.close()
+    }
+    this.sessionlessClose = cleanup
+    const snapshot = () => {
+      const enabled = startupTeam?.pending() ?? false
+      return {
+        team: { enabled, tasks: [] },
+        members: [],
+        mode: { root: true, enabled, confirmDisable: false },
+        nextSession: true,
+      }
+    }
+    browser = openRemoteBrowser(this.teamContext.base, {
+      id: 'mayfly.team',
+      scope: { kind: 'app', targetId: 'mayfly.team' },
+      signal: combined,
+      isCurrent,
+      view: () => teamPanelModel(snapshot(), this.t),
+      action: event => {
+        if (!isCurrent()) return { kind: 'cancelled', dismiss: true }
+        if (event.kind !== 'activate' || event.actionId !== TEAM_TOGGLE_ACTION) return { kind: 'completed' }
+        if (startupTeam === undefined) return { kind: 'failed', message: this.t('Team mode is unavailable') }
+        const desired = !startupTeam.pending()
+        startupTeam.set(desired)
+        browser?.refresh()
+        return {
+          kind: 'completed',
+          feedback: {
+            severity: 'success',
+            message: this.t(desired ? 'Agent teamwork on for the next session' : 'Agent teamwork off for the next session'),
+          },
+        }
+      },
+      onClosed: cleanup,
+    })
+    if (closed) return
+    offHosts = this.context.hosts.subscribe(() => {
+      if (closed) return
+      if (!isCurrent()) cleanup()
+      else browser?.refresh()
+    })
+  }
+
   readonly execute = async (rawInput: string, caller: AbortSignal): Promise<void> => {
     if (caller.aborted || this.stopped) return
     const input = rawInput.trim()
     if (input !== '' && input !== 'on' && input !== 'off') throw new Error('usage: /team [on|off]')
     const current = this.context.hosts.current()
     if (current === undefined) {
-      this.teamContext.base.notice.set(this.t('no session is live yet'), 'error')
+      if (input === '') {
+        if (this.teamContext.base.ctx.mayflyOverlays?.focus('mayfly.team')) return
+        this.openSessionless(caller)
+        return
+      }
+      const startupTeam = this.teamContext.base.startupTeam
+      if (startupTeam === undefined) {
+        this.teamContext.base.notice.set(this.t('Team mode is unavailable'), 'error')
+        return
+      }
+      const desired = input === 'on'
+      startupTeam.set(desired)
+      this.teamContext.base.notice.set(this.t(desired ? 'Agent teamwork on for the next session' : 'Agent teamwork off for the next session'), 'info')
       return
     }
     if (input === '') {
@@ -320,6 +396,7 @@ export function mountRemoteTeamOperations(context: RemoteOperationsContext): () 
   const controller = new RemoteTeamController(context)
   const unregister = context.base.commands.register({
     name: 'team',
+    scope: 'sessionless',
     description: 'Inspect Agent Team tasks and members or toggle team mode',
     input: { hint: '[on|off]' },
     execute: controller.execute,

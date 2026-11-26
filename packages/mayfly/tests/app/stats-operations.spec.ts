@@ -103,10 +103,33 @@ describe('rc.2 Remote statistics', () => {
     expect(f.listeners.size).toBe(0)
   })
 
-  it('requires a selected Session, ignores arguments as rc.2 does and focuses an already open panel', async () => {
+  it('opens /stats sessionlessly on the History tab, loads Host defaults, and fences detached Hosts', async () => {
     const f = await fixture(false)
-    await expect(f.run('stats', 'extra')).rejects.toThrow('no session is live yet')
-    await expect(f.run('stats')).rejects.toThrow('no session is live yet')
+    Object.assign(f.client.remote.mayflyHost, {
+      capabilities: vi.fn(async () => good({ requiredDshVersion: '0.2.2-rc.5' })),
+      defaultModel: vi.fn(async () => good({ provider: 'p', model: 'm' })),
+    })
+    await f.run('stats', 'extra')
+    await tick()
+    expect(f.read).not.toHaveBeenCalled()
+    expect(f.history).toHaveBeenCalledWith({ cwd: '/local', allWorkspaces: true }, expect.any(AbortSignal))
+    expect(f.panel().options.id).toBe('mayfly.stats')
+    expect(f.panel().options.scope).toEqual({ kind: 'app', targetId: 'mayfly.stats' })
+    expect(f.text()).toContain('"id":"session","label":"Session","disabled":true')
+    expect(f.text()).toContain('"activeId":"history"')
+    f.tab('session'); expect(f.text()).toContain('"activeId":"history"')
+    f.tab('account'); await tick()
+    expect(seams.account).toHaveBeenCalledOnce()
+    for (const width of [1, 20, 40, 80, 120]) expect(f.render(f.panel().options.view(), width).every(row => row.length <= width)).toBe(true)
+    Object.assign(f.client.remote.mayflyHost, {
+      capabilities: vi.fn(async () => { throw new Error('caps denied') }),
+      defaultModel: vi.fn(async () => { throw new Error('model denied') }),
+    })
+    expect(await f.act('refresh')).toMatchObject({ kind: 'accepted' }); await tick()
+    f.panel().close()
+    f.detach()
+    await expect(f.run('stats')).rejects.toThrow('Attach a Host first')
+
     const selected = await fixture(); await selected.run('stats', 'extra'); await tick()
     expect(selected.panel().options.id).toBe('mayfly.stats')
     const focus = vi.spyOn(selected.ctx.mayflyOverlays, 'focus').mockReturnValue(true)

@@ -22,15 +22,15 @@ export const FRONTEND_COMMANDS: readonly (RemoteCommandDescriptor & Pick<RemoteF
   { name: 'attach', description: 'Attach a Host URL', scope: 'sessionless', group: 'remote', input: { hint: '<host-url>' } },
   { name: 'detach', description: 'Detach the current Host without stopping it', scope: 'sessionless', group: 'remote' },
   { name: 'skills', description: 'List available skills (the # prompt invokes one)' },
-  { name: 'paste', description: 'Paste a clipboard image into the prompt' },
+  { name: 'paste', description: 'Paste a clipboard image into the prompt', scope: 'sessionless' },
   { name: 'back', description: 'Return to the previous conversation', scope: 'sessionless' },
   { name: 'close', description: 'Close the displayed side conversation', scope: 'sessionless' },
   { name: 'help', description: 'Show available commands and key bindings', scope: 'sessionless' },
-  { name: 'host-status', description: 'Show current Host and Session diagnostics', group: 'remote' },
+  { name: 'host-status', description: 'Show current Host and Session diagnostics', scope: 'sessionless', group: 'remote' },
   { name: 'context', description: 'Show token usage and the context window' },
-  { name: 'version', description: 'Show the Mayfly and harness versions' },
-  { name: 'changelog', description: "Show the release changelog (what's new)" },
-  { name: 'init', description: 'Analyze the codebase and write AGENTS.md' },
+  { name: 'version', description: 'Show the Mayfly and harness versions', scope: 'sessionless' },
+  { name: 'changelog', description: "Show the release changelog (what's new)", scope: 'sessionless' },
+  { name: 'init', description: 'Analyze the codebase and write AGENTS.md', scope: 'sessionless' },
 ]
 
 /** A mounted local command keeps precedence over feature and native duplicates. */

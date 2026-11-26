@@ -76,6 +76,12 @@ export interface RemoteLocalPresentation {
   subscribe(listener: () => void): () => void
 }
 
+/** App-owned next-Session Team intent, applied before the first prompt is admitted. */
+interface RemoteStartupTeam {
+  pending(): boolean
+  set(enabled: boolean): void
+}
+
 /** Foundation composition consumed by the configuration feature family. */
 export interface RemoteFeatureContext {
   readonly ctx: Context
@@ -84,6 +90,7 @@ export interface RemoteFeatureContext {
   readonly colors: MayflySemanticColors
   readonly overlays: RemoteFeatureOverlayHost
   readonly hosts: RemoteFeatureHosts
+  readonly startupTeam?: RemoteStartupTeam
   readonly notice: RemoteNotice
   readonly t: MayflyTranslate
   readonly subscribeLocale: (listener: () => void) => () => void

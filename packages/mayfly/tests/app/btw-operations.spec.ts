@@ -96,7 +96,7 @@ describe('native BTW command composition', () => {
     f.unmount()
   })
 
-  it('preserves absence of a history floor and reports a current native failure', async () => {
+  it('preserves absence of a history floor, auto-creates a session when ensureSession is wired, and reports failures', async () => {
     const f = fixture(null)
     await f.execute('question')
     expect(f.present.mock.calls[0]![2]).not.toHaveProperty('historyFloorSeq')
@@ -104,7 +104,54 @@ describe('native BTW command composition', () => {
     await expect(f.execute('denied')).rejects.toMatchObject({ code: 'fork-denied' })
     f.select(undefined)
     await expect(f.execute('sessionless')).rejects.toThrow('no active session for a side question')
+    const ensuredSelection = { ref: f.ref, client: f.client, binding: f.binding } as RemoteFeatureSelection
     f.unmount()
+
+    const locale2 = { register: vi.fn(), subscribe: vi.fn(() => () => {}), translate: vi.fn((_namespace: string, key: string) => key) }
+    const effect2 = (fn: () => unknown) => { fn(); return () => {} }
+    let createdCurrent: RemoteFeatureSelection | undefined
+    const topologies2 = new Set<() => void>()
+    const commands2 = new RemoteFeatureCommandRegistry()
+    const slot2 = new RemotePresentSlot({ present: f.present, closePresent: f.closePresent })
+    const ensureSession = vi.fn(async () => {
+      createdCurrent = ensuredSelection
+      for (const listener of topologies2) listener()
+      return ensuredSelection
+    })
+    const preparePrompt = vi.fn(async () => {})
+    const unmount2 = mountRemoteBtwOperations({
+      base: {
+        ctx: { effect: effect2, mayflyLocale: locale2, get: (name: string) => name === 'mayflyLocale' ? locale2 : undefined, inject: (_deps: readonly string[], cb: (scope: unknown) => void) => { cb({ mayflyLocale: locale2, effect: effect2 }) } },
+        hosts: { current: () => createdCurrent, list: () => [f.client], subscribe: (fn: () => void) => { topologies2.add(fn); return () => { topologies2.delete(fn) } } },
+        notice: f.notice,
+        commands: commands2,
+        ensureSession,
+        preparePrompt,
+      } as unknown as RemoteOperationsContext['base'],
+      options: { btw: { ask: f.ask, current: f.active, close: f.close } } as unknown as RemoteOperationsContext['options'],
+      presentSlot: slot2,
+    })
+    try {
+      const cmd = commands2.list()[0]!
+      expect(cmd.scope).toBe('sessionless')
+      f.ask.mockClear(); f.present.mockClear()
+      await cmd.execute('side question', new AbortController().signal)
+      expect(ensureSession).toHaveBeenCalledOnce()
+      expect(preparePrompt).toHaveBeenCalledExactlyOnceWith(ensuredSelection, expect.any(AbortSignal))
+      expect(f.ask).toHaveBeenCalledWith(f.ref, 'side question', { signal: expect.any(AbortSignal) })
+      expect(f.present).toHaveBeenCalledOnce()
+      // Cancelled during ensureSession -> never calls preparePrompt or ask
+      createdCurrent = undefined
+      f.ask.mockClear()
+      const gate = deferred<RemoteFeatureSelection>()
+      ensureSession.mockReturnValueOnce(gate.promise)
+      const cancelled = new AbortController()
+      const inflight = cmd.execute('aborted', cancelled.signal)
+      cancelled.abort()
+      gate.resolve(ensuredSelection)
+      await inflight
+      expect(f.ask).not.toHaveBeenCalled()
+    } finally { unmount2() }
   })
 
   it('aborts pending work on reconnection and never presents a late BTW binding', async () => {

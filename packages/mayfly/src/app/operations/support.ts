@@ -32,6 +32,8 @@ export interface RemotePresentedViewFacts {
 export interface RemoteOperationsOptions {
   /** Local base directory for relative `/save` and `/export` paths. */
   readonly localCwd: string
+  /** Current workspace directory shown on the Host before a Session exists. */
+  readonly cwd?: () => string
   /** The primary Session whose descendants `/agents` browses. */
   readonly primary?: () => RemoteFeatureSelection | undefined
   /** Display the primary while preserving retained side-conversation descriptors. */
