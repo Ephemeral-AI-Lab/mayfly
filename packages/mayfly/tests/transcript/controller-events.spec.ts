@@ -39,6 +39,7 @@ interface Handlers {
   onFocus: () => void
   onFocusChange: (focused: boolean) => void
   onLeave: () => void
+  onMove: (itemId: string | undefined) => void
 }
 
 /** The fake slot, search line, and screen; the test moves the cursor and presses the keys. */
@@ -47,6 +48,7 @@ function harness(options: Partial<TranscriptControllerOptions> = {}, attach = tr
     published: [] as (MayflyUiNode | null)[],
     cursor: undefined as string | undefined,
     focusRows: [] as string[],
+    keys: [] as Readonly<Record<string, string>>[],
     focused: 0,
     released: 0,
     disposed: 0,
@@ -62,7 +64,7 @@ function harness(options: Partial<TranscriptControllerOptions> = {}, attach = tr
     release: () => { slot.released += 1 },
     cursor: () => slot.cursor,
     focusRow: (_control: string, item: string) => { slot.focusRows.push(item) },
-    setKeys: () => {},
+    setKeys: (next: Readonly<Record<string, string>>) => { slot.keys.push(next) },
     spotlight: () => {},
     track: () => {},
     trackedRow: () => undefined,
@@ -72,11 +74,13 @@ function harness(options: Partial<TranscriptControllerOptions> = {}, attach = tr
   const lines: { options: MayflySearchLineOptions, disposed: boolean, status: string[] }[] = []
   const screen = {
     mountNodeSlot: (_id: string, mount: Parameters<TranscriptScreen['mountNodeSlot']>[1]) => {
+      if (mount.keys !== undefined) slot.keys.push(mount.keys)
       slot.handlers = {
         onEvent: mount.onEvent as never,
         onFocus: () => { mount.onFocus?.() },
         onFocusChange: (focused) => { mount.onFocusChange?.(focused) },
         onLeave: () => { mount.onLeave?.() },
+        onMove: (itemId) => { mount.cursor?.onMove(itemId) },
       }
       return lease
     },
@@ -658,5 +662,36 @@ describe('the controller\'s lifetime', () => {
     const published = slot.published.length
     controller.republish()
     expect(slot.published).toHaveLength(published)
+  })
+})
+
+describe('assistant message feedback key and focus row', () => {
+  it('announces assistant focus row, binds f, and forwards the message id on finalized answers', () => {
+    const rated: string[] = []
+    const focusRows: unknown[] = []
+    const feedback = new Map<string, 'positive' | 'negative'>([['msg-1', 'positive']])
+    const { controller, slot } = harness({
+      context: () => ({ feedback }),
+      focusRow: row => { focusRows.push(row) },
+      rows: { copy: () => {}, open: () => {}, queued: () => {}, feedback: id => { rated.push(id) } },
+    })
+    const finalized = { ...answer(1, 'hello'), messageId: 'msg-1' }
+    controller.setView('main', modelOf([user(1, 'hi'), finalized]))
+    controller.show('main')
+    slot.handlers!.onFocusChange(true)
+    slot.cursor = finalized.id
+    slot.handlers!.onMove(finalized.id)
+    expect(focusRows.at(-1)).toBe('assistant')
+    expect(slot.keys.at(-1)).toMatchObject({ f: 'feedback' })
+    slot.handlers!.onEvent({ kind: 'activate', controlId: 'keys', actionId: 'feedback' })
+    expect(rated).toEqual(['msg-1'])
+    // Moving off the answer clears the assistant row and drops `f`.
+    slot.cursor = 'user:1'
+    slot.handlers!.onMove('user:1')
+    expect(focusRows.at(-1)).toBeUndefined()
+    expect(slot.keys.at(-1)).not.toHaveProperty('f')
+    // Invoking feedback with no answer under cursor is a no-op.
+    slot.handlers!.onEvent({ kind: 'activate', controlId: 'keys', actionId: 'feedback' })
+    expect(rated).toEqual(['msg-1'])
   })
 })

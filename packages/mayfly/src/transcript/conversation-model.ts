@@ -612,6 +612,7 @@ function entryModel(entry: Exclude<ConversationEntry, ConversationToolEntry>): T
       return {
         kind: 'transcript-assistant', id: entry.id, seq: entry.seq, updatedSeq: entry.updatedSeq, turn: entry.turn, step: entry.step,
         text: entry.text, streaming: entry.streaming,
+        ...(entry.messageId === undefined ? {} : { messageId: entry.messageId }),
       }
     case 'thinking':
       return {

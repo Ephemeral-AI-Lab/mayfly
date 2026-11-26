@@ -11,7 +11,7 @@ import type { HostClient, SessionRef } from '../../client/types.ts'
 import type { RemoteFeatureContext } from '../features.ts'
 import { copyLocalText } from '../local/clipboard.ts'
 import { editLocalText, resolveExternalEditorCommand } from '../local/external-editor.ts'
-import { officialUserQuestions, type OfficialQuestionWait, type QuestionAnswer, type QuestionCallId, type QuestionRequest, type RemotePendingQuestion, type RemoteQuestionProjection } from './official.ts'
+import type { QuestionAnswer, QuestionCallId, QuestionRequest, RemotePendingQuestion, RemoteQuestionProjection } from './official.ts'
 import { planReviewAction, planReviewAnswer, planReviewCard, planReviewChoices, planReviewText } from './plan-review-panel.ts'
 import { questionnaireAnswer, questionnaireView } from './questionnaire.ts'
 import { requestOverlay, type RemoteRequestOverlay } from './request-overlay.ts'
@@ -20,6 +20,7 @@ import { isRemoteFeatureSelection } from './selection.ts'
 const DELEGATE = Symbol('remote question delegates')
 type Questions = QuestionRequest['questions']
 type Overlay = RemoteRequestOverlay<QuestionAnswer | typeof DELEGATE>
+type QuestionWait = ReturnType<HostClient['remote']['userQuestions']['attachWait']>
 
 interface Waterfall {
   readonly next: () => Promise<QuestionAnswer>
@@ -180,7 +181,7 @@ class RemoteQuestionController {
     const timed = request.wait?.timed === true && card.callId !== undefined
     const signal = request.signal === undefined ? waterfall.lifetime.signal : AbortSignal.any([waterfall.lifetime.signal, request.signal])
     waterfall.signal = signal
-    let claim: OfficialQuestionWait | undefined
+    let claim: QuestionWait | undefined
     let claimEnded: Promise<never> | undefined
     let claimReleased = false
     let overlay: Overlay | undefined
@@ -193,7 +194,7 @@ class RemoteQuestionController {
     }
     try {
       if (timed && card.callId !== undefined) {
-        claim = officialUserQuestions(card.client).attachWait(card.ref.sessionId, card.callId, signal)
+        claim = card.client.remote.userQuestions.attachWait(card.ref.sessionId, card.callId, signal)
         const iterator = claim[Symbol.asyncIterator]()
         let opening: IteratorResult<{ remainingMs: number }>
         try {
@@ -324,7 +325,7 @@ class RemoteQuestionController {
       if (answer === DELEGATE || !this.isCurrent(card) || card.state !== 'continued' || this.queued(card)) return
       card.answering = true
       // Only a native projected row can enter the continued-answer lane.
-      const accepted = await officialUserQuestions(card.client).answer(card.ref.sessionId, card.callId!, answer)
+      const accepted = await card.client.remote.userQuestions.answer(card.ref.sessionId, card.callId!, answer)
       if (!accepted.ok) throw new Error(accepted.error.message)
       if (!accepted.value) throw new Error('The question is no longer waiting for an answer')
       if (card.waterfall !== undefined || !this.isCurrent(card)) return

@@ -67,6 +67,7 @@ subset Mayfly consumes and the rules that keep it native.
 | `inbox` | `@deepseek-ai/dsh-agent-loop` | queued prompts and question replies |
 | `imageLimits` | `@deepseek-ai/dsh-api-session-controller` | prompt image admission |
 | `turnOutline` | `@deepseek-ai/dsh-session-turn-outline` | status and pane surfaces |
+| `agentTeam` | `@deepseek-ai/dsh-agent-team` | Team view, `/team` browser, and `/model` root-only team toggle |
 
 Host plugins read with `ctx.sessionProjections.snapshot(session, keys)`,
 `stateOf` for host-only state, and `onChanged` for subscriptions. A session
@@ -95,21 +96,28 @@ fallback only when no working-directory service is composed.
 | Tools | `ctx.tools` | schemas/get/execute for the exact Agent |
 | Commands | `ctx.commands` | register Mayfly-only names; execute native commands |
 | Approvals | `approval/request` event | answer through the decision card; no parallel approval store |
-| Questions | `ctx.userQuestions` | answer `user-questions/request`; read projection |
+| Questions | `ctx.userQuestions` | typed `remote.userQuestions.attachWait` (timed foreground claim stream) and `answer`; read projection |
 | Plan | `ctx.planMode` / `/plan` | display projection; write through service/command |
 | Goal | `ctx.goals` / `/goal` | display projection; write through service/command |
 | Jobs | `ctx.jobs` | list/get/readAt/kill; durable `job/registered`/`job/settled` |
-| Subagents | `ctx.subagents` | `startActivation`, `listChildren`/`listDescendants`, `interrupt`, catalog/control |
-| Schedule | `ctx.schedule` | selected Session's `list`; tasks are Host-wide and Session-bound |
-| Settings | `ctx.settings` / `ctx.settingsController` | describe/mutate; never patch YAML |
+| Subagents | `ctx.subagents` | `startActivation`, `listChildren`/`listDescendants`, `interruptByUser` (`i` in `/agents` and Agents view), catalog/control |
+| Agent Teams | `ctx.agentTeams` | `remote.agentTeams.setEnabled` (root-only toggle in `/model`, `/team on|off`, `/team`) and `agentTeam` projection (`mayfly.view.team`, `/team`) |
+| Schedule | `ctx.schedule` | `catalog`, `list`, `create`, `edit`, `run`, `history`, `deleteInactive`, `deliveryLimits`, `schedule/changed` (`/schedule` `This session`/`All tasks` + `mayfly.view.schedule`) |
+| Settings | `ctx.settings` / `ctx.settingsController` | describe/mutate; `session-log-deepseek` consent labels; atomic `subagent-model-selection-settings` (`enabled` + `allowedModels`); never patch YAML |
+| Web providers | `ctx.web` | `remote.web.listProviders()` + `web/providers-changed` dynamic choices in `/settings` |
 | Models | `ctx.llm` / `ctx.agentDefaultModel` | catalog/defaults; selection through the controller |
 | Credentials/account | `ctx.credentials*`, `ctx.authorization`, `ctx.deepseekAccount` | sign-in UI and redacted views |
 | Skills | `ctx.skills` | list/snapshot only |
 | MCP | `ctx.tools` (Host) / `mcpManager` (Remote) | Session tool visibility and resources via exact Agent's `ctx.tools`; lifecycle, status watch, restart, probe, and `'mcp-manager'` config via native `mcpManager` |
-| File references | `ctx.fileReferences` | `list(agent, query, signal)` plus the official mention grammar |
+| File & session references | `ctx.fileReferences`, `ctx.sessionReferenceResolver` | parallel `fileReferences.list` and `sessionReferenceResolver.candidates` in `@` completion (canonical `@[label](dsh-session:…)` tokens verbatim) |
 | Deliverables | `deliverables/presented` + `ctx.workspaceChanges` | `/files` cards and changed-file summaries |
-| Workspace | `ctx.workspaceRegistry` | `WorkspaceId`, archive, pin, grouping |
-| Plugins | `ctx.pluginManager` | `listBundles`, `installBundle`, `removeBundle`, `setBundleEnabled` |
+| Workspace | `ctx.workspaceRegistry` | `WorkspaceId`, create/rename/delete/reorder, archive, pin/unpin, session reorder, grouping |
+| Directory picker | `ctx.directoryPicker` | `@deepseek-ai/dsh-host-directory-picker-browse` pinned in `packages/host/cordis.patch.yml` for headless directory browsing |
+| Plugins | `ctx.pluginManager` | `listBundles`, `readBundleDetail`, `listPlugins`, `setPluginEnabled`, `listVersionExemptions`, `setVersionExemption`, `installBundle` (`requestId`), `waitForInstall`, `cancelInstall`, `removeBundle`, `setBundleEnabled`, `plugin-manager/{changed,install-state,update-state,install-log}` |
+| Plugin market | `ctx.pluginMarket` | `@deepseek-ai/dsh-plugin-market` (`listIndexes`, `setIndexes`, `search`, `readEntryDetail`, `plugin-market/changed`) merged alongside Mayfly's read-only `schemaVersion: 1` market (`mayfly.marketIndexUrl`) |
+| Plugin inventory | `ctx.pluginInventory` | `list()` powering the read-only `Loaded` tab in `/plugin` (live Cordis entries and `agentPresets`) |
+| Message feedback | `ctx.messageFeedback` | `list`, `put`, `delete` (`ifVersion` CAS) on finalized assistant `messageId` via stream `f` with inline telemetry disclosure |
+| Remote access | `ctx.remoteAccess` | `@deepseek-ai/dsh-api-remote-access/remote` mounted in `client/bundle.ts`; slot-free `HostAccessTracker` over `remoteAccess.follow` for read-only peer capability gating |
 | Working directory | `ctx.workingDirectory` | service-side changes mirrored by the `workingDirectory` projection |
 | Permissions | `ctx.permissionPresets` | catalog/current; `/permission` remains native |
 | Session query | `ctx.sessionQuery` | `/trace`, `/stats` history; no second log store |
@@ -132,20 +140,26 @@ writes where the stock transport lacks them; see the
 [Host package API](../packages/host/README.md) for its exact methods. It is not
 an arbitrary service invocation or filesystem facade.
 
-`ctx.pluginManager` owns all profile changes. The marketplace index is a
-read-only discovery source; Mayfly renders the manager's `ChangeResult` and
+`ctx.pluginManager` owns all profile changes. `/plugin` merges native format-1
+market indexes (`ctx.pluginMarket`, mounted in `packages/host/cordis.patch.yml`
+when `profileContext` is present) alongside Mayfly's own read-only
+`schemaVersion: 1` marketplace index (`mayfly.marketIndexUrl` /
+`DEFAULT_MARKET_INDEX_URL`), never passes Mayfly's index URL to
+`pluginMarket.setIndexes`, and degrades silently when `pluginMarket` is
+unmounted. Mayfly renders the manager's `ChangeResult`, live install logs, and
 restart semantics, and never spawns a package-manager process or edits a
 profile file.
 
 `tool-schedule` is a preset row, not a Host attachment. The shipped
 `standard`, `ptc`, `cordis`, and `mayfly-cordis` presets mount it; `minimal`
 does not. The Host `schedule` service stays Host-wide and comes enabled from
-the composed `dsh-web-app` row; a profile can disable it. `/schedule` reads the
-complete native `remote.schedule.catalog()` and keeps active tasks whose
-`involvedSessionIds` include the exact selected Session
-and refreshes on `schedule/changed`. The readonly panel does not require
-`schedule_create` in that preset. Reminder creation and cancellation remain in
-the conversation; the TUI does not add an `all` task-browser mode.
+the composed `dsh-web-app` row; a profile can disable it. `/schedule` defaults
+to `This session` (filtering tasks whose `involvedSessionIds` include the exact
+selected Session) and includes an `All tasks` tab for Host-wide management
+(`create`, `edit`, `run`, `history`, `delete`, `deleteInactive`, refreshed on
+`schedule/changed`), paired with the `mayfly.view.schedule` bottom view for
+current-session active reminders. The panel does not require `schedule_create`
+in that preset.
 
 ## Mayfly-owned keys
 
@@ -176,7 +190,7 @@ rewrites. Sessionless `/plan` records startup intent; a selected Session's
 | Owner | Commands |
 |---|---|
 | Native Host | `/permission`, `/plan`, `/goal`, `/compact`, `/feedback`, plus that Host's discovered command catalog |
-| Mayfly | `/permissions`, `/save`, `/copy`, `/sessions`, `/new`, `/fork`, `/rewind`, `/rename`, `/help`, `/mode`, `/model`, `/effort`, `/provider`, `/plugin`, `/preset`, `/mcp`, `/skills`, `/tools`, `/stats`, `/context`, `/version`, `/changelog`, `/trace`, `/update`, `/init`, `/schedule`, `/jobs`, `/agents`, `/btw`, `/quit`, `/theme`, `/settings`, `/files` |
+| Mayfly | `/permissions`, `/save`, `/copy`, `/sessions`, `/new`, `/fork`, `/rewind`, `/rename`, `/help`, `/mode`, `/model`, `/effort`, `/provider`, `/plugin`, `/preset`, `/mcp`, `/skills`, `/tools`, `/stats`, `/context`, `/version`, `/changelog`, `/trace`, `/update`, `/init`, `/schedule`, `/jobs`, `/agents`, `/team`, `/btw`, `/quit`, `/theme`, `/settings`, `/files` |
 
 The Remote's `/save` and `/export` write local files from Host-projected
 conversation data; `full` explicitly reads passive native audit pages. They do

@@ -27,7 +27,7 @@ function run(events: readonly SessionEvent[]): ReturnType<typeof foldConversatio
 
 describe('conversationProjectionDefinition', () => {
   it('pins the facts-paired state version and the conversation key', () => {
-    expect(conversationProjectionDefinition.stateVersion).toBe(14)
+    expect(conversationProjectionDefinition.stateVersion).toBe(15)
     expect(conversationProjectionDefinition.key).toBe('mayflyConversation')
   })
 
@@ -54,7 +54,7 @@ describe('conversationProjectionDefinition', () => {
     expect(definition.wire.viewSchema.safeParse(view).success).toBe(true)
     expect(definition.wire.view(resumed)).toBe(view)
     expect(conversationProjectionStateSchema.safeParse(resumed).success).toBe(true)
-    expect(definition.stateVersion).toBe(14)
+    expect(definition.stateVersion).toBe(15)
   })
 })
 
@@ -151,5 +151,38 @@ describe('foldConversationProjection', () => {
     ])
     const failed = state.entries.find(entry => entry.kind === 'error')
     expect(failed).toBeDefined()
+  })
+})
+
+describe('finalized assistant message identity', () => {
+  const content = [{ type: 'text', text: 'answer' }]
+  it('carries the durable message id on an appended final answer', () => {
+    const state = run([
+      event('turn/start', { turn: 1 }, 1, 1),
+      event('assistant/message', { turn: 1, step: 0, stream: [], message: { id: 'msg-1', role: 'assistant', content, source: { kind: 'model' } } }, 2, 2, 'append'),
+    ])
+    expect(state.entries).toMatchObject([{ kind: 'assistant', text: 'answer', streaming: false, messageId: 'msg-1' }])
+    expect(conversationProjectionStateSchema.safeParse(state).success).toBe(true)
+  })
+
+  it('stamps the id when finalizing a streamed answer and keeps drafts unidentified', () => {
+    const attempt = event('assistant/attempt', {
+      turn: 1, step: 0, stream: [{ type: 'text-chunks', time0: 1, index: 0, dt: [], texts: ['draft'] }],
+    }, 2, 2)
+    const draft = run([event('turn/start', { turn: 1 }, 1, 1), attempt])
+    expect(draft.entries).toMatchObject([{ kind: 'assistant', streaming: true }])
+    expect(draft.entries[0]).not.toHaveProperty('messageId')
+    const final = foldConversationProjection(draft, event('assistant/message', {
+      turn: 1, step: 0, stream: [], message: { id: 'msg-2', role: 'assistant', content, source: { kind: 'model' } },
+    }, 3, 3, 'append'))
+    expect(final.entries).toMatchObject([{ kind: 'assistant', text: 'answer', streaming: false, messageId: 'msg-2' }])
+  })
+
+  it('omits an empty message id', () => {
+    const state = run([
+      event('turn/start', { turn: 1 }, 1, 1),
+      event('assistant/message', { turn: 1, step: 0, stream: [], message: { id: '', role: 'assistant', content, source: { kind: 'model' } } }, 2, 2, 'append'),
+    ])
+    expect(state.entries[0]).not.toHaveProperty('messageId')
   })
 })

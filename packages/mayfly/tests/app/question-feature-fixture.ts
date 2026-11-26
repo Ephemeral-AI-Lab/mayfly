@@ -10,7 +10,7 @@ import type { MayflyDecisionWait } from '../../src/core/types.ts'
 import { vi } from 'vitest'
 import { HostKey, type HostClient } from '../../src/client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../../src/app/features.ts'
-import type { QuestionAnswer, QuestionRequest, OfficialQuestionWait } from '../../src/app/interactions/official.ts'
+import type { QuestionAnswer, QuestionRequest } from '../../src/app/interactions/official.ts'
 import { mountQuestionInteractions } from '../../src/app/interactions/questions.ts'
 import { fakeMayflyComponents, plainColors } from './render-fixture.ts'
 import { projection } from './approval-feature-fixture.ts'
@@ -37,7 +37,7 @@ export async function questionFixture() {
     readonly iterator: { next: ReturnType<typeof vi.fn<() => Promise<IteratorResult<{ remainingMs: number }>>>> }
     readonly dispose: ReturnType<typeof vi.fn<() => void>>
   }> = []
-  const attachWait = vi.fn((_session: SessionId, _call: ToolCallId, signal: AbortSignal): OfficialQuestionWait => {
+  const attachWait = vi.fn((_session: SessionId, _call: ToolCallId, signal: AbortSignal): ReturnType<HostClient['remote']['userQuestions']['attachWait']> => {
     const opening = Promise.withResolvers<IteratorResult<{ remainingMs: number }>>()
     const ending = Promise.withResolvers<IteratorResult<{ remainingMs: number }>>()
     const iterator = { next: vi.fn<() => Promise<IteratorResult<{ remainingMs: number }>>>().mockReturnValueOnce(opening.promise).mockReturnValue(ending.promise) }
@@ -45,7 +45,7 @@ export async function questionFixture() {
     signal.addEventListener('abort', aborted, { once: true })
     const dispose = vi.fn(() => { signal.removeEventListener('abort', aborted); ending.resolve({ done: true, value: undefined }) })
     waits.push({ opening, ending, iterator, dispose })
-    return { [Symbol.asyncIterator]: () => iterator, dispose }
+    return { [Symbol.asyncIterator]: () => iterator as AsyncIterator<{ remainingMs: number }>, send: vi.fn(), end: vi.fn(), dispose }
   })
   const answer = vi.fn(async (_session: SessionId, _call: ToolCallId, _answer: QuestionAnswer) => ({ ok: true as const, value: true }))
   const client = {

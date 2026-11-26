@@ -699,3 +699,24 @@ describe('the Session\'s directory', () => {
     expect(row({})).toMatchObject({ target: '/work/src/a.ts' })
   })
 })
+
+describe('assistant message feedback plumbing', () => {
+  it('carries durable messageId and feedback on finalized answers and omits them while streaming', () => {
+    const stream = new StreamFacts()
+    const finalized: TranscriptEntryModel = { ...(assistant(1, 'final') as Extract<TranscriptEntryModel, { readonly kind: 'transcript-assistant' }>), messageId: 'msg-final' }
+    const draft: TranscriptEntryModel = { ...(assistant(2, 'draft') as Extract<TranscriptEntryModel, { readonly kind: 'transcript-assistant' }>), streaming: true, messageId: 'msg-draft' }
+    const built = stream.build(
+      model([user(1, 'q1'), finalized, user(2, 'q2'), draft], [{ turn: 1, startedAt: NOON, endedAt: NOON + 1 }], true),
+      inputs({ feedback: new Map([['msg-final', 'positive'], ['msg-draft', 'negative']]) }),
+    )
+    const first = built.turns[0]!.rows.find(row => row.kind === 'answer')
+    const second = built.turns[1]!.rows.find(row => row.kind === 'answer')
+    expect(first).toMatchObject({ kind: 'answer', messageId: 'msg-final', feedback: 'positive' })
+    expect(second).not.toHaveProperty('messageId')
+    expect(second).not.toHaveProperty('feedback')
+    expect(stream.assistantMessageIdOf(finalized.id)).toBe('msg-final')
+    expect(stream.assistantMessageIdOf(`${finalized.id}.feedback`)).toBe('msg-final')
+    expect(stream.assistantMessageIdOf(draft.id)).toBeUndefined()
+    expect(stream.assistantMessageIdOf('user:1')).toBeUndefined()
+  })
+})

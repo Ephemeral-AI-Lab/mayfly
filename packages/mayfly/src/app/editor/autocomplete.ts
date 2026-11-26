@@ -9,7 +9,7 @@ import type { RemoteNotice } from '../notifications.ts'
 import type { EditorCommands } from './commands.ts'
 import type { EditorSkills } from './skills.ts'
 import type { EditorFeatureSession, EditorTokenSpan } from './types.ts'
-import { activeMention, applyMention, mentionItem } from './mentions.ts'
+import { activeMention, applyMention, isSessionMention, mentionItem, sessionMentionItem } from './mentions.ts'
 import { editorCommandLabel, filterEditorCommands, parseEditorCommand } from './utils.ts'
 import { extractSkillPrefix } from './skills.ts'
 
@@ -68,7 +68,7 @@ export class EditorAutocomplete {
 
   /** Finish a directory as a mention after the foundation's Enter-on-folder behavior. */
   acceptDirectory(value: string): void {
-    this.acceptedMentions.add(value)
+    if (!isSessionMention(value)) this.acceptedMentions.add(value)
   }
 
   /** Argument ghost for one completed slash token, including local aliases. */
@@ -116,24 +116,41 @@ export class EditorAutocomplete {
       if (selected === undefined) return null
       const endWait = this.options.beginWait(this.options.t('Searching files…'), signal)
       try {
-        const result = await selected.client.remote.fileReferences.list(selected.ref.sessionId, mention.query, signal)
-        if (this.disposed || ticket !== this.revision || signal.aborted || !result.ok) return null
+        const resolver = selected.client.remote.sessionReferenceResolver as
+          | typeof selected.client.remote.sessionReferenceResolver
+          | undefined
+        const [filesOutcome, sessionsOutcome] = await Promise.allSettled([
+          selected.client.remote.fileReferences.list(selected.ref.sessionId, mention.query, signal),
+          mention.quoted || resolver === undefined
+            ? Promise.resolve(undefined)
+            : resolver.candidates(selected.ref.sessionId, mention.query, signal),
+        ])
+        if (this.disposed || ticket !== this.revision || signal.aborted) return null
         const current = this.options.session()
         if (current?.client !== selected.client
           || current.ref.host !== selected.ref.host
           || current.ref.sessionId !== selected.ref.sessionId
           || current.generation !== selected.generation) return null
-        const items = result.value.flatMap((candidate): MayflyAutocompleteItem[] => {
-          const item = mentionItem(candidate, mention.quoted)
-          return item === undefined ? [] : [item]
-        })
+        const filesResult = filesOutcome.status === 'fulfilled' ? filesOutcome.value : undefined
+        const sessionsResult = sessionsOutcome.status === 'fulfilled' ? sessionsOutcome.value : undefined
+        const filesSettled = filesResult?.ok === true
+        const sessionsSettled = sessionsResult?.ok === true
+        if (!filesSettled && !sessionsSettled) return null
+        const fileItems = filesSettled
+          ? filesResult.value.flatMap((candidate): MayflyAutocompleteItem[] => {
+            const item = mentionItem(candidate, mention.quoted)
+            return item === undefined ? [] : [item]
+          })
+          : []
+        const sessionItems = sessionsSettled
+          ? sessionsResult.value.map(candidate => sessionMentionItem(candidate))
+          : []
+        const items = [...fileItems, ...sessionItems]
         if (items.length === 0) {
           this.options.notice.set(this.options.t('no matching files under the session cwd'))
           return null
         }
         return { items, prefix: mention.prefix }
-      } catch {
-        return null
       } finally {
         endWait()
       }
@@ -183,7 +200,7 @@ export class EditorAutocomplete {
     const line = lines[cursorLine] ?? ''
     if (prefix.startsWith('@') && activeMention(line, cursorCol) !== undefined) {
       const applied = applyMention(lines, cursorLine, cursorCol, item, prefix)
-      if (!item.label.endsWith('/')) this.acceptedMentions.add(item.value)
+      if (!isSessionMention(item.value) && !item.label.endsWith('/')) this.acceptedMentions.add(item.value)
       return applied
     }
     if (prefix.startsWith('#') && extractSkillPrefix(line.slice(0, cursorCol)) !== null) {

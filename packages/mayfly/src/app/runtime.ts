@@ -32,6 +32,7 @@ import { mountRemoteEditor, type RemoteEditorHandle } from './editor.ts'
 import { mountRemoteFeatures, type RemoteFeatureHandle } from './features.ts'
 import { mergeRemoteFeatureCommandSources, type RemoteFeatureCommandSource } from './features/commands.ts'
 import { resolveMayflyToolPresentation } from './host-composition.ts'
+import { RemoteMessageFeedbackController } from './interactions/message-feedback.ts'
 import { RemotePlainPanels } from './interactions/plain-panels.ts'
 import { mountRemoteOperationsComposition, type RemoteOperationsCompositionHandle } from './operations-composition.ts'
 import { RemotePanelController } from './panels.ts'
@@ -194,6 +195,14 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
         for (const listener of childListeners) listener()
       },
     })
+    const messageFeedback = new RemoteMessageFeedbackController(ctx, {
+      selection: () => {
+        const selection = displayedSelection()
+        return selection === undefined ? undefined : { ref: selection.ref, client: selection.client }
+      },
+      changed: () => { if (!lifetime.signal.aborted) transcript?.republish() },
+      notice: (text, severity) => { if (!lifetime.signal.aborted) editor?.notice.set(text, severity) },
+    })
     transcript = new TranscriptController({
       t, presentation,
       queued: () => displayedFacts().queue,
@@ -201,7 +210,11 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       tick: ctx.mayflyTick,
       focusMode: mode => { if (!lifetime.signal.aborted) ctx.emit('mayfly/focus-mode-changed', mode) },
       focusRow: row => { if (!lifetime.signal.aborted) ctx.emit('mayfly/focus-row-changed', row) },
-      context: () => transcriptContext!.snapshot(),
+      context: () => {
+        const snapshot = transcriptContext!.snapshot()
+        const ratings = messageFeedback.ratings()
+        return ratings === undefined || ratings.size === 0 ? snapshot : { ...snapshot, feedback: ratings }
+      },
       imageRefs,
       rows: {
         copy: (text, mode) => {
@@ -225,6 +238,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
             if (current()) editor?.notice.set(error instanceof Error ? error.message : String(error), 'error')
           })
         },
+        feedback: (messageId) => { if (!lifetime.signal.aborted) messageFeedback.open(messageId) },
       },
     })
     ctx.effect(() => ctx.on('mayfly/decision-requests-changed', (source, next) => {

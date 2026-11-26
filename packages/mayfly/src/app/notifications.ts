@@ -51,6 +51,11 @@ function modeKeys(mode: RemoteFocusMode, row: RemoteFocusRow, t: MayflyTranslate
     { text: t('x cancel'), priority: 2 }, { text: t('Enter expand'), priority: 4 },
     { text: t('c copy'), priority: 6 }, { text: t('↑/↓ select'), priority: 5 }, { text: t('Esc/q back'), priority: 0 },
   ]
+  if (mode === 'conversation' && row === 'assistant') return [
+    { text: t('↑/↓ select'), priority: 1 }, { text: t('f feedback'), priority: 3 }, { text: t('[/] turn'), priority: 4 }, { text: t('Enter expand'), priority: 2 },
+    { text: t('c copy'), priority: 5 }, { text: t('/ ? search'), priority: 4 }, { text: t('Ctrl+G editor'), priority: 6 },
+    { text: t('Shift+C JSON'), priority: 7 }, { text: t('Esc/q back'), priority: 0 },
+  ]
   if (mode === 'conversation') return [
     { text: t('↑/↓ select'), priority: 1 }, { text: t('[/] turn'), priority: 3 }, { text: t('Enter expand'), priority: 2 }, { text: t('c copy'), priority: 4 },
     { text: t('/ ? search'), priority: 3 }, { text: t('Ctrl+G editor'), priority: 5 },

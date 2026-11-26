@@ -18,6 +18,7 @@ vi.mock('../../src/app/operations/agents-view.ts', () => ({ mountAgentsView: vie
 vi.mock('../../src/app/features/workflow.ts', () => ({ mountWorkflowFeature: views.workflow }))
 const eventContext = (signal = new AbortController().signal): MayflyUiEventContext => ({ surfaceId: 'mayfly.agents', source: [], signal, revision: 1, operationId: 'action', report: vi.fn() })
 const choose = (id?: string, controlId = 'subagents'): MayflyUiActionEvent => ({ kind: 'selection-accept', controlId, selectedIds: id === undefined ? [] : [id], pagePath: [] })
+const interruptEvent = (id?: string): MayflyUiActionEvent => ({ ...activated('interrupt'), ...id === undefined ? {} : { inputs: { actionId: 'interrupt', draftRevision: 1, source: [], forms: [], selections: [{ pagePath: [], controlId: 'subagents', selectedIds: [id] }] } } })
 const stopEvent = (id?: string): MayflyUiActionEvent => ({ ...activated('stop'), ...id === undefined ? {} : { inputs: { actionId: 'stop', draftRevision: 1, source: [], forms: [], selections: [{ pagePath: [], controlId: 'subagents', selectedIds: [id] }] } } })
 const row = (id: string, extra: Partial<Extract<MayflySubagentTreeEntry, { readonly kind: 'child' }>> = {}): MayflySubagentTreeEntry => ({
   kind: 'child', id: SessionId(id), parentId: SessionId('session'), depth: 1, activity: 'inactive', hasChildren: false, mode: 'continuable', label: id, ...extra,
@@ -42,8 +43,9 @@ async function fixture(selected = true, primary = false) {
   ])
   const sessions = { list: { getSnapshot: () => ({ byId: { child: { cwd: '/work/child' } } }), subscribe: (listener: () => void) => { catalogListeners.add(listener); return () => { catalogListeners.delete(listener) } } }, subagentAddress: (id: string) => addresses.get(id) }
   const tree = vi.fn(async (..._args: unknown[]) => good(entries))
+  const interrupting = vi.fn(async (..._args: unknown[]) => good({ accepted: true as const }))
   const stopping = vi.fn(async (..._args: unknown[]) => good({ kind: 'success' as const, text: 'stopped subagent child' }))
-  Object.assign(f.client, { sessions }); Object.assign(f.client.remote, { mayflyHost: { subagentTree: tree, subagentStop: stopping } })
+  Object.assign(f.client, { sessions }); Object.assign(f.client.remote, { mayflyHost: { subagentTree: tree, subagentStop: stopping }, subagents: { interruptByUser: interrupting } })
   const present = vi.fn(), closePresent = vi.fn(), showPrimary = vi.fn(), release = vi.fn()
   const retain = vi.fn((..._args: unknown[]) => ({ ready: Promise.resolve({ sessionId: SessionId('child') }), release }))
   const options = { localCwd: '/work', present, closePresent, showPrimary, ...primary ? { primary: () => primarySelection } : {}, btw: { retainColdSubagentView: retain } } as unknown as RemoteOperationsContext['options']
@@ -65,7 +67,7 @@ async function fixture(selected = true, primary = false) {
   const act = async (event: MayflyUiActionEvent, signal?: AbortSignal) => await panels.at(-1)!.options.action!(event, eventContext(signal))
   const open = async (signal?: AbortSignal) => { await f.run('agents', '', signal); return panels.at(-1)! }
   const text = () => JSON.stringify(panels.at(-1)!.options.view())
-  return { ...f, released, seam: views.agents.mock.calls.at(-1)![1] as AgentsViewSeam, workflowSeam: views.workflow.mock.calls.at(-1)![1] as WorkflowViewSeam, context, primarySelection, tree, stopping, present, closePresent, retain, release, addresses, panels, stop, act, open, text, showPrimary, catalogListeners,
+  return { ...f, released, seam: views.agents.mock.calls.at(-1)![1] as AgentsViewSeam, workflowSeam: views.workflow.mock.calls.at(-1)![1] as WorkflowViewSeam, context, primarySelection, tree, interrupting, stopping, present, closePresent, retain, release, addresses, panels, stop, act, open, text, showPrimary, catalogListeners,
     setEntries: (next: readonly MayflySubagentTreeEntry[]) => { entries = next },
     catalog: () => { for (const listener of catalogListeners) listener() },
     closeDuringOpen: () => { closeOnOpen = true },
@@ -78,7 +80,7 @@ describe('reference descendant command and presentation', () => {
     await f.open()
     expect(f.options.notice.set).toHaveBeenCalledWith('no session is live yet', 'error')
     expect(f.panels).toEqual([])
-    for (const input of ['close', 'child', 'stop', 'stop child extra']) await expect(f.run('agents', input)).rejects.toThrow('usage: /agents [stop <id>]')
+    for (const input of ['close', 'child', 'stop', 'interrupt', 'stop child extra']) await expect(f.run('agents', input)).rejects.toThrow('usage: /agents [interrupt|stop <id>]')
     f.select(true)
     const panel = await f.open()
     expect(f.showPrimary).toHaveBeenCalledOnce()
@@ -90,11 +92,14 @@ describe('reference descendant command and presentation', () => {
     expect(JSON.stringify(node)).not.toContain('btw')
     expect(JSON.stringify(node)).toContain('"tree":true')
     expect(JSON.stringify(node)).toContain('"filterMode":"slash"')
+    expect(JSON.stringify(node)).toContain('"key":"i"')
+    expect(JSON.stringify(node)).toContain('Interrupt turn')
+    expect(JSON.stringify(node)).toContain('Not running; there is nothing to interrupt')
     expect(JSON.stringify(node)).toContain('"semantic":"delete"')
     expect(JSON.stringify(node)).toContain('Stop selected subagent?')
     expect(JSON.stringify(node)).toContain('Its live Agent shuts down; the stored conversation stays browsable.')
     expect(JSON.stringify(node)).not.toContain('agents-open')
-    expect(f.context.base.commands.list()[0]!.input).toEqual({ hint: '[stop <id>]' })
+    expect(f.context.base.commands.list()[0]!.input).toEqual({ hint: '[interrupt|stop <id>]' })
   })
 
   it('keeps primary ownership while a child conversation is displayed', async () => {
@@ -141,6 +146,37 @@ describe('exact native descendant stop', () => {
     f.stopping.mockRejectedValueOnce(new Error('stop failed'))
     await f.run('agents', 'stop child')
     expect(f.options.notice.set).toHaveBeenCalledWith('stop failed', 'error')
+  })
+
+  it('interrupts a running subagent turn via subagents.interruptByUser with notice and without closing its conversation', async () => {
+    const f = await fixture()
+    await f.run('agents', 'interrupt child')
+    expect(f.interrupting).toHaveBeenCalledWith(SessionId('child'))
+    expect(f.closePresent).not.toHaveBeenCalled()
+    expect(f.options.notice.set).toHaveBeenCalledExactlyOnceWith('Interrupted subagent turn', 'info')
+
+    f.interrupting.mockResolvedValueOnce(bad('interrupt refused') as never)
+    await f.run('agents', 'interrupt child')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('interrupt refused', 'error')
+
+    const panel = await f.open()
+    expect(await f.act(interruptEvent())).toEqual({ kind: 'failed', message: 'Select a subagent first' })
+    expect(await f.act(interruptEvent('child'))).toEqual({ kind: 'completed', feedback: { severity: 'info', message: 'Interrupted subagent turn' } })
+    expect(panel.refresh).toHaveBeenCalledOnce()
+
+    // Retires pending interrupt across caller abort and reconnect.
+    for (const reject of [false, true]) {
+      const fStale = await fixture()
+      const caller = new AbortController()
+      const pending = Promise.withResolvers<Awaited<ReturnType<typeof fStale.interrupting>>>()
+      fStale.interrupting.mockReturnValueOnce(pending.promise)
+      const running = fStale.run('agents', 'interrupt child', caller.signal)
+      caller.abort()
+      if (reject) pending.reject(new Error('late interrupt failure'))
+      else pending.resolve(good({ accepted: true }))
+      await running
+      expect(fStale.options.notice.set).not.toHaveBeenCalled()
+    }
   })
 
   it('reads the selected row from the confirmed action, relists after real stop and preserves feedback', async () => {
@@ -342,6 +378,8 @@ describe('the calls the views share with /agents', () => {
     expect(views.agents.mock.calls.at(-1)![0]).toBe(f.options)
     expect(await f.seam.tree(live())).toHaveLength(5)
     expect(f.tree).toHaveBeenCalledWith({ sessionId: 'session' }, expect.any(AbortSignal))
+    await expect(f.seam.interrupt('child', live())).resolves.toMatchObject({ kind: 'completed', feedback: { message: 'Interrupted subagent turn' } })
+    expect(f.interrupting).toHaveBeenCalledWith(SessionId('child'))
     await expect(f.seam.stop('child', live())).resolves.toMatchObject({ kind: 'completed' })
     expect(f.stopping).toHaveBeenCalledWith({ sessionId: 'session', childSessionId: 'child' }, expect.any(AbortSignal))
     await expect(f.workflowSeam.open('child', live())).resolves.toEqual({ kind: 'completed' })
@@ -371,6 +409,7 @@ describe('the calls the views share with /agents', () => {
     await expect(f.seam.open('child', raced.signal)).resolves.toEqual({ kind: 'cancelled' })
     f.select(false)
     await expect(f.seam.tree(live())).resolves.toBeUndefined()
+    await expect(f.seam.interrupt('child', live())).resolves.toEqual({ kind: 'cancelled' })
     await expect(f.seam.stop('child', live())).resolves.toEqual({ kind: 'cancelled' })
     await expect(f.seam.open('child', live())).resolves.toEqual({ kind: 'cancelled' })
   })

@@ -15,7 +15,16 @@
 - id: harness-dev-context
   disabled: true
 
+# Serve headless directory browsing so a terminal client can choose a Host
+# workspace directory without a native desktop dialog.
+- id: directory-picker
+  name: '@deepseek-ai/dsh-host-directory-picker-browse'
+
 - insert:
+    - id: plugin-market
+      name: '@deepseek-ai/dsh-plugin-market'
+      disabled: !!js "!ctx.get('profileContext')"
+
     - id: mayfly-host
       name: '@ephemeral-ai/mayfly-host'
 

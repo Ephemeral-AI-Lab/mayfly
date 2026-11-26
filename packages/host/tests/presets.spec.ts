@@ -91,6 +91,12 @@ describe('Host creative preset composition', () => {
       openBrowser: false, printUrl: false, surfaceContext: false,
     })
     expect(rows.find(row => row.id === 'harness-dev-context')).toEqual({ id: 'harness-dev-context', disabled: true })
-    expect(rows.flatMap(row => row.insert ?? []).map(row => row.id)).toEqual(['mayfly-host', 'mayfly-host-startup', 'mayfly'])
+    expect(rows.find(row => row.id === 'directory-picker')).toEqual({
+      id: 'directory-picker', name: '@deepseek-ai/dsh-host-directory-picker-browse',
+    })
+    const inserted = rows.flatMap(row => row.insert ?? [])
+    expect(inserted.map(row => row.id)).toEqual(['plugin-market', 'mayfly-host', 'mayfly-host-startup', 'mayfly'])
+    expect(inserted[0]).toMatchObject({ name: '@deepseek-ai/dsh-plugin-market' })
+    expect(String(inserted[0]!.disabled)).toContain("!ctx.get('profileContext')")
   })
 })

@@ -142,7 +142,8 @@ describe('Remote rc.2 plugin marketplace', () => {
     expect(textOf(panel.view())).toContain('Alpha plugin')
     expect(textOf(panel.view())).toContain('Installed')
     expect(textOf(panel.view())).toContain('Updates')
-    expect(textOf(panel.view())).toContain('Browse')
+    expect(textOf(panel.view())).toContain('Discover')
+    expect(textOf(panel.view())).toContain('Loaded')
     expect(textOf(panel.view())).toContain('Read')
     test.dispose()
     expect(test.unregister).toHaveBeenCalledOnce()
@@ -152,7 +153,7 @@ describe('Remote rc.2 plugin marketplace', () => {
   it('uses native install results and reports the restart boundary without local package writes', async () => {
     const test = fixture()
     await test.execute('install alpha')
-    expect(test.manager.installBundle).toHaveBeenCalledWith('@scope/alpha@2.0.0', { enabled: true })
+    expect(test.manager.installBundle).toHaveBeenCalledWith('@scope/alpha@2.0.0', { enabled: true, requestId: expect.any(String) })
     expect(test.manager.listBundles).toHaveBeenCalledTimes(3)
     expect(test.notify.report).toHaveBeenLastCalledWith(
       'plugin/alpha/install', { kind: 'app', targetId: 'plugin-market' },
@@ -172,14 +173,14 @@ describe('Remote rc.2 plugin marketplace', () => {
 
     const offered = fixture({ bundles: [bundle({ installed: false, installTarget: { spec: '@scope/alpha@2.1.0', version: '2.1.0' } })] })
     await offered.execute('install alpha')
-    expect(offered.manager.installBundle).toHaveBeenCalledWith('@scope/alpha@2.1.0', { enabled: true, saveExact: true })
+    expect(offered.manager.installBundle).toHaveBeenCalledWith('@scope/alpha@2.1.0', { enabled: true, saveExact: true, requestId: expect.any(String) })
     offered.dispose()
   })
 
   it('routes GitHub sources and removal through the exact selected Host', async () => {
     const test = fixture({ bundles: [bundle()] })
     await test.execute('install alpha --source github')
-    expect(test.manager.installBundle).toHaveBeenCalledWith('github:example/alpha#v2', { enabled: true })
+    expect(test.manager.installBundle).toHaveBeenCalledWith('github:example/alpha#v2', { enabled: true, requestId: expect.any(String) })
     await test.execute('uninstall alpha')
     expect(test.manager.removeBundle).toHaveBeenCalledWith('@scope/alpha')
     test.dispose()
@@ -214,7 +215,7 @@ describe('Remote rc.2 plugin marketplace', () => {
     expect(test.notice.set).toHaveBeenLastCalledWith('Manage Mayfly packages with /update', 'error')
     await test.execute('info @ephemeral-ai/mayfly-host')
     expect(test.notice.set).toHaveBeenLastCalledWith('Manage Mayfly packages with /update', 'error')
-    await test.execute('')
+    await test.execute('list')
     await settled()
     expect(textOf(browser().view())).not.toContain('@ephemeral-ai/mayfly-host')
     expect(textOf(browser().view())).toContain('@scope/extra')
@@ -290,11 +291,11 @@ describe('Remote rc.2 plugin marketplace', () => {
     expect(textOf(browser().view())).toContain('back')
     expect(browser().back?.()).toBe(true)
     expect(browser().back?.()).toBe(false)
-    await browser().action!({ kind: 'selection-accept', controlId: 'plugins-browse', selectedIds: ['alpha'], pagePath: [] } as MayflyUiActionEvent, eventContext())
+    await browser().action!({ kind: 'selection-accept', controlId: 'plugins-discover', selectedIds: ['alpha'], pagePath: [] } as MayflyUiActionEvent, eventContext())
     expect(browser().back?.()).toBe(true)
     await browser().action!({ kind: 'activate', actionId: 'source' } as MayflyUiActionEvent, eventContext())
     await browser().action!({ kind: 'activate', actionId: 'install' } as MayflyUiActionEvent, eventContext())
-    expect(test.manager.installBundle).toHaveBeenCalledWith('github:example/alpha#v2', { enabled: true })
+    expect(test.manager.installBundle).toHaveBeenCalledWith('github:example/alpha#v2', { enabled: true, requestId: expect.any(String) })
     test.dispose()
   })
 
@@ -318,7 +319,7 @@ describe('Remote rc.2 plugin marketplace', () => {
 const settled = () => new Promise<void>(resolve => setImmediate(resolve))
 const ok = <T>(value: T) => ({ ok: true as const, value })
 const perform = async (actionId: string, context = eventContext()) => await browser().action!({ kind: 'activate', actionId, controlId: 'market-actions', pagePath: [] }, context)
-const choosePlugin = async (id?: string) => await browser().action!({ kind: 'selection-accept', controlId: 'plugins-browse', selectedIds: id === undefined ? [] : [id], pagePath: [] }, eventContext())
+const choosePlugin = async (id?: string) => await browser().action!({ kind: 'selection-accept', controlId: 'plugins-discover', selectedIds: id === undefined ? [] : [id], pagePath: [] }, eventContext())
 const observe = (event: Parameters<NonNullable<RemoteBrowserOptions['observe']>>[0]) => browser().observe!(event)
 const catalog = (entries: readonly MarketEntry[] = [entry], extra: Record<string, unknown> = {}) => ({ status: 'fresh', index: { schemaVersion: 1, entries, ...extra } })
 const nativeChange = (application: ChangeResult['application'], rest: Partial<ChangeResult> = {}) => ok({ application, ...rest })
@@ -338,6 +339,7 @@ describe('marketplace native refusal and mutation semantics', () => {
         ['bundle-in-use', 'this bundle is still in use'], ['stale-approval', 'a saved build approval is out of date'],
         ['invalid-spec', 'the package spec is invalid'], ['ambiguous-install', 'the installation added more than one package'],
         ['unknown-plugin', 'the plugin is no longer installed'], ['unsupported-platform', 'this bundle does not support the Host platform'],
+        ['unexpected-package', 'the installation produced an unexpected package'],
       ] as const).map(([code, text]) => [{ code } as ManagementError, text] as [ManagementError, string]),
       [{ code: 'operation-error' } as ManagementError, 'the package operation failed'],
       [{ code: 'operation-error', diagnostic: '' } as ManagementError, 'the package operation failed'],
@@ -440,9 +442,9 @@ describe('marketplace reference navigation and native catalog observations', () 
     await test.execute(''); await settled()
     expect(browser().isCurrent()).toBe(true)
     observe({ kind: 'tab-change', controlId: 'market-tabs', tabId: 'ignored', pagePath: [] })
-    for (const tabId of ['installed', 'installed', 'updates', 'browse']) observe({ kind: 'tab-change', controlId: 'market-tabs', tabId, pagePath: [] })
-    for (const [controlId, itemId] of [['ignored', 'alpha'], ['plugins-installed', 'unlisted:@scope/unlisted'], ['plugins-browse', 'alpha'], ['plugins-browse', 'alpha']]) observe({ kind: 'focus-change', controlId: controlId!, itemId: itemId!, pagePath: [] })
-    observe({ kind: 'focus-change', controlId: 'plugins-browse', pagePath: [] })
+    for (const tabId of ['installed', 'installed', 'updates', 'discover']) observe({ kind: 'tab-change', controlId: 'market-tabs', tabId, pagePath: [] })
+    for (const [controlId, itemId] of [['ignored', 'alpha'], ['plugins-installed', 'unlisted:@scope/unlisted'], ['plugins-discover', 'alpha'], ['plugins-discover', 'alpha']]) observe({ kind: 'focus-change', controlId: controlId!, itemId: itemId!, pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'plugins-discover', pagePath: [] })
     observe({ kind: 'tab-change', controlId: 'market-tabs', tabId: 'installed', pagePath: [] })
     await perform('group'); await perform('group'); await perform('group')
     expect(textOf(browser().view())).toContain('group: category')
@@ -712,10 +714,10 @@ describe('marketplace pending refresh ownership', () => {
     const test = fixture()
     await test.execute('info alpha')
     expect(textOf(browser().view())).toContain('Reads project files.')
-    observe({ kind: 'focus-change', controlId: 'plugins-browse', itemId: 'beta', pagePath: [] })
+    observe({ kind: 'focus-change', controlId: 'plugins-discover', itemId: 'beta', pagePath: [] })
     expect(textOf(browser().view())).toContain('Second plugin.')
     expect(await perform('install')).toMatchObject({ kind: 'accepted' })
-    expect(test.manager.installBundle).toHaveBeenCalledWith('@scope/beta@1.0.0', { enabled: true })
+    expect(test.manager.installBundle).toHaveBeenCalledWith('@scope/beta@1.0.0', { enabled: true, requestId: expect.any(String) })
     test.dispose()
   })
 })

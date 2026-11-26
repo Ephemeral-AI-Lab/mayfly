@@ -20,7 +20,9 @@ const BLOCKED = {
   'parent-not-live': 'Its direct parent is not live',
 } as const
 const zh: Readonly<Record<string, string>> = {
-  'Subagents': '子代理', 'Stop selected': '停止所选', 'stop': '停止',
+  'Subagents': '子代理', 'Interrupt turn': '中断当前轮次', 'interrupt': '中断', 'Interrupted subagent turn': '已中断子代理当前轮次',
+  'Not running; there is nothing to interrupt': '未运行；没有需要中断的轮次',
+  'Stop selected': '停止所选', 'stop': '停止',
   'Stop selected subagent?': '停止所选子代理？',
   'Its live Agent shuts down; the stored conversation stays browsable.': '其运行中的 Agent 将关闭；已存储的对话仍可浏览。',
   'Stop': '停止', 'Only continuable subagents can be stopped': '只能停止可延续的子代理',
@@ -98,20 +100,25 @@ class RemoteAgentsController extends RemoteFeatureController<RemoteOperationsCon
           browser!.close()
           return await this.openChild(current, entry, opening)
         }
-        if (event.kind !== 'activate' || event.actionId !== 'stop') return { kind: 'completed' }
+        if (event.kind !== 'activate' || (event.actionId !== 'stop' && event.actionId !== 'interrupt')) return { kind: 'completed' }
         const id = event.inputs?.selections?.find(selection => selection.controlId === 'subagents')?.selectedIds[0]
         if (id === undefined) return { kind: 'failed', message: this.t('Select a subagent first') }
-        const stopping = this.sessionOperation(current, AbortSignal.any([operation.signal, owner.signal]))!
+        const running = this.sessionOperation(current, AbortSignal.any([operation.signal, owner.signal]))!
         try {
-          const result = await this.stop(current, id, stopping)
+          const result = event.actionId === 'interrupt'
+            ? await this.interrupt(current, id, running)
+            : await this.stop(current, id, running)
           if (result.kind === 'completed') await refresh()
           return result
-        } finally { stopping.dispose() }
+        } finally { running.dispose() }
       }
       browser = openRemoteBrowser(this.agentsContext.base, {
         id: 'mayfly.agents', scope: { kind: 'session', sessionId: current.ref.sessionId },
         signal: operation.signal, isCurrent: () => operation.valid(),
         view: () => agentsPanelModel(entries.map((entry): MayflySubagentTreeEntry => ({ ...entry,
+          interruptBlocked: entry.kind === 'child' && entry.activity !== 'running'
+            ? this.t('Not running; there is nothing to interrupt')
+            : undefined,
           stopBlocked: entry.stopBlocked === undefined ? undefined : this.t(BLOCKED[entry.stopBlocked]),
         })), Date.now(), this.t), action,
         onClosed: () => { operation.dispose() },
@@ -123,6 +130,18 @@ class RemoteAgentsController extends RemoteFeatureController<RemoteOperationsCon
     } catch (error) {
       if (operation.valid()) this.agentsContext.base.notice.set(remoteErrorMessage(error), 'error')
       operation.dispose()
+    }
+  }
+
+  private async interrupt(current: RemoteFeatureSelection, id: string, operation: RemoteFeatureOperation): Promise<MayflyUiActionReply> {
+    try {
+      await remoteValue(current.client.remote.subagents.interruptByUser(SessionId(id)))
+      if (!operation.valid()) return { kind: 'cancelled' }
+      const message = this.t('Interrupted subagent turn')
+      this.agentsContext.base.notice.set(message, 'info')
+      return { kind: 'completed', feedback: { severity: 'info', message } }
+    } catch (error) {
+      return operation.valid() ? { kind: 'failed', message: remoteErrorMessage(error) } : { kind: 'cancelled' }
     }
   }
 
@@ -168,6 +187,11 @@ class RemoteAgentsController extends RemoteFeatureController<RemoteOperationsCon
     return await this.onPrimary(signal, (current, operation) => this.tree(current, operation))
   }
 
+  /** Interrupt one running child's turn from a view without tearing down a continuable child. */
+  async viewInterrupt(id: string, signal: AbortSignal): Promise<MayflyUiActionReply> {
+    return await this.onPrimary(signal, (current, operation) => this.interrupt(current, id, operation)) ?? { kind: 'cancelled' }
+  }
+
   /** Stop one child from a view. */
   async viewStop(id: string, signal: AbortSignal): Promise<MayflyUiActionReply> {
     return await this.onPrimary(signal, (current, operation) => this.stop(current, id, operation)) ?? { kind: 'cancelled' }
@@ -192,8 +216,8 @@ class RemoteAgentsController extends RemoteFeatureController<RemoteOperationsCon
   readonly execute = async (rawInput: string, caller: AbortSignal): Promise<void> => {
     if (caller.aborted || this.stopped) return
     const input = rawInput.trim()
-    const match = /^stop\s+(\S+)$/u.exec(input)
-    if (input !== '' && match === null) throw new Error('usage: /agents [stop <id>]')
+    const match = /^(interrupt|stop)\s+(\S+)$/u.exec(input)
+    if (input !== '' && match === null) throw new Error('usage: /agents [interrupt|stop <id>]')
     const current = this.context.hosts.current()
     if (current === undefined) { this.agentsContext.base.notice.set(this.t('no session is live yet'), 'error'); return }
     if (match === null) {
@@ -204,9 +228,13 @@ class RemoteAgentsController extends RemoteFeatureController<RemoteOperationsCon
     const operation = this.sessionOperation(current, caller)
     if (operation === undefined) return
     try {
-      const reply = await this.stop(current, match[1]!, operation)
+      const verb = match[1]!
+      const id = match[2]!
+      const reply = verb === 'interrupt'
+        ? await this.interrupt(current, id, operation)
+        : await this.stop(current, id, operation)
       if (reply.kind === 'failed') this.agentsContext.base.notice.set(reply.message, 'error')
-      else if (reply.kind === 'completed') this.agentsContext.base.notice.set(reply.feedback!.message, 'info')
+      else if (reply.kind === 'completed' && verb === 'stop') this.agentsContext.base.notice.set(reply.feedback!.message, 'info')
     } finally { operation.dispose() }
   }
 }
@@ -216,11 +244,12 @@ export function mountRemoteAgentsOperations(context: RemoteOperationsContext): (
   const controller = new RemoteAgentsController(context)
   const unregister = context.base.commands.register({
     name: 'agents', description: 'Browse this session\'s subagents, view one, or stop a continuable child',
-    input: { hint: '[stop <id>]' }, execute: controller.execute,
+    input: { hint: '[interrupt|stop <id>]' }, execute: controller.execute,
   })
   const open = (id: string, signal: AbortSignal): Promise<MayflyUiActionReply> => controller.viewOpen(id, signal)
   const offAgents = mountAgentsView(context.base, {
     tree: signal => controller.viewTree(signal),
+    interrupt: (id, signal) => controller.viewInterrupt(id, signal),
     stop: (id, signal) => controller.viewStop(id, signal),
     open,
     blocked: reason => controller.blocked(reason),
