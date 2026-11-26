@@ -37,7 +37,7 @@ function accountStream() {
           while (!signal.aborted) {
             if (queue.length === 0) await new Promise<void>(resolve => { wake = resolve })
             if (signal.aborted) return
-            while (queue.length > 0) yield queue.shift()!
+            while (queue.length > 0) yield { type: 'snapshot' as const, state: queue.shift()! }
           }
         } finally {
           listeners.delete(changed)
@@ -65,8 +65,16 @@ export async function accountFixture() {
     signOut: vi.fn(async (..._args: unknown[]) => ({ ok: true as const, value: accountView() })),
     watch: stream.watch,
   }
+  const remoteListeners = new Map<string, Set<() => void>>()
+  const $on = vi.fn((event: string, listener: () => void) => {
+    const listeners = remoteListeners.get(event) ?? new Set<() => void>()
+    remoteListeners.set(event, listeners)
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  })
+  const emitRemote = (event: string): void => { for (const listener of remoteListeners.get(event) ?? []) listener() }
   const remote = {
-    $host: { isLoopback: true }, $on: vi.fn(() => () => {}), account,
+    $host: { isLoopback: true }, $on, account,
     session: {
       modelCatalog: vi.fn(async () => ({ ok: true as const, value: {
         default: { provider: 'deepseek-official', model: 'deepseek-chat' }, routableProviders: ['deepseek-official', 'deepseek-account'], failures: [],
@@ -150,9 +158,9 @@ export async function accountFixture() {
   const cleanup = async (): Promise<void> => { accounts.dispose(); await owner.dispose() }
   return {
     ctx, owner, accounts, client, context, remote, account, io, stream, state, stateListeners, topologyListeners, localeListeners,
-    presentation, notice, current, dispatch, activate, dismiss, cleanup,
+    presentation, notice, current, dispatch, activate, dismiss, cleanup, remoteListeners, emitRemote,
     reconnect: (): void => { state.generation += 1; for (const listener of stateListeners) listener() },
     detach: (): void => { attached = []; active = undefined; for (const listener of topologyListeners) listener() },
-    switchHost: (): void => { active = { key: HostKey('other-host') } as HostClient; attached = [client, active]; for (const listener of topologyListeners) listener() },
+    switchHost: (): void => { active = { key: HostKey('other-host'), remote: { $on: () => () => {} } } as unknown as HostClient; attached = [client, active]; for (const listener of topologyListeners) listener() },
   }
 }

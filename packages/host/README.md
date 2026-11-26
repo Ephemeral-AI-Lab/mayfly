@@ -23,7 +23,7 @@ Session turn-boundary guard permits a preset change. Registration and skill
 loading belong to Host; the TUI package ships no preset.
 
 Creative mode can inspect native services and author ordinary persistent Host
-bundles and Agent presets. Harness `0.2.2-rc.1` supplies only
+bundles and Agent presets. Harness `0.2.2-rc.5` supplies only
 `cordis_inspect_list` and `cordis_inspect_query` as Cordis model tools; it no
 longer supplies model tools to define, mount, run, stop, or remove dynamic
 packages. The Host runner retains a programmatic lifecycle, with `code.host`
@@ -50,7 +50,7 @@ persona and skills explain this API limit explicitly.
 - The Loader entry `mayfly` registers the complete volatile Mayfly preference schema with official settings, so `remote.settings` reads and writes the namespace directly. Theme and locale application remains TUI-local.
 - `skillCatalog` returns `{ skills, complete }` with native `source` and `provider` fields in addition to the official list data. `modelCatalogDetails` returns adapter-resolved `provider`, `id`, `name`, `providerLabel`, optional `contextWindow`, `efforts`, and `defaultEffort`. `defaultModel` accepts `{ operation: 'read' }` or `{ operation: 'select', provider, model, reasoningEffort? }` and returns the resulting selection through `agentDefaultModel`, without a Session.
 - `permissionCatalogDetails` returns the official options/defaults plus a `specs` map of each row's `sandbox` and `approval`, and `yolo` for an optional `currentPreset`. `providerBalance` returns official API-key wallets or `network`/`rejected`/`no-key`; the key and Authorization header stay on Host.
-- `retractTurn` accepts `{ sessionId, messageId }` and returns whether a matching running tool-free turn was accepted. It cancels through the exact Agent, then writes the Mayfly replacement marker only after the authoritative close commits. It never aliases ordinary cancel or `updateQueue`. `subagentTree` accepts `{ sessionId }` and returns the complete native descendant tree, diagnostics, and readonly live presentation metrics without activating cold children. `subagentStop` accepts `{ sessionId, childSessionId }`, rechecks that root's current native descendants and liveness guards, and waits for `drainChildren` through the exact direct parent. Cancellation retires the reply without cancelling native teardown.
+- `retractTurn` accepts `{ sessionId, messageId }` and returns whether a matching running tool-free turn was accepted. It cancels through the exact Agent, then writes the Mayfly replacement marker only after the authoritative close commits. It never aliases ordinary cancel or `updateQueue`. `subagentTree` accepts `{ sessionId }` and returns the complete native descendant tree, diagnostics, and readonly live presentation metrics without activating cold children. `subagentStop` accepts `{ sessionId, childSessionId }`, rechecks that root's current native descendants and liveness guards, and interrupts the child's current turn through `subagents.interrupt` with the exact direct parent as ancestor authority.
 - `workspaceChangesSummary` takes `{ sessionId, seq }`; `workspaceChangesDiff` adds `index`. They return retained native summaries/hunks or `null` without activating a Session. A Host restart or Session disposal may leave no comparison available; these reads do not restore a separate history store. `workspacePath` resolves an existing workspace by canonical path without creation or mutation.
 - `deliveredFile` takes `{ sessionId, deliveryId, preview? }` for an authoritative recorded delivery, resolves it through the exact Agent's native filesystem, and returns metadata and an optional text preview capped at 256 KiB. Native filesystem targets never cross the wire. `latestWorkspaceChanges` reads the retained native summary without activating an Agent.
 - `statsSession` reads one passive native usage digest and creation metadata. `statsHistory` takes `{ sessionId, allWorkspaces }` and streams whole progress/digest snapshots. It requires global Host authorization in both workspace modes before listing or observing any history; authorization for the anchor Session alone is insufficient. A denied request uses `remote-access/denied`. Only verified cold revisions can reuse a digest; live Sessions are recomputed. `traceCatalog` reads the canonical passive native timeline; `traceDetail` takes its selected `{ sessionId, seq, eventSeqs }` and rechecks those exact event identities before returning immutable raw JSON and native replacement/source relationships. These reads never activate an Agent.
@@ -71,7 +71,7 @@ dsh `0.2.2-rc.1` exposes no public configured-MCP-server or transport-health cat
 ## Development profile
 
 Use Node `>=24.9.0`, pinned pnpm `11.7.0`, and an isolated official dsh
-`0.2.2-rc.1` executable. From the repository root:
+`0.2.2-rc.5` executable. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile

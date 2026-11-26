@@ -39,7 +39,7 @@ function fixture() {
   let generation = 1
   const listeners = new Set<() => void>()
   const states = new Set<() => void>()
-  const bundle = { name: '@ephemeral-ai/mayfly-host', installed: true, enabled: true, updatable: true, version: '1.0.0' }
+  const bundle = { name: '@ephemeral-ai/mayfly-host', installed: true, enabled: true, update: 'registry' as 'registry' | undefined, version: '1.0.0' }
   const listBundles = vi.fn(async () => ok(installed === undefined ? [] : [{ ...bundle, version: installed }]))
   const listVersions = vi.fn(async (): Promise<unknown> => ok({ status: 'listed', registry: null, installed: '1.0.0', versions: [{ version: '1.1.0', tags: ['latest'], bundle: true }], omitted: 0 }))
   const updateBundle = vi.fn(async () => { installed = '1.1.0'; return ok({ from: '1.0.0', to: '1.1.0', step: 'install', result: { changed: true, application: 'restart-required' } }) })
@@ -251,13 +251,13 @@ describe('split release upgrade', () => {
   it('blocks linked profiles and linked launchers using the reference blocked panel', async () => {
     const test = fixture()
     try {
-      test.bundle.updatable = false
+      test.bundle.update = undefined
       await test.controller.execute('', signal())
       expect(text()).toContain('Blocked')
       expect(text()).toContain('nothing was changed')
       expect(text()).toContain('linked or read-only')
       expect(test.listVersions).not.toHaveBeenCalled()
-      test.bundle.updatable = true
+      test.bundle.update = 'registry'
       test.local.preflight.mockRejectedValueOnce(new Error('linked launcher'))
       await test.controller.execute('', signal())
       expect(text()).toContain('linked launcher')
@@ -536,7 +536,7 @@ describe('interrupted update recovery and explicit releases', () => {
       test.local.pending.mockResolvedValueOnce(undefined)
       await test.controller.execute('recover', signal())
       expect(test.notice.set).toHaveBeenCalledWith('No interrupted update needs recovery', 'info')
-      test.bundle.updatable = false
+      test.bundle.update = undefined
       test.local.pending.mockResolvedValueOnce(undefined)
       await test.controller.execute('recover', signal())
       expect(test.notice.set).toHaveBeenLastCalledWith('No interrupted update needs recovery', 'info')
@@ -654,7 +654,7 @@ describe('upgrade late-result ownership', () => {
       retired.options.onClosed!()
       expect(panels.at(-1)!.options.isCurrent!()).toBe(true)
       test.local.cleanup.mockRejectedValueOnce(new Error('cleanup denied'))
-      test.bundle.updatable = false
+      test.bundle.update = undefined
       await test.controller.execute('', signal())
     } finally { test.controller.dispose() }
   })

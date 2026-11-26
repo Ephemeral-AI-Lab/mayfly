@@ -294,7 +294,7 @@ describe('RemoteAccountSignInFlow native lifecycle', () => {
   it('ignores a native watch item already queued when its owner disconnects', async () => {
     const f = await fixture()
     const response = Promise.withResolvers<ReturnType<typeof accountView>>()
-    f.account.watch.mockImplementationOnce(() => ({ async *[Symbol.asyncIterator]() { yield await response.promise } }))
+    f.account.watch.mockImplementationOnce(() => ({ async *[Symbol.asyncIterator]() { yield { type: 'snapshot' as const, state: await response.promise } } }))
     const changed = vi.fn()
     const flow = (await f.accounts.createSignInFlow(f.client, changed))!
     f.reconnect()

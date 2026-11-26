@@ -1,4 +1,4 @@
-/** Native descendant trees, exact live metrics and completed direct-parent stops. @module */
+/** Native descendant trees, exact live metrics and direct-parent interrupts. @module */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session } from '@deepseek-ai/dsh-session'
@@ -150,7 +150,7 @@ function unavailable(childId: string, reason: string, message: string): RemoteEr
   return new RemoteError('mayflyHost/subagent-stop-unavailable', message, { childId, reason })
 }
 
-/** Re-read the authorized root's native tree; wait for teardown through the child's actual direct parent. */
+/** Re-read the authorized root's native tree; interrupt the child's current turn under its exact direct parent's authority. */
 export async function subagentStop(ctx: Context, request: MayflySubagentStopRequest, signal: AbortSignal): Promise<MayflySubagentStopValue> {
   signal.throwIfAborted()
   const childId = String(request.childSessionId)
@@ -175,18 +175,12 @@ export async function subagentStop(ctx: Context, request: MayflySubagentStopRequ
   if (directParent === undefined) throw unavailable(childId, 'parent-not-live', `cannot stop subagent ${childId}: its direct parent is not live`)
   requireExactAgent(ctx, current.parentId, directParent)
   try {
-    await ctx.subagents.drainChildren(directParent, [current.id])
+    ctx.subagents.interrupt(current.id, { kind: 'ancestor', agent: directParent })
   } catch (error) {
-    signal.throwIfAborted()
-    requireExactAgent(ctx, request.sessionId, root)
-    requireExactAgent(ctx, current.parentId, directParent)
     if (error instanceof Error && 'code' in error && error.code === 'UNAUTHORIZED') {
       throw new RemoteError('mayflyHost/subagent-stop-unauthorized', `could not stop subagent ${childId}: ${describe(error)}`, { childId })
     }
     throw unavailable(childId, 'stop-failed', `could not stop subagent ${childId}: ${describe(error)}`)
   }
-  signal.throwIfAborted()
-  requireExactAgent(ctx, request.sessionId, root)
-  requireExactAgent(ctx, current.parentId, directParent)
   return Object.freeze({ kind: 'success', text: `stopped subagent ${childId}` })
 }

@@ -52,6 +52,8 @@ const zh: Readonly<Record<string, string>> = {
   'Signing you in…': '正在登录……',
   'Callback URL': '回调地址',
   'Sign-in link copied': '登录链接已复制',
+  'DeepSeek account session expired — run /account to sign in again': 'DeepSeek 账号登录已过期，请运行 /account 重新登录',
+  'This model requires a DeepSeek account — run /account to sign in': '此模型需要 DeepSeek 账号，请运行 /account 登录',
   'Paste the full callback address from the browser address bar': '请粘贴浏览器地址栏中的完整回调地址',
   'Settings': '设置',
   'No settings namespaces': '没有设置命名空间',

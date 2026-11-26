@@ -563,7 +563,7 @@ describe('RemoteBtwService', () => {
     await f.btw.promptSubagent(ref(), ref('one', childId), { content, delivery: 'steer', clientTimeZone: 'Asia/Shanghai', signal })
     await f.btw.promptSubagent(ref(), ref('one', childId), { content, delivery: 'queue' })
     const first = f.subagentPrompt.mock.calls[0]!
-    expect(first[0]).toMatchObject({ parentSessionId: parentId, childSessionId: childId, mode: 'continuable', delivery: 'steer', content, clientTimeZone: 'Asia/Shanghai' })
+    expect(first[0]).toMatchObject({ childSessionId: childId, delivery: 'steer', content, clientTimeZone: 'Asia/Shanghai' })
     expect(first[1]).toBe(signal)
     expect((first[0] as { requestId: string }).requestId).not.toBe((f.subagentPrompt.mock.calls[1]![0] as { requestId: string }).requestId)
     expect(f.prompt).not.toHaveBeenCalled()

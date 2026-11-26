@@ -21,7 +21,7 @@ isolate 分组，添加说明两个进程边界的 persona，并从已发布的 
 preset。
 
 创造模式可以检查原生服务，编写普通持久 Host bundle 和 Agent preset。
-Harness `0.2.2-rc.1` 的 Cordis 模型工具只有 `cordis_inspect_list` 和
+Harness `0.2.2-rc.5` 的 Cordis 模型工具只有 `cordis_inspect_list` 和
 `cordis_inspect_query`，已不再提供创建、挂载、运行、停止或移除动态包的模型工具。
 Host runner 仍保留程序调用的生命周期；`code.host` 在 Host 运行，`code.client`
 面向原生浏览器 runner。
@@ -44,7 +44,7 @@ Host runner 仍保留程序调用的生命周期；`code.host` 在 Host 运行�
 - Loader 条目 `mayfly` 向官方 settings 注册完整的 volatile Mayfly 首选项 schema，使 `remote.settings` 直接读写该命名空间。主题和语言应用仍由 TUI 本地负责。
 - `skillCatalog` 返回 `{ skills, complete }`，在官方列表数据之外附带原生 `source` 和 `provider` 字段。`modelCatalogDetails` 返回适配器解析的 `provider`、`id`、`name`、`providerLabel`、可选 `contextWindow`、`efforts` 和 `defaultEffort`。`defaultModel` 接受 `{ operation: 'read' }` 或 `{ operation: 'select', provider, model, reasoningEffort? }`，通过 `agentDefaultModel` 返回最终选择，无需 Session。
 - `permissionCatalogDetails` 返回官方选项/默认值以及每行 `sandbox` 和 `approval` 的 `specs` 映射，并为可选 `currentPreset` 计算 `yolo`。`providerBalance` 返回官方 API-key 钱包或 `network`/`rejected`/`no-key`；密钥和 Authorization 请求头始终留在 Host。
-- `retractTurn` 接受 `{ sessionId, messageId }` 并返回是否接纳匹配的、无工具活动的运行中 turn。它通过精确 Agent 取消，并只在权威关闭提交后写入 Mayfly 替换标记，绝不以普通 cancel 或 `updateQueue` 代替。`subagentTree` 接受 `{ sessionId }`，返回完整的原生后代树、诊断和只读的活跃展示指标，不激活冷子 Session。`subagentStop` 接受 `{ sessionId, childSessionId }`，重新检查该根 Session 的当前原生后代与活跃性保护条件，并通过精确的直接父 Agent 等待 `drainChildren` 完成。取消只使响应失效，不会取消原生停止过程。
+- `retractTurn` 接受 `{ sessionId, messageId }` 并返回是否接纳匹配的、无工具活动的运行中 turn。它通过精确 Agent 取消，并只在权威关闭提交后写入 Mayfly 替换标记，绝不以普通 cancel 或 `updateQueue` 代替。`subagentTree` 接受 `{ sessionId }`，返回完整的原生后代树、诊断和只读的活跃展示指标，不激活冷子 Session。`subagentStop` 接受 `{ sessionId, childSessionId }`，重新检查该根 Session 的当前原生后代与活跃性保护条件，并以精确的直接父 Agent 作为祖先授权，通过 `subagents.interrupt` 中断子 Session 的当前 turn。
 - `workspaceChangesSummary` 接受 `{ sessionId, seq }`；`workspaceChangesDiff` 额外接受 `index`。它们返回仍保留的原生摘要/hunk 或 `null`，不会激活 Session。Host 重启或 Session 释放后可能没有可用比较；这些读取不会恢复另一个历史存储。`workspacePath` 按规范化路径解析现有 workspace，不创建或修改记录。
 - `deliveredFile` 接受权威交付记录的 `{ sessionId, deliveryId, preview? }`，通过精确 Agent 的原生文件系统解析，返回元数据和可选的文本预览，上限为 256 KiB。原生文件系统 target 不跨越传输边界。`latestWorkspaceChanges` 读取保留的原生摘要，不激活 Agent。
 - `statsSession` 被动读取一个原生用量摘要及创建元数据。`statsHistory` 接受 `{ sessionId, allWorkspaces }`，流式返回完整进度和摘要快照。两种工作区模式都必须先获得 Host 全局授权，之后才会列出或观察历史；只有 anchor Session 的权限不足，被拒绝时返回 `remote-access/denied`。摘要只在已验证的冷 Session revision 上复用，活跃 Session 每次重新计算。`traceCatalog` 读取规范化的被动原生日志时间线；`traceDetail` 接受所选条目的 `{ sessionId, seq, eventSeqs }`，重新检查精确事件身份后返回不可变原始 JSON 和原生替换/来源关系。这些读取都不会激活 Agent。
@@ -65,7 +65,7 @@ dsh `0.2.2-rc.1` 没有公开已配置 MCP 服务器或传输健康状态的目�
 ## 开发 profile
 
 使用 Node `>=24.9.0`、锁定的 pnpm `11.7.0`，以及独立安装的官方 dsh
-`0.2.2-rc.1` 可执行文件。从仓库根目录运行：
+`0.2.2-rc.5` 可执行文件。从仓库根目录运行：
 
 ```sh
 pnpm install --frozen-lockfile

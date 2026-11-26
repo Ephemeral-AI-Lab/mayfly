@@ -1,6 +1,6 @@
 # Native-first Harness adaptation
 
-Mayfly targets Harness `0.2.2-rc.1` and follows its native contracts. The
+Mayfly targets Harness `0.2.2-rc.5` and follows its native contracts. The
 published Mayfly `0.1.4-rc.2` on Harness `0.2.1-rc.2` remains the immutable
 appearance, key, and workflow reference. Native services own session lifecycle,
 working directories, scheduling, subagent activations, tool execution, and
@@ -81,8 +81,9 @@ descendant preorder and diagnostics. Exact resident Agents and native
 `subagent`, `subagentTiming`, workflow and passive stream facts supply the
 readonly presentation metrics. `/agents` and the Agents view display that tree;
 `Enter` opens a local child's conversation. `x` or `/agents stop <id>` stops
-only a live continuable leaf. The Host rechecks the current authorized tree and
-waits for `subagents.drainChildren` through that child's exact direct parent.
+the current turn of only a live continuable leaf. The Host rechecks the current
+authorized tree and calls `subagents.interrupt` with the child's exact direct
+parent as ancestor authority; the child's inbox and conversation are kept.
 External children have no local conversation. Browsing a cold child reads
 native addressed history and never activates it; sending a continuable child a
 reply is an explicit addressed prompt.
@@ -165,7 +166,7 @@ Use dedicated `mayfly-<tag>` profiles, never production `mayfly`; never link a
 checkout into production. Exercise `/plugin` install/update/remove and the
 restart boundary, `/sessions` browsing including a migration-required session,
 working-directory changes with native file mentions and skills, managed
-subagent activation/completion and `drainChildren`, bash jobs, Schedule in both
+subagent activation/completion and `interrupt`, bash jobs, Schedule in both
 `standard` and `minimal`, `/permissions` and `/save`, `/btw`, narrow widths,
 and a core reload. Verify that configuration and user data survive each
 workflow.

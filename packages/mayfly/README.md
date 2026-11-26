@@ -20,7 +20,7 @@ DSH_BIN=/path/to/dsh PROFILE=mayfly-split-accept script/install-dev.sh
 MAYFLY_DSH_STARTUP_URL='<Host URL>' script/mayfly-tui.sh
 ```
 
-The Host needs official Harness `0.2.2-rc.1`. Install model credentials on
+The Host needs official Harness `0.2.2-rc.5`. Install model credentials on
 the Host. Rebuild the checkout after source changes.
 
 TUI plugins contribute renderer-neutral nodes through `mayflyPanes`,

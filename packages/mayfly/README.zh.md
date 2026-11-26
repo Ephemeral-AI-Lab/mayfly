@@ -20,7 +20,7 @@ DSH_BIN=/path/to/dsh PROFILE=mayfly-split-accept script/install-dev.sh
 MAYFLY_DSH_STARTUP_URL='<Host URL>' script/mayfly-tui.sh
 ```
 
-Host 需要官方 Harness `0.2.2-rc.1`，模型凭据设置在 Host 上。修改源码后重新构建
+Host 需要官方 Harness `0.2.2-rc.5`，模型凭据设置在 Host 上。修改源码后重新构建
 工作区。
 
 TUI 插件在 TUI 自己的 Cordis 树中，通过 `mayflyPanes`、`mayflyStatus`、

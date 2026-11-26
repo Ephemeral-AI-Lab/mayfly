@@ -1,7 +1,7 @@
 # Native Harness capability map
 
 This map describes the split Mayfly runtime on DeepSeek Harness
-`0.2.2-rc.1`. The immutable UI reference uses `0.2.1-rc.2`; its native values
+`0.2.2-rc.5`. The immutable UI reference uses `0.2.1-rc.2`; its native values
 and old process-local composition do not define the candidate's wire contract.
 The Host reads native services and publishes presentation projections. The
 independent TUI reads official Client snapshots and sends native Remote writes.
@@ -99,7 +99,7 @@ fallback only when no working-directory service is composed.
 | Plan | `ctx.planMode` / `/plan` | display projection; write through service/command |
 | Goal | `ctx.goals` / `/goal` | display projection; write through service/command |
 | Jobs | `ctx.jobs` | list/get/readAt/kill; durable `job/registered`/`job/settled` |
-| Subagents | `ctx.subagents` | `startActivation`, `listChildren`/`listDescendants`, `drainChildren`, catalog/control |
+| Subagents | `ctx.subagents` | `startActivation`, `listChildren`/`listDescendants`, `interrupt`, catalog/control |
 | Schedule | `ctx.schedule` | selected Session's `list`; tasks are Host-wide and Session-bound |
 | Settings | `ctx.settings` / `ctx.settingsController` | describe/mutate; never patch YAML |
 | Models | `ctx.llm` / `ctx.agentDefaultModel` | catalog/defaults; selection through the controller |

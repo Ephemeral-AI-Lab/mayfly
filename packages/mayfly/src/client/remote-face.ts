@@ -9,12 +9,19 @@
  */
 
 import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
-import type {} from '@deepseek-ai/dsh-api-account-controller/remote'
-import type {} from '@deepseek-ai/dsh-api-account-controller/types'
-import type {} from '@deepseek-ai/dsh-api-settings-controller/remote'
-import type {} from '@deepseek-ai/dsh-api-settings-controller/types'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/remote'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
+import type {} from '@deepseek-ai/dsh-agent-team/remote'
+import type {} from '@deepseek-ai/dsh-api-remote-access/remote'
+import type {} from '@deepseek-ai/dsh-api-settings-controller/remote'
+import type {} from '@deepseek-ai/dsh-api-settings-controller/types'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/remote'
+import type {} from '@deepseek-ai/dsh-command-feedback/remote'
+import type {} from '@deepseek-ai/dsh-deepseek-account/remote'
+import type {} from '@deepseek-ai/dsh-deepseek-account/types'
+import type {} from '@deepseek-ai/dsh-host-plugin-inventory/remote'
+import type {} from '@deepseek-ai/dsh-mcp-manager/remote'
+import type {} from '@deepseek-ai/dsh-message-feedback/remote'
 import type {} from '@deepseek-ai/dsh-permission-presets/remote'
 import type {} from '@deepseek-ai/dsh-permission-presets/types'
 import type {} from '@deepseek-ai/dsh-plugin-manager/remote'
@@ -22,15 +29,11 @@ import type {} from '@deepseek-ai/dsh-plugin-manager/types'
 import type {} from '@deepseek-ai/dsh-plugin-market/remote'
 import type {} from '@deepseek-ai/dsh-plugin-market/types'
 import type {} from '@deepseek-ai/dsh-schedule/remote'
+import type {} from '@deepseek-ai/dsh-session-reference/remote'
+import type {} from '@deepseek-ai/dsh-subagent/remote'
+import type {} from '@deepseek-ai/dsh-web/remote'
 
-export type {
-   BundleInfo,  ChangeResult,   
-  ManagementError, 
-       
-      
-       
-    
-} from '@deepseek-ai/dsh-plugin-manager/types'
+export type { BundleInfo, ChangeResult, ManagementError } from '@deepseek-ai/dsh-plugin-manager/types'
 
 /** Official plugin-manager namespace mounted by the api-remotes client handoff. */
 export type ClientPluginManager = ClientRemote['pluginManager']

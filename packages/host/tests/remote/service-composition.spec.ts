@@ -59,7 +59,7 @@ async function host() {
     },
     settings: { writable: true, prepareDocument: async () => settingsFile },
     skills: { snapshot: async () => ({ complete: true, skills: [] }) },
-    subagents: { listDescendants: async () => [], drainChildren: async () => {} },
+    subagents: { listDescendants: async () => [], interrupt: () => {} },
     tools: { schemas: () => [], get: () => undefined, execute: async () => ({ results: [{ result: { isError: false, value: { resources: [], contents: [] } } }] }) },
     workspaceChanges: { summary: () => undefined, diff: async () => undefined },
     workspaceRegistry: { resolveByPath: async () => undefined },
@@ -327,7 +327,7 @@ describe('Host Remote composition', () => {
     await retired
   })
 
-  it('waits for sent native descendant teardown but retires its reply on actual service Fiber unload', async () => {
+  it('interrupts the exact child under its direct parent through the actual service', async () => {
     const { ctx, service, unload } = await host()
     const parent = ctx.agents.get(SessionId('parent'))!
     // This composition fixture supplies structural native owners; spreading a
@@ -337,15 +337,10 @@ describe('Host Remote composition', () => {
     vi.spyOn(ctx.agents, 'get').mockImplementation(id => id === child.id ? child : id === parent.id ? parent : undefined)
     vi.spyOn(ctx.sessions, 'get').mockImplementation(id => id === child.id ? childSession : id === parent.id ? parent.session : undefined)
     vi.spyOn(ctx.subagents, 'listDescendants').mockResolvedValue([{ kind: 'child', id: child.id, parentId: parent.id, depth: 1, mode: 'continuable', label: 'leaf', activity: 'inactive', hasChildren: false }])
-    const drained = Promise.withResolvers<void>()
-    const native = vi.spyOn(ctx.subagents, 'drainChildren').mockReturnValue(drained.promise)
-    const pending = service.subagentStop({ sessionId: parent.id, childSessionId: child.id }, new AbortController().signal)
-    const retired = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-    await vi.waitFor(() => { expect(native).toHaveBeenCalledWith(parent, [child.id]) })
+    const native = vi.spyOn(ctx.subagents, 'interrupt').mockReturnValue(undefined)
+    await expect(service.subagentStop({ sessionId: parent.id, childSessionId: child.id }, new AbortController().signal)).resolves.toEqual({ kind: 'success', text: 'stopped subagent leaf' })
+    expect(native).toHaveBeenCalledExactlyOnceWith(child.id, { kind: 'ancestor', agent: parent })
     await unload()
-    drained.resolve()
-    await retired
-    expect(native).toHaveBeenCalledOnce()
   })
 })
 

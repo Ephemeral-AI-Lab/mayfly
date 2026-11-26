@@ -102,7 +102,7 @@ export class RemoteUpdateController extends RemoteFeatureController<RemoteOperat
       if (!operation.valid()) return
       const bundle = bundles.find(row => row.name === HOST && row.installed)
       const current = mayflyVersion()
-      if (bundle?.updatable === true || requested.trim() === 'recover') {
+      if (bundle?.update === 'registry' || requested.trim() === 'recover') {
         const pending = await this.local.pending(operation.signal)
         if (!operation.valid()) return
         if (pending !== undefined) {
@@ -122,7 +122,7 @@ export class RemoteUpdateController extends RemoteFeatureController<RemoteOperat
       if (bundle?.version !== current) throw new Error(this.t('Host and TUI versions differ; repair the release set before updating'))
       const targetInput = requested.trim()
       if (targetInput !== '' && !VERSION.test(targetInput)) throw new Error(this.t('"{version}" is not a version (try /update 0.1.0-alpha.1)', { version: targetInput }))
-      if (bundle.updatable !== true) {
+      if (bundle.update !== 'registry') {
         this.blocked(operation, current, targetInput || current, this.t('The Host profile is linked or read-only; update it with its original installer'))
         return
       }

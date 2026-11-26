@@ -31,7 +31,7 @@ const entry: MarketEntry = {
 function bundle(overrides: Partial<BundleInfo> = {}): BundleInfo {
   return {
     name: '@scope/alpha', version: '1.0.0', enabled: true, installed: true, removable: true,
-    official: false, availability: 'profile', optional: false, updatable: true,
+    official: false, availability: 'profile', optional: false, update: 'registry',
     rows: [], overrides: [], ...overrides,
   }
 }

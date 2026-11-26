@@ -25,7 +25,7 @@ import { MAYFLY_VERSION } from '../../src/transcript/banner-content.ts'
 /** The published release version (the website's advertised number). */
 const RELEASE_VERSION = '0.1.6-rc.1'
 /** The harness prerelease line every dsh pin rides. */
-const HARNESS_LINE = '0.2.2-rc.1'
+const HARNESS_LINE = '0.2.2-rc.5'
 
 /** One workspace package manifest. */
 interface Manifest {

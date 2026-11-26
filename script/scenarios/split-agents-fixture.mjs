@@ -42,7 +42,7 @@ export function apply(ctx) {
     async execute(_args, exec) {
       const start = (parent, childId, label, text) => ctx.subagents.startActivation({
         provider: 'fork', childId, label, delivery: 'caller', signal: exec.signal,
-        request: { parent, maxDepth: 4, prompt: [{ type: 'text', text }] },
+        parent, maxDepth: 4, prompt: [{ type: 'text', text }],
       })
       const branch = await start(exec.agent, 'agents-branch', 'Branch parent', 'hold:600000 Branch fixture is waiting')
       const branchAgent = ctx.agents.get(branch.childId)
@@ -55,7 +55,7 @@ export function apply(ctx) {
       await cold.result
       const external = await ctx.subagents.startActivation({
         provider: 'agents-fixture-external', label: 'External leaf', delivery: 'parent', signal: exec.signal,
-        request: { parent: exec.agent, prompt: [{ type: 'text', text: 'Run the isolated external fixture' }] },
+        parent: exec.agent, prompt: [{ type: 'text', text: 'Run the isolated external fixture' }],
       })
       await external.result
       const live = await start(exec.agent, 'agents-live', 'Live leaf', 'hold:600000 Live fixture is waiting for an explicit stop')

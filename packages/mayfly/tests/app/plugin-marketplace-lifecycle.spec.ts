@@ -16,7 +16,7 @@ async function fixture() {
   const entry = { id: 'alpha', displayName: 'Native Alpha', description: 'Reads project files.', source: 'community', author: { name: 'Example' }, category: 'tools', status: 'stable', surfaces: { server: {} }, install: { rows: [{ name: '@scope/alpha', npm: { spec: '@scope/alpha@2.0.0' } }] } }
   mocks.catalog.mockReset()
   mocks.catalog.mockResolvedValue({ status: 'fresh', index: { schemaVersion: 1, entries: [entry] } })
-  const nativeBundle = { name: '@scope/alpha', version: '2.0.0', enabled: true, installed: true, removable: true, official: false, availability: 'profile', optional: false, updatable: true, rows: [], overrides: [] }
+  const nativeBundle = { name: '@scope/alpha', version: '2.0.0', enabled: true, installed: true, removable: true, official: false, availability: 'profile', optional: false, update: 'registry', rows: [], overrides: [] }
   let installed = false
   const manager = {
     listBundles: vi.fn(async () => good(installed ? [nativeBundle] : [])),

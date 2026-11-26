@@ -155,9 +155,7 @@ export class RemoteBtwService {
     }
     return client.remote.subagents.prompt({
       requestId: randomUUID() as SessionRequestId,
-      parentSessionId: address.parentSessionId,
       childSessionId: address.childSessionId,
-      mode: 'continuable',
       delivery: input.delivery,
       content: input.content,
       ...(input.clientTimeZone === undefined ? {} : { clientTimeZone: input.clientTimeZone }),

@@ -1,4 +1,4 @@
-/** Native tree facts and completed stops preserve catalog, exact identity and Host-owned lifetimes. @module */
+/** Native tree facts and direct-parent interrupts preserve catalog, exact identity and Host-owned lifetimes. @module */
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -26,17 +26,17 @@ function fixture(entries: readonly SubagentDescendantListEntry[] = []) {
   const opening = vi.fn(async () => ({ done: false, value: { type: 'snapshot', assistantStream: { revision: 1 } } }))
   const follow = vi.fn((..._args: Parameters<Context['sessionController']['follow']>) => ({ [Symbol.asyncIterator]: () => ({ next: opening, return: returned }) }))
   const list = vi.fn(async () => entries)
-  const drain = vi.fn(async () => {})
+  const interrupt = vi.fn((..._args: Parameters<Context['subagents']['interrupt']>) => {})
   const projections = vi.fn((session: Session) => ({ values: values.get(String(session.id)) ?? {} }))
   const resolve = vi.fn(async () => { throw new Error('passive reads must not activate') })
   const ctx = { agents: { get: (name: string) => agents.get(name) }, sessions: { get: (name: string) => sessions.get(name) },
     sessionController: { follow, resolveAgent: resolve }, sessionProjections: { snapshot: projections },
-    subagents: { listDescendants: list, drainChildren: drain },
+    subagents: { listDescendants: list, interrupt },
   } as unknown as Context
   const workflows = { snapshot: vi.fn(() => ({ sessionId: id('root'), runs: [] })) }
   const tree = (signal = new AbortController().signal) => subagentTree(ctx, { sessionId: id('root') }, signal, workflows)
   const stop = (name: string, signal = new AbortController().signal) => subagentStop(ctx, { sessionId: id('root'), childSessionId: id(name) }, signal)
-  return { ctx, root, agents, sessions, values, resident, list, drain, follow, opening, returned, projections, resolve, workflows, tree, stop }
+  return { ctx, root, agents, sessions, values, resident, list, interrupt, follow, opening, returned, projections, resolve, workflows, tree, stop }
 }
 
 async function flush() { await Promise.resolve(); await Promise.resolve() }
@@ -133,7 +133,7 @@ describe('subagentTree', () => {
     expect(f.returned).toHaveBeenCalledOnce()
     gate.resolve({ done: false, value: { type: 'snapshot', assistantStream: { revision: 1 } } })
     await flush()
-    expect(f.drain).not.toHaveBeenCalled()
+    expect(f.interrupt).not.toHaveBeenCalled()
   })
 
   it('publishes native catalog refusal only while owned and refuses pre-aborted work', async () => {
@@ -175,18 +175,11 @@ describe('subagentTree', () => {
 })
 
 describe('subagentStop', () => {
-  it('stops a nested idle live child through its exact direct parent, waits for native completion and preserves its conversation', async () => {
+  it('interrupts a nested idle live child under its exact direct parent and preserves its conversation', async () => {
     const f = fixture([child('branch'), child('leaf', 'branch')])
     const parent = f.resident('branch'); f.resident('leaf')
-    const gate = Promise.withResolvers<void>()
-    f.drain.mockReturnValueOnce(gate.promise)
-    const pending = f.stop('leaf')
-    let settled = false
-    void pending.then(() => { settled = true })
-    await vi.waitFor(() => { expect(f.drain).toHaveBeenCalledWith(parent, ['leaf']) })
-    expect(settled).toBe(false)
-    gate.resolve()
-    expect(await pending).toEqual({ kind: 'success', text: 'stopped subagent leaf' })
+    expect(await f.stop('leaf')).toEqual({ kind: 'success', text: 'stopped subagent leaf' })
+    expect(f.interrupt).toHaveBeenCalledExactlyOnceWith('leaf', { kind: 'ancestor', agent: parent })
     expect(f.sessions.has('leaf')).toBe(true)
     expect(f.resolve).not.toHaveBeenCalled()
   })
@@ -203,7 +196,7 @@ describe('subagentStop', () => {
     const f = fixture(rows)
     for (const name of live) f.resident(name)
     await expect(f.stop(name)).rejects.toMatchObject({ code: 'mayflyHost/subagent-stop-unavailable', message })
-    expect(f.drain).not.toHaveBeenCalled()
+    expect(f.interrupt).not.toHaveBeenCalled()
   })
 
   it('counts live descendants through cold parents and ignores broken, unrelated and cyclic ancestry', async () => {
@@ -229,28 +222,9 @@ describe('subagentStop', () => {
     await expect(stale.stop('leaf')).rejects.toMatchObject({ code: 'mayflyHost/session-stale' })
   })
 
-  it.each(['cancel', 'root', 'parent'] as const)('retires both sent stop outcomes after %s without cancelling native teardown', async reason => {
-    for (const fails of [false, true]) {
-      const f = fixture([child('branch'), child('leaf', 'branch')]); f.resident('branch'); f.resident('leaf')
-      const gate = Promise.withResolvers<void>()
-      f.drain.mockReturnValueOnce(gate.promise)
-      const caller = new AbortController()
-      const pending = f.stop('leaf', caller.signal)
-      await vi.waitFor(() => { expect(f.drain).toHaveBeenCalled() })
-      if (reason === 'cancel') caller.abort(new Error('retired stop'))
-      if (reason === 'root') f.resident('root')
-      if (reason === 'parent') f.resident('branch')
-      const rejected = expect(pending).rejects.toThrow(reason === 'cancel' ? 'retired stop' : 'changed before')
-      if (fails) gate.reject(new Error('native teardown refusal'))
-      else gate.resolve()
-      await rejected
-      expect(f.drain).toHaveBeenCalledOnce()
-    }
-  })
-
   it.each([new Error('native failure'), 'plain failure', Object.assign(new Error('ownership changed'), { code: 'UNAUTHORIZED' })])('wraps a native stop refusal in the public domain vocabulary: %s', async error => {
     const f = fixture([child('leaf')]); f.resident('leaf')
-    f.drain.mockRejectedValueOnce(error)
+    f.interrupt.mockImplementationOnce(() => { throw error })
     await expect(f.stop('leaf')).rejects.toMatchObject({ code: error instanceof Error && 'code' in error ? 'mayflyHost/subagent-stop-unauthorized' : 'mayflyHost/subagent-stop-unavailable', message: `could not stop subagent leaf: ${error instanceof Error ? error.message : error}` })
   })
 })

@@ -65,6 +65,7 @@ function managementText(error: ManagementError | undefined): string {
     case 'ambiguous-install': return 'the installation added more than one package'
     case 'unknown-plugin': return 'the plugin is no longer installed'
     case 'unsupported-platform': return 'this bundle does not support the Host platform'
+    case 'unexpected-package': return 'the installation produced an unexpected package'
     case 'operation-error': return error.diagnostic === undefined || error.diagnostic === '' ? 'the package operation failed' : error.diagnostic
   }
 }

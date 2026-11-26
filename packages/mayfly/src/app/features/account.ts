@@ -236,9 +236,9 @@ export class RemoteAccountSignInFlow {
 
   private async watch(): Promise<void> {
     try {
-      for await (const view of this.operation.client.remote.account.watch(this.operation.signal)) {
+      for await (const update of this.operation.client.remote.account.watch(this.operation.signal)) {
         if (!this.operation.valid()) return
-        this.apply(view)
+        this.apply(update.state)
       }
     } catch {
       // Detach and panel close end only this local stream, not the Host attempt.
@@ -260,14 +260,59 @@ export class RemoteAccountSignInFlow {
   }
 }
 
-/** Account panel and sign-in flow factory for one feature mount. */
+/** Native Host account notices forwarded by the official Remote event table. */
+export const REMOTE_ACCOUNT_NOTICES = {
+  'deepseek-account/session-expired': 'DeepSeek account session expired — run /account to sign in again',
+  'deepseek-account/model-sign-in-required': 'This model requires a DeepSeek account — run /account to sign in',
+} as const
+
+/** Account panel, sign-in flow factory, and native account notices for one feature mount. */
 export class RemoteAccountController extends RemoteFeatureController {
+  private readonly noticeListeners = new Map<HostClient, () => void>()
+  private readonly offNoticeTopology: () => void
+  private noticesDisposed = false
+
   constructor(
     context: RemoteFeatureContext,
     private readonly io: RemoteAccountLocalIO,
     private readonly clientVersion: string,
   ) {
     super(context)
+    this.offNoticeTopology = context.hosts.subscribe(this.reconcileNotices)
+    this.reconcileNotices()
+  }
+
+  override dispose(): void {
+    if (!this.noticesDisposed) {
+      this.noticesDisposed = true
+      this.offNoticeTopology()
+      for (const off of this.noticeListeners.values()) off()
+      this.noticeListeners.clear()
+    }
+    super.dispose()
+  }
+
+  /** Subscribe each attached Host once; a detached Host's listeners end with it. */
+  private readonly reconcileNotices = (): void => {
+    if (this.noticesDisposed) return
+    const attached = new Set(this.context.hosts.list())
+    for (const [client, off] of this.noticeListeners) {
+      if (attached.has(client)) continue
+      off()
+      this.noticeListeners.delete(client)
+    }
+    for (const client of attached) {
+      if (this.noticeListeners.has(client)) continue
+      const offs = (Object.keys(REMOTE_ACCOUNT_NOTICES) as Array<keyof typeof REMOTE_ACCOUNT_NOTICES>)
+        .map(event => client.remote.$on(event, () => { this.notify(client, event) }))
+      this.noticeListeners.set(client, () => { for (const off of offs) off() })
+    }
+  }
+
+  /** Show a notice only while its Host remains attached and this mount is live. */
+  private notify(client: HostClient, event: keyof typeof REMOTE_ACCOUNT_NOTICES): void {
+    if (this.noticesDisposed || !this.noticeListeners.has(client)) return
+    this.context.notice.set(this.context.t(REMOTE_ACCOUNT_NOTICES[event]), 'warning')
   }
 
   /** Create a flow for account or onboarding; the caller owns its local disposal. */
