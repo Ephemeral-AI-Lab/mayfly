@@ -70,14 +70,19 @@ class RemoteTeamViewController {
       const projections = current.binding.session.projections
       const teamFace = projections.faceOf('agentTeam')
       const catalogFace = projections.faceOf('subagentCatalog')
+      const sessionList = current.client.sessions?.list
       const update = (): void => {
         if (!this.lifecycle.owns(generation)) return
         this.team = readTeamProjection(teamFace.getSnapshot())
         this.catalog = catalogFace.getSnapshot()
-        this.members = this.team === undefined ? [] : teamMembers(this.team, this.catalog)
+        this.members = this.team === undefined ? [] : teamMembers(this.team, this.catalog, sessionList?.getSnapshot().byId)
         this.publish()
       }
-      this.offProjections = [teamFace.subscribe(update), catalogFace.subscribe(update)]
+      this.offProjections = [
+        teamFace.subscribe(update),
+        catalogFace.subscribe(update),
+        ...sessionList === undefined ? [] : [sessionList.subscribe(update)],
+      ]
       update()
       return
     }

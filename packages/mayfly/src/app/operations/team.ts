@@ -143,7 +143,7 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
     const projections = current.binding.session.projections
     const snapshot = () => {
       const team = readTeamProjection(projections.faceOf('agentTeam').getSnapshot()) ?? { enabled: false, tasks: [] }
-      const members = teamMembers(team, projections.faceOf('subagentCatalog').getSnapshot())
+      const members = teamMembers(team, projections.faceOf('subagentCatalog').getSnapshot(), current.client.sessions?.list?.getSnapshot().byId)
       return { team, members, mode: this.modeOf(current) }
     }
     const syncFocus = (): void => {

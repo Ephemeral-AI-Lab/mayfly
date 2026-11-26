@@ -22,10 +22,23 @@ function remoteSummary(mark: MayflyInlineSpan, label: string, progress: string):
   return ui.richText([mark, { text: ' ' }, { text: `${label} `, tone: 'muted' }, { text: progress }])
 }
 
+function groupHeadingCount(items: readonly MayflyListItem[]): number {
+  let count = 0
+  let current: string | undefined
+  for (const item of items) {
+    if (item.group !== undefined && item.group !== current) {
+      count += 1
+      current = item.group
+    }
+  }
+  return count
+}
+
 /** Build the shared selectable list view with stable padding and hidden actions; header rows take from the list's rows. */
 export function remoteViewList(id: string, items: readonly MayflyListItem[], actions: MayflyUiNode, header: readonly MayflyUiNode[] = []): MayflyUiNode {
   const maxRows = REMOTE_VIEW_PANEL_ROWS - header.length
-  const padding = Array.from({ length: Math.max(0, maxRows - items.length) }, (_, index): MayflyListItem => ({
+  const occupied = items.length + groupHeadingCount(items)
+  const padding = Array.from({ length: Math.max(0, maxRows - occupied) }, (_, index): MayflyListItem => ({
     id: `${id}-pad-${String(index)}`,
     label: '',
     gap: true,

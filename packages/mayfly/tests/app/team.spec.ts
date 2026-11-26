@@ -213,10 +213,14 @@ describe('RemoteTeamViewController (mayfly.view.team)', () => {
       enabled: false,
       tasks: [task({ id: 't1' as TeamTaskId, ownerId: SessionId('w1'), ownerName: 'alpha' }), task({ id: 't2' as TeamTaskId })],
     })
-    f.subagentCatalog.set([{ id: 'w1', mode: 'continuable', name: 'alpha' }])
+    f.subagentCatalog.set([{ id: 'w1', mode: 'continuable', name: 'alpha', label: 'Review module boundaries' }])
     expect(JSON.stringify(f.pane()?.summary)).toContain('0/2')
-    expect(JSON.stringify(f.pane()?.node)).toContain('Implement module')
-    expect(JSON.stringify(f.pane()?.node)).toContain('member:w1')
+    const panelJson = JSON.stringify(f.pane()?.node)
+    expect(panelJson).toContain('Implement module')
+    expect(panelJson).toContain('member:w1')
+    expect(panelJson).toContain('Review module boundaries')
+    expect(panelJson).toContain('"group":"Tasks"')
+    expect(panelJson).toContain('"group":"Members"')
 
     await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['task:t1'], pagePath: [] })
     expect(f.seam.openOwner).toHaveBeenCalledWith('w1', expect.any(AbortSignal))
@@ -475,10 +479,11 @@ describe('RemoteTeamController (/team command, toggle, and browser overlay)', ()
     expect(f.subagentCatalog.listeners.size).toBe(1)
     expect(f.subagent.listeners.size).toBe(0)
     expect(f.modelSelection.listeners.size).toBe(0)
-    expect(f.catalogListeners.size).toBe(0)
+    expect(f.catalogListeners.size).toBe(1)
     f.stop()
     expect(f.agentTeam.listeners.size).toBe(0)
     expect(f.subagentCatalog.listeners.size).toBe(0)
+    expect(f.catalogListeners.size).toBe(0)
   })
 
   it('opens owner subagent conversations through the shared side-view slot and handles external/unknown/primary owners', async () => {

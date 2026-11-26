@@ -10,6 +10,8 @@ import {
   TEAM_MEMBER_PREFIX,
   TEAM_TASK_PREFIX,
   teamMemberMark,
+  teamMemberStatus,
+  teamMemberSummary,
   teamTaskBadges,
   teamTaskMark,
   teamTaskOwner,
@@ -29,7 +31,7 @@ function summaryMark(team: TeamProjection, members: readonly TeamMember[], compl
   if (team.failure !== undefined || team.tasks.some(task => task.writeScopeWarnings.length > 0)) {
     return { text: '⚠', tone: 'warning' }
   }
-  if (team.tasks.some(task => task.status === 'in_progress') || members.some(member => member.active > 0)) {
+  if (team.tasks.some(task => task.status === 'in_progress') || members.some(member => member.running || member.active > 0)) {
     return { text: '●', tone: 'accent' }
   }
   if (team.tasks.length > 0 && completed === team.tasks.length) {
@@ -58,33 +60,39 @@ export function teamSummary(team: TeamProjection | undefined, members: readonly 
 }
 
 function taskRow(task: TeamTaskView, t: MayflyTranslate): MayflyListItem {
+  const owner = teamTaskOwner(task)
   const badges = teamTaskBadges(task, t)
   return {
     id: `${TEAM_TASK_PREFIX}${task.id}`,
     label: task.subject,
+    group: t('Tasks'),
     labelSpans: [teamTaskMark(task), { text: ' ' }],
     cells: [
       { spans: [{ text: task.subject, tone: task.status === 'completed' ? 'muted' : 'default' }], max: 36 },
-      { spans: [{ text: teamTaskOwner(task) ?? t('unassigned'), tone: 'muted' }], max: 20, shed: 1 },
+      { spans: badges.length === 0 ? [] : [{ text: badges.join(' '), tone: 'warning' }], shed: 1 },
     ],
-    ...badges.length === 0 ? {} : { badge: badges.join(' ') },
+    right: [{ text: owner === undefined ? t('unassigned') : `@${owner}`, tone: 'muted' }],
   }
 }
 
-function memberRow(member: TeamMember): MayflyListItem {
+function memberRow(member: TeamMember, tasks: readonly TeamTaskView[], t: MayflyTranslate): MayflyListItem {
+  const summary = teamMemberSummary(member, tasks)
+  const working = member.running || member.active > 0
   return {
     id: `${TEAM_MEMBER_PREFIX}${member.id}`,
     label: member.name,
+    group: t('Members'),
     labelSpans: [teamMemberMark(member), { text: ' ' }],
     cells: [
       { spans: [{ text: member.name }], max: 36 },
-      { spans: [{ text: `${String(member.completed)}/${String(member.total)}`, tone: 'muted' }], shed: 1 },
+      { spans: summary === undefined ? [] : [{ text: summary, tone: 'muted' }], max: 36, shed: 1 },
     ],
+    right: [{ text: teamMemberStatus(member, t), tone: working ? 'accent' : 'muted' }],
   }
 }
 
 /**
- * The expanded Team view pane listing tasks, badges, and members.
+ * The expanded Team view pane listing tasks and members in native `ui.list` groups.
  * @param team - the saved `agentTeam` projection.
  * @param members - teammates resolved from `subagentCatalog`.
  * @param t - the team translator.
@@ -94,7 +102,7 @@ export function teamPanel(team: TeamProjection | undefined, members: readonly Te
   if (!teamVisible(team)) return null
   const items: MayflyListItem[] = [
     ...team.tasks.map(task => taskRow(task, t)),
-    ...members.map(member => memberRow(member)),
+    ...members.map(member => memberRow(member, team.tasks, t)),
   ]
   if (items.length === 0) {
     items.push({

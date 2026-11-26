@@ -21,6 +21,8 @@ import {
   registerTeamLocale,
   teamDisableConfirmation,
   teamMemberMark,
+  teamMemberStatus,
+  teamMemberSummary,
   teamMembers,
   teamModeFacts,
   teamPanelModel,
@@ -193,14 +195,14 @@ describe('Agent Team locale and wire projections', () => {
 })
 
 describe('Agent Team members, badges, and browser presentation', () => {
-  it('joins continuable subagents from subagentCatalog with historical task owners and counts task progress', () => {
+  it('joins continuable subagents from subagentCatalog with historical task owners, role labels, and live running state', () => {
     const team: TeamProjection = {
       enabled: true,
       tasks: [
-        task({ id: tid('1'), status: 'in_progress', ownerId: sid('w1'), ownerName: 'alpha' }),
-        task({ id: tid('2'), status: 'completed', ownerId: sid('w1'), ownerName: 'alpha' }),
-        task({ id: tid('3'), status: 'pending', ownerId: sid('legacy'), ownerName: 'historical' }),
-        task({ id: tid('4'), status: 'pending', ownerId: sid('anon') }),
+        task({ id: tid('1'), subject: 'Scan boundaries', status: 'in_progress', ownerId: sid('w1'), ownerName: 'alpha' }),
+        task({ id: tid('2'), subject: 'Write report', status: 'completed', ownerId: sid('w1'), ownerName: 'alpha' }),
+        task({ id: tid('3'), subject: 'Audit legacy', status: 'pending', ownerId: sid('legacy'), ownerName: 'historical' }),
+        task({ id: tid('4'), subject: 'Check exports', status: 'pending', ownerId: sid('anon') }),
       ],
     }
     const members = teamMembers(team, [
@@ -208,18 +210,31 @@ describe('Agent Team members, badges, and browser presentation', () => {
       { id: 'one', mode: 'one-shot', label: 'Ignored' },
       { id: 'w1', mode: 'continuable', name: 'alpha', label: 'Alpha Worker' },
       { id: 'w2', mode: 'continuable', label: 'Beta Worker' },
-      { id: 'w3', mode: 'continuable' },
-    ])
+      { id: 'w3', mode: 'continuable', name: '  ' },
+    ], {
+      w1: { running: false, displayTitle: 'Fallback ignored' },
+      w2: { running: true, displayTitle: 'Beta Worker' },
+      w3: { running: false, displayTitle: 'Session Title Role' },
+    })
     expect(members).toEqual([
-      { id: 'w1', name: 'alpha', active: 1, completed: 1, total: 2 },
-      { id: 'w2', name: 'Beta Worker', active: 0, completed: 0, total: 0 },
-      { id: 'w3', name: 'w3', active: 0, completed: 0, total: 0 },
-      { id: 'legacy', name: 'historical', active: 0, completed: 0, total: 1 },
-      { id: 'anon', name: 'anon', active: 0, completed: 0, total: 1 },
+      { id: 'w1', name: 'alpha', label: 'Alpha Worker', running: false, active: 1, completed: 1, total: 2 },
+      { id: 'w2', name: 'Beta Worker', running: true, active: 0, completed: 0, total: 0 },
+      { id: 'w3', name: 'w3', label: 'Session Title Role', running: false, active: 0, completed: 0, total: 0 },
+      { id: 'legacy', name: 'historical', running: false, active: 0, completed: 0, total: 1 },
+      { id: 'anon', name: 'anon', running: false, active: 0, completed: 0, total: 1 },
     ])
     expect(teamMembers({ enabled: true, tasks: [] }, 'invalid')).toEqual([])
     expect(teamMemberMark(members[0]!)).toEqual({ text: '●', tone: 'accent' })
-    expect(teamMemberMark(members[1]!)).toEqual({ text: '○', tone: 'muted' })
+    expect(teamMemberMark(members[1]!)).toEqual({ text: '●', tone: 'accent' })
+    expect(teamMemberMark(members[2]!)).toEqual({ text: '○', tone: 'muted' })
+    expect(teamMemberSummary(members[0]!, team.tasks)).toBe('Alpha Worker')
+    expect(teamMemberSummary(members[1]!, team.tasks)).toBeUndefined()
+    expect(teamMemberSummary(members[3]!, team.tasks)).toBe('Audit legacy')
+    expect(teamMemberSummary({ id: 'w1', name: 'alpha', running: false, active: 1, completed: 1, total: 2 }, team.tasks)).toBe('Scan boundaries')
+    expect(teamMemberStatus(members[0]!, t)).toBe('running · 1/2')
+    expect(teamMemberStatus(members[1]!, t)).toBe('running')
+    expect(teamMemberStatus(members[2]!, t)).toBe('idle')
+    expect(teamMemberStatus(members[3]!, t)).toBe('idle · 0/1')
   })
 
   it('derives task marks, owners, badges, row ids, and browser details across wide and narrow states', () => {
@@ -281,7 +296,17 @@ describe('Agent Team members, badges, and browser presentation', () => {
 
     const memberView = JSON.stringify(teamPanelModel(rootFacts, t, { focused: 'member:w1' }))
     expect(memberView).toContain('Active tasks')
+    expect(memberView).toContain('Role')
+    expect(memberView).toContain('running')
     expect(memberView).toContain('1/2')
+
+    const idleMemberView = JSON.stringify(teamPanelModel({
+      team: { enabled: true, tasks: [] },
+      members: [{ id: 'w2', name: 'beta', running: false, active: 0, completed: 0, total: 0 }],
+      mode: { root: true, enabled: true, confirmDisable: false },
+    }, t, { focused: 'member:w2' }))
+    expect(idleMemberView).toContain('idle')
+    expect(idleMemberView).not.toContain('"label":"Role"')
 
     const nonRootView = JSON.stringify(teamPanelModel({
       team: { enabled: false, tasks: [] },
@@ -319,6 +344,13 @@ describe('Agent Team members, badges, and browser presentation', () => {
     expect(JSON.stringify(active)).toContain('●')
     expect(JSON.stringify(active)).toContain('0/1')
 
+    const liveMember = teamSummary(
+      { enabled: true, tasks: [task({ status: 'pending' })] },
+      [{ id: 'w1', name: 'alpha', running: true, active: 0, completed: 0, total: 0 }],
+      t,
+    )
+    expect(JSON.stringify(liveMember)).toContain('●')
+
     const warned = teamSummary({ enabled: true, failure: 'oops', tasks: [task({ writeScopeWarnings: ['conflict'] })] }, [], t)
     expect(JSON.stringify(warned)).toContain('⚠')
     const panelNode = teamPanel({
@@ -328,7 +360,10 @@ describe('Agent Team members, badges, and browser presentation', () => {
         task({ id: tid('t1'), status: 'completed', ownerId: sid('w1'), ownerName: 'alpha' }),
         task({ id: tid('t2'), status: 'pending', blockedBy: [tid('t1')], writeScopeWarnings: ['overlap'] }),
       ],
-    }, [{ id: 'w1', name: 'alpha', active: 0, completed: 1, total: 1 }], t)!
+    }, [
+      { id: 'w1', name: 'alpha', label: 'Boundary scanner', running: false, active: 0, completed: 1, total: 1 },
+      { id: 'w2', name: 'beta', running: true, active: 0, completed: 0, total: 0 },
+    ], t)!
     for (const width of [50, 120]) {
       const compiled = compileMayflyUiNode(panelNode, {
         components: fakeMayflyComponents(),
@@ -340,10 +375,22 @@ describe('Agent Team members, badges, and browser presentation', () => {
       if (!compiled.ok) throw new Error(compiled.message)
       const rendered = plain(compiled.value.component.render(width)).join('\n')
       expect(rendered).toContain('Team state failed to load: oops')
+      expect(rendered).toContain('Tasks')
+      expect(rendered).toContain('Members')
       expect(rendered).toContain('Implement parser')
-      expect(rendered).toContain('[blocked]')
-      expect(rendered).toContain('[scope conflict]')
+      expect(rendered).toContain('@alpha')
+      expect(rendered).toContain('unassigned')
       expect(rendered).toContain('alpha')
+      expect(rendered).toContain('beta')
+      expect(rendered).toContain('idle · 1/1')
+      expect(rendered).toContain('running')
+      expect(rendered).not.toContain('0/0')
+      expect(rendered).not.toContain('more')
+      if (width === 120) {
+        expect(rendered).toContain('[blocked]')
+        expect(rendered).toContain('[scope conflict]')
+        expect(rendered).toContain('Boundary scanner')
+      }
     }
   })
 
@@ -362,7 +409,15 @@ describe('Agent Team members, badges, and browser presentation', () => {
       })
       const t2 = task({ id: tid('t2'), subject: text, status: 'pending' })
       const team: TeamProjection = { enabled: true, failure: text, tasks: [t1, t2] }
-      const members = teamMembers(team, [{ id: 'w1', mode: 'continuable', name: text }])
+      const members = teamMembers(team, [{ id: 'w1', mode: 'continuable', name: text, label: `${text} role` }], { w1: { running: true } })
+      for (const width of SCAN_WIDTHS) {
+        const viewSurface = createRealSurface(teamPanel(team, members, t)!, width, { components: probeComponents() })
+        try {
+          expectLinesFit(`team-view/${name}`, viewSurface.render(), width)
+        } finally {
+          viewSurface.dispose()
+        }
+      }
       for (const detailMode of [false, true]) {
         for (const width of SCAN_WIDTHS) {
           const surface = createRealSurface(

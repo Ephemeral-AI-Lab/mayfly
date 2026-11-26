@@ -36,6 +36,7 @@ const TEAM_ZH: Readonly<Record<string, string>> = {
   'Members': '成员',
   'No team tasks yet': '暂无团队任务',
   'Status': '状态',
+  'Role': '职责',
   'Owner': '负责人',
   'Ready': '可开始',
   'Blocked by': '依赖于',
@@ -47,6 +48,8 @@ const TEAM_ZH: Readonly<Record<string, string>> = {
   'in progress': '进行中',
   'completed': '已完成',
   'deleted': '已删除',
+  'running': '运行中',
+  'idle': '空闲',
   'yes': '是',
   'no': '否',
   'none': '无',
@@ -198,34 +201,69 @@ export function teamDisableConfirmation(t: MayflyTranslate): Required<Pick<Mayfl
   }
 }
 
+/** Minimal session catalog facts needed to enrich teammates with live status and fallback title. */
+export interface TeamMemberSessionFacts {
+  readonly running?: boolean | undefined
+  readonly displayTitle?: string | undefined
+}
+
 /** One teammate: a continuable child of the Lead, or an owner the catalog no longer names. */
 export interface TeamMember {
   readonly id: string
   readonly name: string
+  /** Optional role/task description from `subagentCatalog.label` or the session title when distinct from `name`. */
+  readonly label?: string | undefined
+  /** Whether the teammate's subagent session is currently running. */
+  readonly running: boolean
   readonly active: number
   readonly completed: number
   readonly total: number
+}
+
+const nonEmpty = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
 }
 
 /**
  * The Team's members: the Lead's continuable children in catalog order, then task owners the catalog does not name.
  * @param team - the Team view.
  * @param catalog - the Lead's `subagentCatalog` projection.
- * @returns the members with the counts of the tasks each owns.
+ * @param sessions - optional Host session summaries indexed by session id for live running state and title fallback.
+ * @returns the members with role labels, live running status, and task progress counts.
  */
-export function teamMembers(team: TeamProjection, catalog: unknown): readonly TeamMember[] {
-  const named = new Map<string, string>()
+export function teamMembers(
+  team: TeamProjection,
+  catalog: unknown,
+  sessions?: Readonly<Record<string, TeamMemberSessionFacts | undefined>>,
+): readonly TeamMember[] {
+  const named = new Map<string, { readonly name: string, readonly label?: string | undefined }>()
   for (const entry of Array.isArray(catalog) ? catalog : []) {
     if (!isRecord(entry) || entry['mode'] !== 'continuable' || typeof entry['id'] !== 'string') continue
-    const name = typeof entry['name'] === 'string' ? entry['name'] : typeof entry['label'] === 'string' ? entry['label'] : entry['id']
-    named.set(entry['id'], name)
+    const rawName = nonEmpty(entry['name'])
+    const rawLabel = nonEmpty(entry['label'])
+    const name = rawName ?? rawLabel ?? entry['id']
+    const label = rawLabel !== undefined && rawLabel !== name ? rawLabel : undefined
+    named.set(entry['id'], { name, ...label === undefined ? {} : { label } })
   }
   for (const task of team.tasks) {
-    if (task.ownerId !== undefined && !named.has(task.ownerId)) named.set(task.ownerId, task.ownerName ?? task.ownerId)
+    if (task.ownerId !== undefined && !named.has(task.ownerId)) named.set(task.ownerId, { name: task.ownerName ?? task.ownerId })
   }
-  return [...named].map(([id, name]): TeamMember => {
+  return [...named].map(([id, entry]): TeamMember => {
     const owned = team.tasks.filter(task => task.ownerId === id)
-    return { id, name, active: owned.filter(task => task.status === 'in_progress').length, completed: owned.filter(task => task.status === 'completed').length, total: owned.length }
+    const session = sessions?.[id]
+    const fallbackLabel = nonEmpty(session?.displayTitle)
+    const label = entry.label ?? (fallbackLabel !== undefined && fallbackLabel !== entry.name ? fallbackLabel : undefined)
+    return {
+      id,
+      name: entry.name,
+      ...label === undefined ? {} : { label },
+      running: session?.running === true,
+      active: owned.filter(task => task.status === 'in_progress').length,
+      completed: owned.filter(task => task.status === 'completed').length,
+      total: owned.length,
+    }
   })
 }
 
@@ -239,9 +277,22 @@ export function teamTaskMark(task: TeamTaskView): MayflyInlineSpan {
   return { text: '○', tone: 'muted' }
 }
 
-/** The member mark: working while it owns an active task. */
+/** The member mark: working while its subagent is running or it owns an active task. */
 export function teamMemberMark(member: TeamMember): MayflyInlineSpan {
-  return member.active > 0 ? { text: '●', tone: 'accent' } : { text: '○', tone: 'muted' }
+  return member.running || member.active > 0 ? { text: '●', tone: 'accent' } : { text: '○', tone: 'muted' }
+}
+
+/** Short role/activity summary for one member: its catalog label, else an owned task's subject. */
+export function teamMemberSummary(member: TeamMember, tasks: readonly TeamTaskView[]): string | undefined {
+  if (member.label !== undefined) return member.label
+  const owned = tasks.filter(task => task.ownerId === member.id)
+  return (owned.find(task => task.status === 'in_progress') ?? owned[0])?.subject
+}
+
+/** Concise status string for one member, avoiding noisy `0/0` counts when no board tasks are owned. */
+export function teamMemberStatus(member: TeamMember, t: MayflyTranslate): string {
+  const activity = t(member.running || member.active > 0 ? 'running' : 'idle')
+  return member.total > 0 ? `${activity} · ${String(member.completed)}/${String(member.total)}` : activity
 }
 
 /** The owner a task row names: its saved name, else its id. */
@@ -307,12 +358,14 @@ function taskItem(task: TeamTaskView, t: MayflyTranslate): MayflyListItem {
   }
 }
 
-function memberItem(member: TeamMember, t: MayflyTranslate): MayflyListItem {
+function memberItem(member: TeamMember, tasks: readonly TeamTaskView[], t: MayflyTranslate): MayflyListItem {
+  const summary = teamMemberSummary(member, tasks)
+  const status = teamMemberStatus(member, t)
   return {
     id: `${TEAM_MEMBER_PREFIX}${member.id}`, label: member.name, group: t('Members'),
     labelSpans: [teamMemberMark(member), { text: ' ' }, { text: member.name }],
-    detail: `${String(member.completed)}/${String(member.total)}`,
-    searchText: `${member.name} ${member.id}`,
+    detail: summary === undefined ? status : `${summary} · ${status}`,
+    searchText: [member.name, summary ?? '', member.id].join(' '),
   }
 }
 
@@ -338,10 +391,14 @@ function taskDetail(task: TeamTaskView, team: TeamProjection, t: MayflyTranslate
   ], { gap: 1 }), { scrollbar: true })
 }
 
-function memberDetail(member: TeamMember, t: MayflyTranslate): MayflyUiNode {
+function memberDetail(member: TeamMember, tasks: readonly TeamTaskView[], t: MayflyTranslate): MayflyUiNode {
+  const summary = teamMemberSummary(member, tasks)
+  const working = member.running || member.active > 0
   return ui.stack.column([
     ui.text(member.name, { tone: 'primary', overflow: 'wrap' }),
     ui.fields([
+      { label: t('Status'), value: value(t(working ? 'running' : 'idle'), working ? 'accent' : 'muted') },
+      ...summary === undefined ? [] : [{ label: t('Role'), value: value(summary) }],
       { label: t('Active tasks'), value: value(String(member.active)) },
       { label: t('Completed tasks'), value: value(`${String(member.completed)}/${String(member.total)}`) },
     ]),
@@ -355,7 +412,7 @@ function detailOf(facts: TeamBrowserFacts, focused: string | undefined, t: Mayfl
     if (task !== undefined) return taskDetail(task, facts.team, t)
   }
   const member = facts.members.find(candidate => `${TEAM_MEMBER_PREFIX}${candidate.id}` === focused)
-  return member === undefined ? ui.text(t('No team tasks yet'), { tone: 'muted' }) : memberDetail(member, t)
+  return member === undefined ? ui.text(t('No team tasks yet'), { tone: 'muted' }) : memberDetail(member, facts.team.tasks, t)
 }
 
 /**
@@ -370,7 +427,7 @@ export function teamPanelModel(facts: TeamBrowserFacts, t: MayflyTranslate, stat
   const ids = teamRowIds(facts)
   const focused = state.focused !== undefined && ids.includes(state.focused) ? state.focused : ids[0]
   const detailMode = state.detailMode === true && focused !== undefined
-  const items = [...facts.team.tasks.map(task => taskItem(task, t)), ...facts.members.map(member => memberItem(member, t))]
+  const items = [...facts.team.tasks.map(task => taskItem(task, t)), ...facts.members.map(member => memberItem(member, facts.team.tasks, t))]
   const list = (id: string) => ui.list({
     id, role: 'browse', filterable: true, filterMode: 'slash', marker: 'selection', acceptVerb: 'open', selectedIds: [], items,
     empty: ui.empty({ title: t('No team tasks yet') }),
