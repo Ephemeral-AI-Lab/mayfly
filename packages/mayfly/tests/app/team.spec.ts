@@ -12,7 +12,7 @@ import { mountRemoteTeamOperations } from '../../src/app/operations/team.ts'
 import { mountTeamView, type TeamViewSeam } from '../../src/app/operations/team-view.ts'
 import { RemotePresentSlot, type RemoteOperationsContext } from '../../src/app/operations/support.ts'
 import type { RemoteBrowserOptions } from '../../src/app/panels/browser.ts'
-import { TEAM_VIEW_LIST_ID, TEAM_VIEW_OPEN_ACTION, TEAM_VIEW_OPEN_ROW_ID } from '../../src/app/panels/team.ts'
+import { TEAM_VIEW_LIST_ID, TEAM_VIEW_OPEN_ACTION } from '../../src/app/panels/team.ts'
 import {
   TEAM_LIST_ID,
   TEAM_LIST_NARROW_ID,
@@ -206,14 +206,17 @@ describe('RemoteTeamViewController (mayfly.view.team)', () => {
     expect(f.pane()?.node).toBeNull()
 
     f.agentTeam.set({ enabled: true, tasks: [] })
+    expect(f.pane()?.summary).toBeNull()
+    expect(f.pane()?.node).toBeNull()
+
+    f.subagentCatalog.set([{ id: 'w1', mode: 'continuable', name: 'alpha', label: 'Review module boundaries' }])
     expect(JSON.stringify(f.pane()?.summary)).toContain('team')
-    expect(JSON.stringify(f.pane()?.node)).toContain(TEAM_VIEW_OPEN_ROW_ID)
+    expect(JSON.stringify(f.pane()?.node)).toContain('member:w1')
 
     f.agentTeam.set({
       enabled: false,
       tasks: [task({ id: 't1' as TeamTaskId, ownerId: SessionId('w1'), ownerName: 'alpha' }), task({ id: 't2' as TeamTaskId })],
     })
-    f.subagentCatalog.set([{ id: 'w1', mode: 'continuable', name: 'alpha', label: 'Review module boundaries' }])
     expect(JSON.stringify(f.pane()?.summary)).toContain('0/2')
     const panelJson = JSON.stringify(f.pane()?.node)
     expect(panelJson).toContain('Implement module')
@@ -233,7 +236,7 @@ describe('RemoteTeamViewController (mayfly.view.team)', () => {
     await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['member:w1'], pagePath: [] })
     expect(f.seam.openOwner).toHaveBeenCalledTimes(2)
 
-    await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: [TEAM_VIEW_OPEN_ROW_ID], pagePath: [] })
+    await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: [], pagePath: [] })
     await f.act({ kind: 'activate', controlId: 'actions', actionId: TEAM_VIEW_OPEN_ACTION, pagePath: [] })
     expect(f.seam.openBrowser).toHaveBeenCalledTimes(3)
   })

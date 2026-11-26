@@ -35,7 +35,6 @@ import {
 } from '../../src/interaction/team-model.ts'
 import {
   TEAM_VIEW_OPEN_ACTION,
-  TEAM_VIEW_OPEN_ROW_ID,
   teamPanel,
   teamSummary,
 } from '../../src/app/panels/team.ts'
@@ -175,10 +174,14 @@ describe('Agent Team locale and wire projections', () => {
   it('enforces Web-parity root-only gate and disable confirmation conditions', () => {
     const enabledTeam: TeamProjection = { enabled: true, tasks: [] }
     const disabledTeam: TeamProjection = { enabled: false, tasks: [] }
+    const member = { id: 'w1', name: 'alpha', running: false, active: 0, completed: 0, total: 0 }
     expect(teamVisible(undefined)).toBe(false)
     expect(teamVisible(disabledTeam)).toBe(false)
-    expect(teamVisible(enabledTeam)).toBe(true)
+    expect(teamVisible(disabledTeam, [member])).toBe(false)
+    expect(teamVisible(enabledTeam)).toBe(false)
+    expect(teamVisible(enabledTeam, [member])).toBe(true)
     expect(teamVisible({ enabled: false, tasks: [task()] })).toBe(true)
+    expect(teamVisible({ enabled: false, tasks: [], failure: 'bad' })).toBe(true)
 
     expect(teamModeFacts({ kind: 'primary', subagent: null, origin: undefined, team: enabledTeam, modelSelection: { lastUsed: null } }))
       .toEqual({ root: true, enabled: true, confirmDisable: false })
@@ -318,19 +321,28 @@ describe('Agent Team members, badges, and browser presentation', () => {
     expect(nonRootView).not.toContain(TEAM_TOGGLE_ACTION)
   })
 
-  it('builds the bottom Team view summary and panel across empty, active, warning, completed, and idle states', () => {
+  it('builds the bottom Team view summary and panel across empty, member-only, active, warning, completed, and idle states', () => {
     expect(teamSummary(undefined, [], t)).toBeNull()
     expect(teamPanel(undefined, [], t)).toBeNull()
     expect(teamSummary({ enabled: false, tasks: [] }, [], t)).toBeNull()
     expect(teamPanel({ enabled: false, tasks: [] }, [], t)).toBeNull()
+    expect(teamSummary({ enabled: true, tasks: [] }, [], t)).toBeNull()
+    expect(teamPanel({ enabled: true, tasks: [] }, [], t)).toBeNull()
 
-    const enabledEmpty = teamSummary({ enabled: true, tasks: [] }, [], t)
-    expect(JSON.stringify(enabledEmpty)).toContain('●')
-    expect(JSON.stringify(enabledEmpty)).toContain('team')
-    expect(JSON.stringify(enabledEmpty)).not.toContain('0/0')
-    const emptyPanel = teamPanel({ enabled: true, tasks: [] }, [], t)!
-    expect(JSON.stringify(emptyPanel)).toContain(TEAM_VIEW_OPEN_ROW_ID)
-    expect(JSON.stringify(emptyPanel)).toContain(TEAM_VIEW_OPEN_ACTION)
+    const membersOnlySummary = teamSummary(
+      { enabled: true, tasks: [] },
+      [{ id: 'w1', name: 'alpha', running: true, active: 0, completed: 0, total: 0 }],
+      t,
+    )
+    expect(JSON.stringify(membersOnlySummary)).toContain('●')
+    expect(JSON.stringify(membersOnlySummary)).toContain('team')
+    expect(JSON.stringify(membersOnlySummary)).not.toContain('0/0')
+
+    const failureOnlySummary = teamSummary({ enabled: true, tasks: [], failure: 'corrupt' }, [], t)
+    expect(JSON.stringify(failureOnlySummary)).toContain('⚠')
+    const failureOnlyPanel = teamPanel({ enabled: true, tasks: [], failure: 'corrupt' }, [], t)!
+    expect(JSON.stringify(failureOnlyPanel)).toContain('Team state failed to load: corrupt')
+    expect(JSON.stringify(failureOnlyPanel)).toContain(TEAM_VIEW_OPEN_ACTION)
 
     const idle = teamSummary({ enabled: true, tasks: [task({ status: 'pending' })] }, [], t)
     expect(JSON.stringify(idle)).toContain('○')

@@ -147,9 +147,10 @@ export function readSubagentIdentity(value: unknown): unknown {
   return value['mode'] === 'one-shot' || value['mode'] === 'continuable' ? value : null
 }
 
-/** Whether a Team has anything to show: team mode on, or tasks on its board. */
-export function teamVisible(team: TeamProjection | undefined): team is TeamProjection {
-  return team !== undefined && (team.enabled || team.tasks.length > 0)
+/** Whether the bottom Team view has content to show: tasks, a load failure, or teammates while team mode is on. */
+export function teamVisible(team: TeamProjection | undefined, members: readonly TeamMember[] = []): team is TeamProjection {
+  if (team === undefined) return false
+  return team.tasks.length > 0 || team.failure !== undefined || (team.enabled && members.length > 0)
 }
 
 /** The facts the team mode toggle decides from. */

@@ -17,7 +17,7 @@ import {
 } from '../../interaction/team-model.ts'
 import type { RemoteFeatureContext } from '../features.ts'
 import { RemoteFeatureLifecycle } from '../features/lifecycle.ts'
-import { TEAM_VIEW_LIST_ID, TEAM_VIEW_OPEN_ACTION, TEAM_VIEW_OPEN_ROW_ID, teamPanel, teamSummary } from '../panels/team.ts'
+import { TEAM_VIEW_LIST_ID, TEAM_VIEW_OPEN_ACTION, teamPanel, teamSummary } from '../panels/team.ts'
 
 const VIEW_ID = 'mayfly.view.team'
 
@@ -104,7 +104,7 @@ class RemoteTeamViewController {
     }
     if (event.kind !== 'selection-accept' || event.controlId !== TEAM_VIEW_LIST_ID) return { kind: 'completed' }
     const id = event.selectedIds[0]
-    if (id === undefined || id === TEAM_VIEW_OPEN_ROW_ID) {
+    if (id === undefined) {
       await this.seam.openBrowser(context.signal)
       this.options.screen?.leaveViews?.()
       return { kind: 'completed' }
