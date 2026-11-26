@@ -38,6 +38,6 @@ Host plugins use native dsh services in the Host process. TUI plugins accept
 readonly facts and structured actions; they never retain a native Agent or
 Session.
 
-The published `0.1.4-rc.2` package is the immutable UI reference for this
-implementation. Passing a smoke test does not establish visual parity; see
-[split validation](../../docs/split-parity-validation.md).
+End-to-end validation drives the built Host and independent TUI over real
+HTTP/WebSocket transport and PTY scenarios; see
+[split E2E validation](../../docs/split-e2e-validation.md).

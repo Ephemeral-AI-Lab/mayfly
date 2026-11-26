@@ -1,10 +1,10 @@
-/** Shared keyboard, settling and grid capture for published-reference and split-candidate PTYs. @module script/scenarios/split-terminal */
+/** Shared keyboard, settling and grid capture for real split Host/TUI PTYs. @module script/scenarios/split-terminal */
 
 import { createRequire } from 'node:module'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { keyBytes } from './input.mjs'
 import { createScreen } from './screen.mjs'
-import { normalizeSplitGrid, redactSplitOutput } from './split-reference.mjs'
+import { normalizeSplitGrid, redactSplitOutput } from './split-redact.mjs'
 
 const require = createRequire(import.meta.url)
 

@@ -37,5 +37,5 @@ await run(process.argv.slice(2), { plugins: [myPlugin] })
 Host 插件在 Host 进程内使用原生 dsh service。TUI 插件接受只读事实与结构化
 action，不持有原生 Agent 或 Session。
 
-已发布的 `0.1.4-rc.2` 是本实现不可改写的 UI 参照。smoke 测试通过不代表视觉
-一致性；验证方式见[分体式验证](../../docs/split-parity-validation.md)。
+端到端验证通过真实 HTTP/WebSocket 传输与 PTY 场景驱动分体 Host 和独立 TUI；
+详见[分体式端到端验证](../../docs/split-e2e-validation.md)。

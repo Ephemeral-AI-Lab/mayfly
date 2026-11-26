@@ -75,7 +75,7 @@ export const SPLIT_LOCAL_SHELL_STEPS = Object.freeze([
  */
 export const SPLIT_TEXT_KEY_STEPS = Object.freeze([
   { step: 'until', text: 'Ask anything' },
-  ...send('native:question:wizard'), { step: 'until', text: 'Choose a delivery route' },
+  ...send('native:question:wizard'), { step: 'until', text: 'Choose a delivery route' }, { step: 'wait', ms: 350 },
   key('right'), { step: 'until', text: 'Choose the scopes' }, key('left'), { step: 'until', text: 'Choose a delivery route' },
   key('end'), { step: 'type', text: 'xyzzy' }, { step: 'until', text: 'xyzzy' },
   key('\u001b[127;1:1u'), { step: 'until-gone', text: 'xyzzy' }, { step: 'until', text: 'xyzz' },

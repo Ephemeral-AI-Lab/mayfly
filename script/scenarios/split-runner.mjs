@@ -5,15 +5,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { launchSplitHost } from './split-profile.mjs'
-import { compareSplitReference, redactSplitOutput, SPLIT_REFERENCE } from './split-reference.mjs'
+import { redactSplitOutput } from './split-redact.mjs'
 import { startStubModel } from './stub-model.mjs'
 import { awaitProbeAudit } from './split-audit.mjs'
 import { startSplitNetwork } from './split-network.mjs'
 import { builtSplitRuntime, persistedSplitEvidence } from './split-evidence.mjs'
-
 import { captureSplitTerminal, splitStartupReadiness } from './split-terminal.mjs'
 
-/** Baseline and candidate must execute these same semantic steps and checkpoints. */
+/** Core smoke workflow covering startup, help, Unicode input, a settled turn, and /new. */
 export const SPLIT_SMOKE_STEPS = Object.freeze([
   { step: 'until', text: 'Ask anything' },
   { step: 'checkpoint', name: 'startup' },
@@ -28,7 +27,7 @@ export const SPLIT_SMOKE_STEPS = Object.freeze([
 ])
 
 /** No mocks or injected TUI state: every UI operation runs through the built product and its real transport. */
-export async function runSplitScenario({ root, dshBin, artifacts, cols = 80, rows = 24, referenceDir, steps = SPLIT_SMOKE_STEPS, probe = false, network = false, startup, fixture, workspace, scenario = 'smoke' }) {
+export async function runSplitScenario({ root, dshBin, artifacts, cols = 80, rows = 24, steps = SPLIT_SMOKE_STEPS, probe = false, network = false, startup, fixture, workspace, scenario = 'smoke', preparedProfile }) {
   mkdirSync(artifacts, { recursive: true })
   const stub = await startStubModel({ probe })
   let host
@@ -39,7 +38,7 @@ export async function runSplitScenario({ root, dshBin, artifacts, cols = 80, row
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
   const runtimeBefore = builtSplitRuntime(root)
   try {
-    host = await launchSplitHost({ root, dshBin, artifacts, baseURL: stub.baseURL, probe, startup, fixture, workspace })
+    host = await launchSplitHost({ root, dshBin, artifacts, baseURL: stub.baseURL, probe, startup, fixture, workspace, preparedProfile })
     if (network) forwarding = await startSplitNetwork(host.startupUrl)
     const startupUrl = forwarding?.startupUrl ?? host.startupUrl
     const env = { ...host.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8', TZ: 'UTC', MAYFLY_DSH_STARTUP_URL: startupUrl, MAYFLY_CWD: host.cwd, MAYFLY_SPLIT_CLOCK_RELEASE: host.clockRelease, NODE_OPTIONS: `--import=${new URL('./split-clock.mjs', import.meta.url).href}` }
@@ -61,7 +60,10 @@ export async function runSplitScenario({ root, dshBin, artifacts, cols = 80, row
     writeFileSync(join(artifacts, 'tui.ansi'), captured.output)
     writeFileSync(join(artifacts, 'exit.json'), `${JSON.stringify(captured.exit ?? null, null, 2)}\n`)
     if (host.child.exitCode !== null || host.child.signalCode !== null) failures.push('Detaching the TUI stopped the Host')
-    if (referenceDir !== undefined) failures.push(...compareSplitReference(referenceDir, checkpoints, { cols, rows, steps, startup }))
+    const expectedCheckpoints = steps.filter(step => step.step === 'checkpoint').map(step => step.name)
+    if (expectedCheckpoints.length > 0 && checkpoints.length < expectedCheckpoints.length) {
+      failures.push(`Expected ${expectedCheckpoints.length} checkpoints, captured ${checkpoints.length}`)
+    }
   } catch (error) {
     failures.push(redactSplitOutput(error instanceof Error ? error.stack ?? error.message : String(error), host?.startupUrl))
   } finally {
@@ -73,11 +75,8 @@ export async function runSplitScenario({ root, dshBin, artifacts, cols = 80, row
   const runtimeAfter = builtSplitRuntime(root)
   if (runtimeBefore.sha256 !== runtimeAfter.sha256) failures.push('Built runtime changed while the real split scenario was running')
   const report = {
-    status: failures.length > 0 ? 'failed' : referenceDir === undefined ? 'smoke-only' : 'passed',
-    parityVerified: referenceDir !== undefined && failures.length === 0,
-    reference: SPLIT_REFERENCE,
+    status: failures.length > 0 ? 'failed' : 'passed',
     candidate: revision,
-    candidateRevisionMeaning: 'Source checkout HEAD observed before capture; no build commit is inferred',
     builtRuntime: { before: runtimeBefore, after: runtimeAfter, stable: runtimeBefore.sha256 === runtimeAfter.sha256 },
     nativeEvidence: persistedSplitEvidence(host?.runDir),
     scenario,

@@ -13,6 +13,6 @@ The unified `mayfly` command owns terminal dispatch and local background Host ma
 
 ## Verification
 
-Keep exact dependencies, exports/files, the single executable shebang bin and package budget synchronized with `script/check-pack.mjs`. Structural changes require a full build. All executable source requires per-file 100% coverage, including platform commands, stale-generation cleanup and failure paths. Use tracked temporary fixtures and mock management in source bin tests; never let tests auto-initialize a default user profile.
+Keep exact dependencies, exports/files, the single executable shebang bin and package budget synchronized with `script/check-pack.mjs`. Structural changes require a full build. All executable source is subject to the repository's per-file coverage thresholds in `vitest.config.ts`, including platform commands, stale-generation cleanup and failure paths. Use tracked temporary fixtures and mock management in source bin tests; never let tests auto-initialize a default user profile.
 
-Before acceptance run the full architecture gate, pack/lib/examples/agent-docs checks, real HTTP/WebSocket and PTY smoke in a dedicated profile. Windows/macOS command-contract tests do not replace native desktop lifecycle acceptance; record platform limitations in [platform acceptance](../../docs/platform-acceptance.md).
+Before acceptance run the full architecture gate, `pnpm run verify:pack` (or CI's packaging job), `check:lib`, `check:agent-docs`, and real HTTP/WebSocket plus PTY smoke in a dedicated profile. Windows/macOS command-contract tests do not replace native desktop lifecycle acceptance; record platform limitations in [platform acceptance](../../docs/platform-acceptance.md).

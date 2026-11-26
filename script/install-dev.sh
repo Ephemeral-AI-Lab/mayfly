@@ -56,9 +56,13 @@ fi
 if [ "${MAYFLY_SKIP_BUILD:-}" = "1" ]; then
   say "Linking the existing build (MAYFLY_SKIP_BUILD=1)"
   [ -f "$TUI_BIN" ] || die "no built TUI entry; run pnpm run build first"
-else
-  say "Building the workspace"
+elif [ "${MAYFLY_FULL_BUILD:-}" = "1" ]; then
+  say "Running a full clean workspace build (MAYFLY_FULL_BUILD=1)"
   pnpm --dir "$REPO_ROOT" run build
+else
+  say "Building changed workspace packages"
+  pnpm --dir "$REPO_ROOT" run build:changed
+  [ -f "$TUI_BIN" ] || pnpm --dir "$REPO_ROOT" run build
 fi
 
 # A fresh profile inherits the shipped web template, which already lists

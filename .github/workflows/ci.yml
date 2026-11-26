@@ -103,7 +103,6 @@ jobs:
           --tier ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
           --base origin/${{ github.base_ref || 'main' }}
           --verbose
-          ${{ github.event_name == 'pull_request' && '--coverage-advice' || '' }}
         env:
           MAYFLY_PERF_SLACK: '3'
       - name: report
@@ -118,15 +117,32 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: split-reference-evidence
+          name: split-e2e-evidence
           path: |
-            .artifacts/split-parity/all/**/*.grid
-            .artifacts/split-parity/all/**/report.json
-            .artifacts/split-parity/all/**/reference.json
-            .artifacts/split-parity/all/**/capture-evidence.json
-            .artifacts/split-parity/all/**/native-evidence-*.json
-            .artifacts/split-parity/all/**/*.ansi
-            .artifacts/split-parity/all/**/exit.json
-            .artifacts/split-parity/all/**/session.v4.jsonl.zstd
-            .artifacts/split-parity/all/**/storages/session_projcache/sessions/*.json
+            .artifacts/split-e2e/**/*.grid
+            .artifacts/split-e2e/**/report.json
+            .artifacts/split-e2e/**/*.ansi
+            .artifacts/split-e2e/**/exit.json
+            .artifacts/split-e2e/**/host.log
           if-no-files-found: ignore
+
+  packaging:
+    name: packaging, examples, and CLI registry smoke
+    runs-on: ubuntu-latest
+    env:
+      PNPM_CONFIG_STORE_DIR: ${{ runner.temp }}/pnpm-store
+    concurrency:
+      group: ci-pack-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.PRIMARY_NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run check:examples
+      - run: pnpm run check:pack
+      - run: pnpm run smoke:cli-registry

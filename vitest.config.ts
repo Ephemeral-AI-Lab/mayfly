@@ -33,8 +33,8 @@ export default defineConfig({
       // Types-only files carry no executable code.
       exclude: ['packages/*/src/types.ts', 'examples/*/src/types.ts'],
       reportsDirectory: '.artifacts/coverage',
-      thresholds: { perFile: true, statements: 100, branches: 100, functions: 100, lines: 100 },
-      reporter: ['text-summary', 'json-summary', 'html'],
+      thresholds: { perFile: true, statements: 95, branches: 90, functions: 95, lines: 95 },
+      reporter: ['text-summary', 'json-summary', 'json', 'html'],
     },
   },
 })

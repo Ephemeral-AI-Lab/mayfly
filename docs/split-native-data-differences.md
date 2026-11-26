@@ -8,7 +8,7 @@ The comparison below comes from actual native Session events and persisted
 projection values after the same isolated one-turn workflow. It does not infer
 behavior from branch descriptions, a hand-written projection, or a screenshot.
 
-See [split-parity-validation.md](./split-parity-validation.md) for the capture
+Historical split-migration note; see [split-e2e-validation.md](./split-e2e-validation.md) for the current E2E validation suite.
 identity, fixture isolation, and refusal to replace frozen reference grids.
 
 ## Evidence and reproduction

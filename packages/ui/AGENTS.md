@@ -68,9 +68,10 @@ event changes, or goes, when the component being finalized needs it, and the
 change updates every caller (Mayfly, `examples/`, the gallery, the shipped
 skills) with no alias or deprecated path. A component's API is fixed when the
 owner finalizes that component (D23). A change to `src/` takes a type fixture,
-both Website reference pages with `script/shots/manifest.mjs`, `check:lib`,
-`check:examples`, and `check:pack` for distribution, under the gate tiers of the
-root instructions. Type fixtures in `tests/ui.compile.ts` cover every
+both Website reference pages with `script/shots/manifest.mjs`, `check:lib`, and
+`pnpm run verify:pack` (CI's packaging job also runs `check:examples`,
+`check:pack`, and `smoke:cli-registry`) under the gate tiers of the root
+instructions. Type fixtures in `tests/ui.compile.ts` cover every
 contract field, component inference with `memo`, explicit child boundaries, and
 rejection of custom kinds; `tests/types.spec.ts` compiles them against the built
 declarations, so build first.

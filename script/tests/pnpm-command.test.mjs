@@ -20,6 +20,9 @@ test('executes the pnpm script through Node with literal Unicode, spaces and she
     const installed = join(directory, 'node_modules/pnpm/bin/pnpm.cjs')
     writeFileSync(installed, '')
     assert.deepEqual(pnpmCommand(['build'], { env: { PATH: directory }, platform: 'win32' }), [process.execPath, [installed, 'build']])
+    const pnpm11 = join(directory, 'node_modules/pnpm/bin/pnpm.mjs')
+    writeFileSync(pnpm11, '')
+    assert.deepEqual(pnpmCommand(['build'], { env: { PATH: directory }, platform: 'win32' }), [process.execPath, [pnpm11, 'build']])
     assert.throws(() => pnpmCommand([], { env: {} }), /Cannot locate pnpm/u)
     assert.throws(() => pnpmCommand([], { env: { npm_execpath: join(root, 'npm-cli.js') } }), /Cannot locate pnpm/u)
   } finally {

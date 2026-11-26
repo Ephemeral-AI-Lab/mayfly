@@ -1,3 +1,5 @@
+/** Real split Host/TUI E2E harness, fixtures, redaction, and parallel orchestration tests. @module script/tests/split-e2e */
+
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -6,20 +8,33 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { commandContracts } from '../scenarios/split-commands.mjs'
 import { splitProbeInstruction } from '../scenarios/split-cases.mjs'
 import { awaitProbeAudit, readProbeAudit } from '../scenarios/split-audit.mjs'
 import { startSplitNetwork } from '../scenarios/split-network.mjs'
 import { serializeGrid } from '../scenarios/grid.mjs'
-import { compareSplitReference, normalizeSplitGrid, redactSplitOutput, SPLIT_REFERENCE, verifyReferenceTarball } from '../scenarios/split-reference.mjs'
+import { normalizeSplitGrid, redactSplitOutput } from '../scenarios/split-redact.mjs'
 import { splitProfileEnvironment } from '../scenarios/split-profile.mjs'
 import { seedSplitNativeWorkspace, splitNativeInstruction } from '../scenarios/split-native-fixture.mjs'
-import { SPLIT_SCENARIOS } from '../scenarios/split-suite.mjs'
+import { runSplitSuite, SPLIT_CORE_SCENARIOS, SPLIT_SCENARIOS } from '../scenarios/split-suite.mjs'
 
 const grid = serializeGrid({ cols: 20, lines: ['hello', ''], styles: [[{ from: 0, to: 4, style: 'fg:#112233 b' }], []], cursor: [0, 5] })
 
-test('the full gate includes native user questions, usage statistics, files and every published palette', () => {
+function fixtureDir(t) {
+  const dir = join(tmpdir(), `mayfly-split-e2e-test-${randomUUID()}`)
+  mkdirSync(dir, { recursive: true })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('core E2E suite covers behavioral scenarios while keeping the 99-checkpoint theme catalog separate', () => {
+  assert.ok(SPLIT_CORE_SCENARIOS.includes('smoke'))
+  assert.ok(SPLIT_CORE_SCENARIOS.includes('questions'))
+  assert.ok(SPLIT_CORE_SCENARIOS.includes('stats'))
+  assert.ok(SPLIT_CORE_SCENARIOS.includes('files'))
+  assert.ok(SPLIT_CORE_SCENARIOS.includes('network'))
+  assert.ok(!SPLIT_CORE_SCENARIOS.includes('theme-catalog'))
   assert.ok(SPLIT_SCENARIOS.questions.steps.some(step => step.text === 'native:question:wizard'))
   assert.ok(SPLIT_SCENARIOS.stats.steps.some(step => step.text === '/stats'))
   assert.equal(SPLIT_SCENARIOS.files.fixture, 'native-files')
@@ -29,63 +44,68 @@ test('the full gate includes native user questions, usage statistics, files and 
   const checkpoints = SPLIT_SCENARIOS['theme-catalog'].steps.filter(step => step.step === 'checkpoint')
   assert.equal(checkpoints.length, 99)
   assert.equal(new Set(checkpoints.map(step => step.name)).size, 99)
-  for (const name of ['theme-dark-draft', 'theme-light-narrow', 'theme-tokyo-night-day-wide', 'theme-auto-wide']) {
-    assert.ok(checkpoints.some(step => step.name === name))
-  }
 })
 
-function fixture(t) {
-  const dir = join(tmpdir(), `mayfly-reference-test-${randomUUID()}`)
-  mkdirSync(dir)
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const filename = 'startup-20x2.grid'
-  writeFileSync(join(dir, filename), grid)
-  const manifest = { ...SPLIT_REFERENCE, checkpoints: { [filename]: createHash('sha256').update(grid).digest('hex') } }
-  writeFileSync(join(dir, 'reference.json'), JSON.stringify(manifest))
-  return { dir, manifest }
-}
+test('runSplitSuite executes scenarios in parallel with isolated workspaces and deterministic result order', async t => {
+  const dir = fixtureDir(t)
+  let inFlight = 0
+  let peak = 0
+  const workspaces = new Set()
+  const report = await runSplitSuite({
+    root: dir,
+    dshBin: 'dsh',
+    artifacts: dir,
+    scenarios: ['smoke', 'tools', 'network', 'changelog'],
+    concurrency: 2,
+    log() {},
+    runScenario: async ({ scenario, workspace }) => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      workspaces.add(workspace)
+      await sleep(scenario === 'smoke' ? 40 : 15)
+      inFlight -= 1
+      return { scenario, status: 'passed', checkpoints: ['startup'], durationMs: 20, failures: [] }
+    },
+  })
+  assert.equal(report.passed, true)
+  assert.equal(peak, 2)
+  assert.equal(workspaces.size, 4)
+  assert.deepEqual(report.results.map(result => result.scenario), ['smoke', 'tools', 'network', 'changelog'])
+  assert.equal(JSON.parse(readFileSync(join(dir, 'suite.json'), 'utf8')).passed, true)
+})
 
-test('both capture profiles stop real Git discovery at the isolated fixture home', t => {
-  const { dir } = fixture(t)
+test('runSplitSuite records failures without aborting sibling scenarios', async t => {
+  const dir = fixtureDir(t)
+  const report = await runSplitSuite({
+    root: dir,
+    dshBin: 'dsh',
+    artifacts: dir,
+    scenarios: ['smoke', 'tools'],
+    concurrency: 2,
+    log() {},
+    runScenario: async ({ scenario }) => {
+      if (scenario === 'smoke') throw new Error('boom')
+      return { scenario, status: 'passed', checkpoints: ['tool'], durationMs: 10, failures: [] }
+    },
+  })
+  assert.equal(report.passed, false)
+  assert.equal(report.results[0].status, 'failed')
+  assert.equal(report.results[1].status, 'passed')
+  assert.equal(report.failures.length, 1)
+})
+
+test('capture profiles stop real Git discovery at the isolated fixture home', t => {
+  const dir = fixtureDir(t)
   execFileSync('git', ['init', '--quiet', dir])
-  for (const homeDir of [join(dir, 'candidate-home'), join(dir, 'published-reference', 'profile-home')]) {
-    const workspace = join(homeDir, 'workspace')
-    mkdirSync(workspace, { recursive: true })
-    assert.equal(spawnSync('git', ['-C', workspace, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).status, 0)
-    const env = splitProfileEnvironment(homeDir)
-    assert.equal(env.GIT_CEILING_DIRECTORIES, homeDir)
-    const isolated = spawnSync('git', ['-C', workspace, 'rev-parse', '--show-toplevel'], { env, encoding: 'utf8' })
-    assert.notEqual(isolated.status, 0)
-    assert.match(isolated.stderr, /not a git repository/u)
-  }
-})
-
-test('strict comparison preserves text, colors, styles, dimensions and visible cursor', t => {
-  const { dir } = fixture(t)
-  const compare = actual => compareSplitReference(dir, [{ name: 'startup', grid: actual }], { cols: 20, rows: 2 })
-  assert.deepEqual(compare(grid), [])
-  for (const changed of [grid.replace('hello', 'hallo'), grid.replace('#112233', '#112234'), grid.replace(' b', ' i'), grid.replace('cursor 0,5', 'cursor none'), grid.replace('20x2', '21x2')]) assert.ok(compare(changed).length > 0)
-})
-
-test('comparison refuses missing checkpoints and tampered provenance or reference bytes', t => {
-  const { dir, manifest } = fixture(t)
-  assert.match(compareSplitReference(dir, [{ name: 'missing', grid }], { cols: 20, rows: 2 })[0], /no frozen reference/u)
-  assert.deepEqual(compareSplitReference(dir, [], { cols: 20, rows: 2 }), ['No candidate checkpoints were captured'])
-  writeFileSync(join(dir, 'startup-20x2.grid'), `${grid}\n`)
-  assert.throws(() => compareSplitReference(dir, [{ name: 'startup', grid }], { cols: 20, rows: 2 }), /checksum mismatch/u)
-  writeFileSync(join(dir, 'reference.json'), JSON.stringify({ ...manifest, version: 'candidate' }))
-  assert.throws(() => compareSplitReference(dir, [{ name: 'startup', grid }], { cols: 20, rows: 2 }), /frozen published/u)
-  assert.throws(() => verifyReferenceTarball(Buffer.from('candidate tarball')), /frozen npm integrity/u)
-  writeFileSync(join(dir, 'reference.json'), JSON.stringify({ ...manifest, stepsSha256: 'different' }))
-  assert.throws(() => compareSplitReference(dir, [{ name: 'startup', grid }], { cols: 20, rows: 2, steps: [] }), /semantic steps/u)
-})
-
-test('comparison refuses a different native startup preference before inspecting frames', t => {
-  const { dir, manifest } = fixture(t)
-  assert.throws(() => compareSplitReference(dir, [{ name: 'startup', grid }], { cols: 20, rows: 2, startup: 'splash' }), /startup preference/u)
-  writeFileSync(join(dir, 'reference.json'), JSON.stringify({ ...manifest, startup: 'splash' }))
-  assert.deepEqual(compareSplitReference(dir, [{ name: 'startup', grid }], { cols: 20, rows: 2, startup: 'splash' }), [])
-  assert.throws(() => compareSplitReference(dir, [{ name: 'startup', grid }], { cols: 20, rows: 2 }), /startup preference/u)
+  const homeDir = join(dir, 'candidate-home')
+  const workspace = join(homeDir, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  assert.equal(spawnSync('git', ['-C', workspace, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).status, 0)
+  const env = splitProfileEnvironment(homeDir)
+  assert.equal(env.GIT_CEILING_DIRECTORIES, homeDir)
+  const isolated = spawnSync('git', ['-C', workspace, 'rev-parse', '--show-toplevel'], { env, encoding: 'utf8' })
+  assert.notEqual(isolated.status, 0)
+  assert.match(isolated.stderr, /not a git repository/u)
 })
 
 test('only named volatile fields normalize, without removing spacing or style differences', () => {
@@ -103,20 +123,8 @@ test('diagnostics redact URLs and raw, encoded, form-encoded and unknown startup
   for (const token of [url, 'a b+c', 'a%20b%2Bc', 'a+b%2Bc', 'other-secret']) assert.ok(!redacted.includes(token))
 })
 
-test('command inventory reads canonical names, aliases and loop registrations without renderer names', () => {
-  const result = commandContracts(`
-    ctx.commands.register({ name: 'model', handler() {} })
-    registerOwnedCommand(ctx, { name: 'new' })
-    aliasRegistry.register('new', ['clear'])
-    for (const command of ['version', 'changelog'] as const) ctx.commands.register({ name: command })
-    panes.register({ name: 'not-a-command' })
-  `, 'fixture.ts')
-  assert.deepEqual(result.commands.map(command => command.name), ['model', 'new', 'version', 'changelog'])
-  assert.deepEqual(result.aliases, [{ canonical: 'new', aliases: ['clear'] }])
-})
-
 test('capture clock stays frozen for frames but releases before Date-based input drain deadlines', t => {
-  const { dir } = fixture(t)
+  const dir = fixtureDir(t)
   const release = join(dir, 'release-clock')
   const clock = fileURLToPath(new URL('../scenarios/split-clock.mjs', import.meta.url))
   const output = execFileSync(process.execPath, ['--import', clock, '--input-type=module', '-e', `
@@ -177,8 +185,8 @@ test('native files fixture uses the real read, edit, write and present input DTO
   assert.deepEqual(splitNativeInstruction({ messages }), { completed: true, reply: 'Native files finished: delivered' })
 })
 
-test('native files reference and candidate reuse an identical committed workspace and literal absolute paths', t => {
-  const { dir } = fixture(t)
+test('native files workspace seeds and resets deterministically', t => {
+  const dir = fixtureDir(t)
   seedSplitNativeWorkspace(dir, undefined)
   assert.equal(existsSync(join(dir, 'parity-change.txt')), false)
   seedSplitNativeWorkspace(dir, 'native-files')
@@ -195,7 +203,7 @@ test('native files reference and candidate reuse an identical committed workspac
 })
 
 test('native audit asserts outcomes and refuses duplicate tool execution independently of UI text', async t => {
-  const { dir } = fixture(t)
+  const dir = fixtureDir(t)
   const file = join(dir, 'audit.jsonl')
   assert.deepEqual(readProbeAudit(file), [])
   writeFileSync(file, JSON.stringify({ event: 'tool-start', label: 'test' }) + '\n')

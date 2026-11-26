@@ -1,5 +1,7 @@
 # Component development specification
 
+> **Historical note:** The Phase 3–6 part-by-part review scripts (`pnpm run scenario`, `pnpm run frame`, and the old `round` test hand-off) have been retired. Current development, verification tiers (`pnpm run verify:round`, `pnpm run verify:changed`, `pnpm run verify:full`), and one-command local launch (`pnpm run dev`) are governed by root [AGENTS.md](../../AGENTS.md). The component tier rules (§7.1) remain useful design reference.
+
 How the Mayfly components of Phases 3 to 6 are built and shown to the owner. It was written on 2026-10-11, after Phase
 2 closed, from the owner's instruction for the component phases, and it is binding for every component change from
 Phase 3a on. It adds a procedure to [implementation-roadmap.md](./implementation-roadmap.md) §7; it does not change

@@ -1,71 +1,85 @@
-/** The verification tiers, the report, and the CI wiring of `pnpm run check`. @module script/tests/check */
+/** The verification tiers, parallel wave grouping, report, and CI wiring of `pnpm run check`. @module script/tests/check */
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { parseCheckArgs, splitFailures } from '../check.mjs'
+import { groupStepWaves, parseCheckArgs, splitFailures } from '../check.mjs'
 import { ROOT } from '../package-contract.mjs'
 import { addedLines, uncoveredChangedLines } from '../verify/coverage-diff.mjs'
 import { renderSummary, vitestFailures } from '../verify/report.mjs'
 import { classifyChanges } from '../verify/select.mjs'
-import { stepsFor } from '../verify/steps.mjs'
+import { COVERAGE_THRESHOLDS, stepsFor } from '../verify/steps.mjs'
 
 const names = steps => steps.map(step => step.name)
 const commandOf = (steps, prefix) => steps.find(step => step.name.startsWith(prefix))
 const scriptsOf = steps => steps.filter(step => step.command === 'pnpm' && step.args[0] === 'run').map(step => step.args[1])
 
-test('a leaf edit in the round tier lints, builds, and runs the specs and split smoke it reaches, without coverage or checks', () => {
+test('round tier runs incremental build, parallel static checks, and reached specs with non-blocking changed-file coverage, without PTY or pack', () => {
   const steps = stepsFor(classifyChanges(['packages/mayfly/src/transcript/status-context-model.ts', 'packages/mayfly/AGENTS.md']), 'round', { root: ROOT })
-  // An AGENTS.md edit also reaches the repository-workflow tests that own the
-  // agent-doc contract, so the round tier runs them before its specs.
-  assert.deepEqual(names(steps).map(name => name.replace(/ \(\d+\)$/u, '')), ['lint', 'build', 'typecheck', 'workflow tests', 'specs', 'split Host/TUI smoke'])
-  assert.deepEqual(commandOf(steps, 'split Host/TUI smoke').args.slice(0, 4), ['script/split-parity.mjs', '--scenario', 'smoke', '--smoke-only'])
-  const specs = commandOf(steps, 'specs')
-  assert.ok(specs.args.includes('packages/mayfly/tests/interaction/width-scan.spec.ts'))
-  assert.ok(!specs.args.includes('--coverage'))
+  assert.deepEqual(names(steps).map(name => name.replace(/ \(\d+\)$/u, '')), ['build', 'lint', 'typecheck', 'workflow tests', 'specs'])
   assert.equal(commandOf(steps, 'build').blocking, true)
+  assert.equal(steps.some(step => step.kind === 'split'), false)
+  const specs = commandOf(steps, 'specs')
+  assert.equal(specs.kind, 'coverage')
+  assert.ok(specs.args.includes('packages/mayfly/tests/interaction/width-scan.spec.ts'))
+  assert.deepEqual(specs.args.filter((_, index) => specs.args[index - 1] === '--coverage.include'), ['packages/mayfly/src/transcript/status-context-model.ts'])
+  assert.ok(specs.args.includes('--coverage.thresholds.lines=0'))
+  const noCov = commandOf(stepsFor(classifyChanges(['packages/mayfly/src/transcript/status-context-model.ts']), 'round', { root: ROOT, noCoverage: true }), 'specs')
+  assert.equal(noCov.kind, 'specs')
+  assert.ok(!noCov.args.includes('--coverage'))
 })
 
-test('the pr tier adds the checks the change claims, builds before packing, and advises on coverage only when asked', () => {
+test('pr tier enforces changed-file coverage, adds claimed fast checks and smoke E2E, and keeps pack/examples out of local verification', () => {
   const plan = classifyChanges(['packages/mayfly/src/transcript/status-context-model.ts', 'packages/mayfly/AGENTS.md'])
-  assert.ok(names(stepsFor(plan, 'pr', { root: ROOT })).includes('agent docs'))
-  const manifest = scriptsOf(stepsFor(classifyChanges(['packages/mayfly/package.json']), 'pr', { root: ROOT }))
-  assert.ok(manifest.indexOf('build:changed') < manifest.indexOf('check:pack'))
-  // The registry smoke installs what check:pack produced, so it always follows the pack.
-  for (const tier of ['pr', 'full']) {
-    const packed = scriptsOf(stepsFor(classifyChanges(['packages/mayfly/package.json']), tier, { root: ROOT }))
-    assert.equal(packed[packed.indexOf('check:pack') + 1], 'smoke:cli-registry', tier)
-  }
-  assert.ok(scriptsOf(stepsFor(classifyChanges(['examples/header/package.json']), 'pr', { root: ROOT })).includes('check:examples'))
-  const advised = commandOf(stepsFor(plan, 'pr', { root: ROOT, coverageAdvice: true }), 'specs')
-  assert.equal(advised.kind, 'coverage')
-  assert.deepEqual(advised.args.filter((_, index) => advised.args[index - 1] === '--coverage.include'), ['packages/mayfly/src/transcript/status-context-model.ts'])
-  assert.ok(advised.args.includes('--coverage.thresholds.lines=0'))
+  const steps = stepsFor(plan, 'pr', { root: ROOT })
+  assert.ok(names(steps).includes('agent docs'))
+  const specs = commandOf(steps, 'specs')
+  assert.equal(specs.kind, 'coverage')
+  assert.ok(specs.args.includes(`--coverage.thresholds.lines=${String(COVERAGE_THRESHOLDS.lines)}`))
+  assert.ok(specs.args.includes(`--coverage.thresholds.branches=${String(COVERAGE_THRESHOLDS.branches)}`))
+  assert.deepEqual(commandOf(steps, 'split Host/TUI smoke').args, ['script/split-e2e.mjs', '--scenario', 'smoke', '--results', '.artifacts/verify/split.json'])
+  const uiScripts = scriptsOf(stepsFor(classifyChanges(['packages/ui/src/builders.ts']), 'pr', { root: ROOT }))
+  assert.ok(uiScripts.includes('check:lib'))
+  assert.ok(!uiScripts.includes('check:pack'))
+  assert.ok(!uiScripts.includes('smoke:cli-registry'))
+  assert.ok(!uiScripts.includes('check:examples'))
 })
 
-test('the full tier runs one vitest coverage/work-budget pass and actual split parity/recovery on its build', () => {
+test('full tier runs full build, parallel static checks, full vitest coverage, and parallel core split E2E without pack/examples', () => {
   const steps = stepsFor(classifyChanges(['website/index.md']), 'full', { root: ROOT })
   const scripts = scriptsOf(steps)
-  for (const name of ['test:repo-workflow', 'typecheck', 'lint', 'diagrams:check', 'build', 'check:lib', 'check:agent-docs', 'check:examples']) assert.ok(scripts.includes(name), name)
-  assert.ok(!scripts.includes('smoke:happy') && !scripts.includes('smoke:pty:output'))
+  for (const name of ['build', 'typecheck', 'lint', 'diagrams:check', 'check:lib', 'check:agent-docs', 'test:repo-workflow']) {
+    assert.ok(scripts.includes(name), name)
+  }
   assert.ok(!scripts.includes('check:pack'))
-  assert.ok(!scripts.includes('website:build') && !scripts.includes('shots:check'), 'a release checks the Website, not the gate')
+  assert.ok(!scripts.includes('smoke:cli-registry'))
+  assert.ok(!scripts.includes('check:examples'))
+  assert.ok(!scripts.includes('website:build') && !scripts.includes('shots:check'))
   const vitest = steps.filter(step => step.args.includes('vitest'))
   assert.equal(vitest.length, 1)
-  assert.deepEqual(steps.find(step => step.kind === 'split').args, ['script/split-parity.mjs', '--scenario', 'all', '--review-release', '--review-results', '.artifacts/verify/split-review.json', '--results', '.artifacts/verify/split.json'])
   assert.ok(vitest[0].args.includes('--coverage'))
+  assert.deepEqual(steps.find(step => step.kind === 'split').args, ['script/split-e2e.mjs', '--scenario', 'core', '--results', '.artifacts/verify/split.json'])
+  assert.ok(scripts.indexOf('build') < scripts.indexOf('typecheck'))
   assert.ok(steps.findIndex(step => step.name === 'build') < steps.findIndex(step => step.kind === 'split'))
-  assert.ok(scripts.indexOf('build') < scripts.indexOf('typecheck'), 'clean checkouts need generated Host declarations')
+})
+
+test('groupStepWaves groups consecutive same-phase steps for parallel execution while preserving phase barriers', () => {
+  const steps = stepsFor(classifyChanges(['website/index.md']), 'full', { root: ROOT })
+  const waves = groupStepWaves(steps)
+  assert.deepEqual(waves.map(wave => wave.phase), ['build', 'static', 'test', 'e2e'])
+  assert.equal(waves[0].items.length, 1)
+  assert.equal(waves[1].items.length, 6)
+  assert.equal(waves[2].items.length, 1)
+  assert.equal(waves[3].items.length, 1)
 })
 
 test('a global input or a shipped skill runs the full tier whatever tier was asked', () => {
   for (const file of ['vitest.config.ts', 'packages/host/presets/mayfly-cordis/skills/mayfly-plugin-development/SKILL.md']) {
-    const scripts = scriptsOf(stepsFor(classifyChanges([file]), 'round', { root: ROOT }))
-    assert.ok(scripts.includes('check:agent-docs'), file)
-    assert.ok(stepsFor(classifyChanges([file]), 'round', { root: ROOT }).some(step => step.kind === 'split'), file)
+    const steps = stepsFor(classifyChanges([file]), 'round', { root: ROOT })
+    assert.ok(scriptsOf(steps).includes('check:agent-docs'), file)
+    assert.ok(steps.some(step => step.kind === 'split'), file)
   }
-  assert.ok(scriptsOf(stepsFor(classifyChanges(['packages/host/presets/mayfly-cordis.patch.yml']), 'round', { root: ROOT })).includes('check:pack'))
 })
 
 test('the prototype gates nothing of its own; a change to it runs only the spec that imports its keymap', () => {
@@ -83,9 +97,13 @@ test('a grid golden or the grid serializer reruns the specs that compare grids, 
   assert.ok(tests.args.includes('script/tests/grid.test.mjs'))
 })
 
-test('CI runs the pr tier on a pull request and the full tier otherwise, and every workflow command exists', () => {
+test('CI runs check tiers plus a dedicated parallel packaging job, and every workflow script exists', () => {
   const ci = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')
   assert.match(ci, /pnpm run check --\s+--tier \$\{\{ github\.event_name == 'pull_request' && 'pr' \|\| 'full' \}\}/u)
+  assert.match(ci, /packaging:/u)
+  assert.match(ci, /pnpm run check:examples/u)
+  assert.match(ci, /pnpm run check:pack/u)
+  assert.match(ci, /pnpm run smoke:cli-registry/u)
   assert.match(ci, /schedule:/u)
   assert.match(ci, /cat \.artifacts\/verify\/summary\.md >> "\$GITHUB_STEP_SUMMARY"/u)
   const scripts = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts
@@ -100,7 +118,7 @@ test('CI runs the pr tier on a pull request and the full tier otherwise, and eve
 
 test('the command line defaults to the pr tier and refuses an unknown tier or flag', () => {
   assert.equal(parseCheckArgs(['--']).options.tier, 'pr')
-  assert.deepEqual(parseCheckArgs(['--tier', 'round', '--files-json', '["a"]', '--why']).options, { tier: 'round', files: ['a'], plan: false, why: true, verbose: false, coverageAdvice: false })
+  assert.deepEqual(parseCheckArgs(['--tier', 'round', '--files-json', '["a"]', '--why', '--no-coverage']).options, { tier: 'round', files: ['a'], plan: false, why: true, verbose: false, noCoverage: true })
   assert.match(parseCheckArgs(['--tier', 'nightly']).error, /--tier/u)
   assert.match(parseCheckArgs(['--bogus']).error, /unknown argument/u)
 })
@@ -136,26 +154,26 @@ test('the report keeps the first failure of each failing spec, why it ran, and h
   assert.match(summary, /## Rerun\n```\npnpm exec vitest run packages\/a\/tests\/bad\.spec\.ts/u)
 })
 
-test('the coverage advice reports changed lines whose statements never ran', () => {
+test('the coverage diff reports changed lines whose statements never ran', () => {
   const changed = addedLines('diff --git a/x b/x\n@@ -10,0 +11,3 @@\n+a\n+b\n+c\n@@ -20 +23 @@\n-d\n+e\n@@ -30,2 +33,0 @@\n-f\n')
   assert.deepEqual([...changed], [11, 12, 13, 23])
   const coverage = { [`${ROOT}/packages/a/src/x.ts`]: { statementMap: { 0: { start: { line: 11 } }, 1: { start: { line: 12 } }, 2: { start: { line: 40 } } }, s: { 0: 0, 1: 3, 2: 0 } } }
   assert.deepEqual(uncoveredChangedLines(coverage, new Map([['packages/a/src/x.ts', changed]]), ROOT), [{ file: 'packages/a/src/x.ts', lines: [11] }])
 })
 
-test('a frame-path change runs every split scenario and the deterministic renderer work budgets', () => {
+test('a frame-path change runs smoke E2E in pr tier and reaches deterministic renderer work budgets', () => {
   const steps = stepsFor(classifyChanges(['packages/mayfly/src/core/keymap.ts']), 'pr', { root: ROOT })
-  assert.equal(steps.find(step => step.kind === 'split').args[2], 'all')
+  assert.equal(steps.find(step => step.kind === 'split').args[2], 'smoke')
   assert.ok(steps.some(step => step.args.includes('--project=perf') || step.args.some(arg => arg.startsWith('packages/mayfly/tests/perf/'))))
 })
 
-test('split failures distinguish immutable visual differences and real reconnect without accepting goldens', () => {
+test('split failures distinguish real network recovery and general E2E failures', () => {
   assert.deepEqual(splitFailures({ results: [
-    { scenario: 'smoke', failures: ['startup: row 2 differs'] },
+    { scenario: 'smoke', failures: ['startup: timed out'] },
     { scenario: 'network', failures: ['Host exited'] },
     { scenario: 'tools', failures: [] },
   ] }), [
-    { kind: 'split', file: 'split smoke', test: 'published rc.2 parity', message: 'startup: row 2 differs' },
+    { kind: 'split', file: 'split smoke', test: 'split Host/TUI E2E', message: 'startup: timed out' },
     { kind: 'split', file: 'split network', test: 'real network recovery', message: 'Host exited' },
   ])
 })

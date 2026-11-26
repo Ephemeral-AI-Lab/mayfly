@@ -1,50 +1,70 @@
-/** Real split case orchestration with immutable published references and a separate reconnect result. @module script/scenarios/split-suite */
+/** Parallel real split Host/TUI end-to-end scenario orchestration. @module script/scenarios/split-suite */
 
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
-import { capturePublishedReference } from './split-baseline.mjs'
 import { SPLIT_CASES } from './split-cases.mjs'
 import { SPLIT_EXTENDED_CASES } from './split-extended.mjs'
 import { SPLIT_NATIVE_CASES } from './split-native-cases.mjs'
 import { SPLIT_INPUT_CASES } from './split-input-cases.mjs'
+import { prepareSplitProfile } from './split-profile.mjs'
 import { runSplitScenario, SPLIT_SMOKE_STEPS } from './split-runner.mjs'
 
 export const SPLIT_SCENARIOS = Object.freeze({ smoke: { steps: SPLIT_SMOKE_STEPS }, ...SPLIT_CASES, ...SPLIT_EXTENDED_CASES, ...SPLIT_NATIVE_CASES, ...SPLIT_INPUT_CASES })
 
-/** Keep reference capture failures visible and continue unrelated cases to maximize useful acceptance evidence. */
-export async function runSplitSuite({ root, dshBin, artifacts, cols = 80, rows = 24, scenarios = ['smoke'], smokeOnly = false, captureReferenceOnly = false, referenceDir, resultsFile, log = console.log, captureReference = capturePublishedReference, runScenario = runSplitScenario }) {
+/** Behavioral E2E suite excluding the 99-checkpoint theme catalog (reserved for theme checks and releases). */
+export const SPLIT_CORE_SCENARIOS = Object.freeze(Object.keys(SPLIT_SCENARIOS).filter(name => name !== 'theme-catalog'))
+
+/** Default worker count for parallel split Host/TUI scenarios. */
+export function defaultSplitConcurrency(count) {
+  const configured = Number(process.env.MAYFLY_SPLIT_CONCURRENCY)
+  if (Number.isInteger(configured) && configured >= 1) return Math.min(count, configured)
+  return Math.max(1, Math.min(count, Math.min(4, availableParallelism())))
+}
+
+/** Run real split Host/TUI scenarios with one shared profile preparation and per-scenario isolated workspaces. */
+export async function runSplitSuite({
+  root, dshBin, artifacts, cols = 80, rows = 24, scenarios = ['smoke'],
+  resultsFile, concurrency = defaultSplitConcurrency(scenarios.length),
+  log = console.log, prepareProfile = prepareSplitProfile, runScenario = runSplitScenario,
+}) {
   mkdirSync(artifacts, { recursive: true })
-  const results = []
   for (const scenario of scenarios) {
+    if (!Object.hasOwn(SPLIT_SCENARIOS, scenario)) throw new Error(`Unknown split scenario: ${scenario}`)
+  }
+  const workerCount = Math.max(1, Math.min(scenarios.length, concurrency))
+  const preparedProfile = scenarios.length > 0 && runScenario === runSplitScenario
+    ? prepareProfile({ root, dshBin, artifacts })
+    : undefined
+  const results = new Array(scenarios.length)
+  let nextIndex = 0
+  const runOne = async index => {
+    const scenario = scenarios[index]
     const descriptor = SPLIT_SCENARIOS[scenario]
-    if (descriptor === undefined) throw new Error(`Unknown split scenario: ${scenario}`)
-    if (descriptor.splitOnly && (captureReferenceOnly || referenceDir !== undefined)) throw new Error(`${scenario} has no in-process rc.2 reference`)
     const caseArtifacts = scenarios.length === 1 ? artifacts : join(artifacts, scenario)
-    let baseline = referenceDir
+    const workspace = descriptor.workspace ?? join(caseArtifacts, 'workspace')
+    log(`Running real split E2E scenario: ${scenario}`)
     try {
-      let referenceFailure
-      if (!smokeOnly && !descriptor.splitOnly && baseline === undefined) {
-        log(`Capturing published rc.2 reference: ${scenario}`)
-        try {
-          baseline = await captureReference({ root, dir: join(artifacts, 'published-reference'), cols, rows, ...descriptor, caseName: scenario })
-        } catch (error) {
-          if (captureReferenceOnly) throw error
-          referenceFailure = { message: error instanceof Error ? error.stack ?? error.message : String(error), captureDirectory: error.captureDirectory }
-          log(`Reference failed; still exercising candidate: ${scenario}`)
-        }
-      }
-      if (captureReferenceOnly) continue
-      log(`Running real split case: ${scenario}${descriptor.splitOnly ? ' (behavior only)' : ''}`)
-      const result = await runScenario({ root, dshBin, artifacts: caseArtifacts, cols, rows, ...descriptor, scenario, referenceDir: baseline })
-      results.push(referenceFailure === undefined ? result : { ...result, status: 'failed', parityVerified: false, referenceFailure, candidateStatus: result.status, failures: [referenceFailure.message, ...result.failures] })
-      log(`${scenario}: ${result.status}; ${result.checkpoints.length} checkpoints; parityVerified=${result.parityVerified}`)
+      const result = await runScenario({ root, dshBin, artifacts: caseArtifacts, cols, rows, ...descriptor, workspace, scenario, preparedProfile })
+      results[index] = result
+      log(`${scenario}: ${result.status}; ${result.checkpoints.length} checkpoints (${(result.durationMs / 1000).toFixed(1)}s)`)
     } catch (error) {
-      results.push({ scenario, status: 'failed', parityVerified: false, checkpoints: [], failures: [error instanceof Error ? error.stack ?? error.message : String(error)] })
+      const result = { scenario, status: 'failed', checkpoints: [], durationMs: 0, failures: [error instanceof Error ? error.stack ?? error.message : String(error)] }
+      results[index] = result
+      log(`${scenario}: failed`)
     }
   }
-  const report = { results, failures: results.flatMap(result => result.failures), parityVerified: !smokeOnly && results.some(result => result.parityVerified) && results.every(result => result.status !== 'failed') }
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < scenarios.length) {
+      const current = nextIndex
+      nextIndex += 1
+      await runOne(current)
+    }
+  }))
+  const failures = results.flatMap(result => result.failures)
+  const report = { results, failures, passed: results.length > 0 && results.every(result => result.status === 'passed') }
   const target = resultsFile ?? join(artifacts, 'suite.json')
   mkdirSync(join(target, '..'), { recursive: true })
-  writeFileSync(target, JSON.stringify(report, null, 2) + '\n')
+  writeFileSync(target, `${JSON.stringify(report, null, 2)}\n`)
   return report
 }

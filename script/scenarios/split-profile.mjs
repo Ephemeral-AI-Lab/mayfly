@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { redactSplitOutput } from './split-reference.mjs'
+import { redactSplitOutput } from './split-redact.mjs'
 import { seedSplitNativeWorkspace } from './split-native-fixture.mjs'
 
 /** Keep each fixture's Git discovery inside its own home, even when artifacts live in a checkout. */
@@ -44,8 +44,9 @@ export function prepareSplitProfile({ root, dshBin, artifacts }) {
 }
 
 /** Wait for the actual Host's authenticated readiness URL; keep credentials in memory only. */
-export async function launchSplitHost({ root, dshBin, artifacts, baseURL, probe = false, startup, fixture, workspace, resumeRunDir, overlay = [], realtime = false }) {
-  const profile = prepareSplitProfile({ root, dshBin, artifacts })
+export async function launchSplitHost({ root, dshBin, artifacts, baseURL, probe = false, startup, fixture, workspace, resumeRunDir, overlay = [], realtime = false, preparedProfile }) {
+  const baseProfile = preparedProfile ?? prepareSplitProfile({ root, dshBin, artifacts })
+  const profile = { ...baseProfile }
   if (workspace !== undefined) { mkdirSync(workspace, { recursive: true }); profile.cwd = workspace }
   seedSplitNativeWorkspace(profile.cwd, fixture)
   // Fresh scenarios share no state. An explicit restart keeps only that

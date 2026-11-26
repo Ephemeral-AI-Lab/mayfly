@@ -19,7 +19,7 @@
 
 Mayfly 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的独立终端前端。产品由两个进程组成：原生 dsh **Host** 和通过官方 HTTP/WebSocket Client 连接的独立 **TUI**。Host 持有 Agent、模型、工具和 Session；TUI 持有输入、主题、面板与终端渲染。关闭 TUI 只解除连接，Host 上的工作继续运行。
 
-当前开发分支面向官方 Harness `0.2.2-rc.1`。已发布的 Mayfly `0.1.4-rc.2` 是外观、按键和工作流不可改写的参照。分体实现复用共享展示层；完整视觉一致性仍须按照[分体式验证](docs/split-parity-validation.md)完成验收。
+当前开发分支面向官方 Harness `0.2.2-rc.1`。端到端验证通过真实 HTTP/WebSocket 传输与 PTY 场景驱动分体 Host 和独立 TUI；详见[分体式端到端验证](docs/split-e2e-validation.md)。
 
 ## 统一命令
 
@@ -145,8 +145,8 @@ Host 插件是使用原生 dsh service 的普通 Cordis 插件。TUI 插件在�
 
 ## 开发与验证
 
-使用独立 worktree 和 `mayfly-<tag>` profile。`pnpm run verify:changed -- --plan` 显示所选检查，`pnpm run verify:changed` 执行检查，`pnpm run verify:full` 执行完整架构验证。包名 import 解析构建后的 `lib/`；全新 checkout 在运行这类测试前需要构建。
+使用独立 worktree 和 `mayfly-<tag>` profile。运行 `PROFILE=mayfly-<tag> pnpm run dev` 可一键增量构建并拉起 Host 与 TUI。日常开发用 `pnpm run verify:round` 快速迭代，提交 PR 前用 `pnpm run verify:changed`，完整架构门禁用 `pnpm run verify:full`（`pnpm run verify:pack` 可按需本地运行打包与示例检查，CI 会在独立并行 job 中自动执行）。包名 import 解析构建后的 `lib/`；全新 checkout 在运行这类测试前需要构建。
 
-[分体式验证](docs/split-parity-validation.md)规定不可改写的参照获取、真实 Host/Remote HTTP/WebSocket 与 PTY 场景，以及 cell-grid 对比。smoke 通过或复用了共享组件，均不能证明视觉一致性。参照输出必须独立于候选实现采集；验收需要覆盖所选工作流、终端宽度、主题、取消与生命周期情况。
+[分体式端到端验证](docs/split-e2e-validation.md)说明了并行的真实 Host/TUI HTTP/WebSocket 与 PTY 回归套件（`pnpm run e2e:smoke` 与 `pnpm run e2e:core`）。
 
-维护边界见 [AGENTS.md](AGENTS.md) 和各包指引。已发布的 `0.1.4-rc.2` 以及历史源码 fixture 是验证输入，不构成第二条受支持的产品安装路径。
+维护边界见 [AGENTS.md](AGENTS.md) 和各包指引。

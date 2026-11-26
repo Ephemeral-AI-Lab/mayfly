@@ -9,7 +9,6 @@
 export const GLOBAL = [
   { pattern: /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig(?:\.[^/]+)?\.json|tsdown\.config\.ts|vitest\.config\.ts|\.oxlintrc\.json)$/u, reason: 'repository configuration' },
   { pattern: /^script\/package-contract\.mjs$/u, reason: 'the package and build contract' },
-  { pattern: /^script\/scenarios\/split-release-policy\.json$/u, reason: 'the exact published-reference release decisions' },
   { pattern: /^\.github\/workflows\//u, reason: 'a CI workflow' },
   { pattern: /^packages\/host\/(?:cordis\.patch\.yml|presets\/)/u, reason: 'the shipped Host composition contract' },
 ]
@@ -24,12 +23,11 @@ export const CHECKS = {
   checkLib: { entry: 'script/check-lib-exports.mjs', inputs: [/^(?:packages|examples)\/[^/]+\/(?:package\.json|tsconfig\.json)$/u, /^packages\/ui\/src\//u, /^script\/(?:clean-lib|prune-types)\.mjs$/u] },
   examples: { entry: 'script/check-examples.mjs', inputs: [/^examples\//u, /^packages\/ui\/src\//u] },
   pack: { entry: 'script/check-pack.mjs', inputs: [/^packages\/[^/]+\/package\.json$/u, /^packages\/host\/(?:cordis\.patch\.yml|presets\/)/u, /^packages\/ui\/src\//u, /^script\/(?:release-packages|release-preflight|registry-release)\.mjs$/u] },
-  smoke: { entry: 'script/split-parity.mjs', inputs: [/^script\/install-dev\.sh$/u] },
+  smoke: { entry: 'script/split-e2e.mjs', inputs: [/^script\/install-dev\.sh$/u] },
 }
 
 /** Reads the scanner cannot see (a path joined at run time), as `[reader, read]`: a change to `read` reaches `reader`. */
 export const DATA_READS = [
-  ['script/scenarios/split-release-review.mjs', 'script/scenarios/split-release-policy.json'],
   // The agent-doc scanner walks instruction files rather than importing them.
   ...['AGENTS.md', 'packages/ui/AGENTS.md', 'packages/mayfly/AGENTS.md', 'packages/host/AGENTS.md', 'packages/cli/AGENTS.md', 'examples/AGENTS.md'].map(file => ['script/check-agent-docs.mjs', file]),
   // The preset spec reads the shipped Host composition by path.
@@ -62,8 +60,8 @@ export const RUNTIME_SOURCE = /^packages\/(?:mayfly|host|ui|cli)\/src\//u
  * screenshots, which only a release checks (`shots:check`, `website:build`).
  */
 export const INERT = [
-  // The split deployment's TUI launcher: a documented dev convenience no check reads.
-  /^script\/mayfly-tui\.sh$/u,
+  // Documented local development launchers no check reads.
+  /^script\/(?:mayfly-tui|dev-launch)\.sh$/u,
   /^LICENSE$/u,
   /^website\//u,
   /^\.gitignore$/u,

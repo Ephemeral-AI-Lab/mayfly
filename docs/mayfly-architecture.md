@@ -113,18 +113,15 @@ For explicit native development, `script/install-dev.sh` builds and links only t
 then pass its authenticated readiness URL through `MAYFLY_DSH_STARTUP_URL` to
 `script/mayfly-tui.sh`. Tokens never enter argv or ordinary diagnostics.
 
-The npm `0.1.4-rc.2` artifact is an immutable UI/workflow oracle, not a second
-product deployment. [Split validation](./split-parity-validation.md) requires
-independent reference capture, real HTTP/WebSocket scenarios, PTY teardown,
-and cell-grid comparison. Shared builders and smoke success alone do not
-establish visual parity. The root README lists the four remaining official API
-limitations. The validation document defines the evidence still required for
-acceptance; only genuine official API limitations may remain partial then.
+[Split E2E validation](./split-e2e-validation.md) drives the real Host and
+independent TUI over HTTP/WebSocket transport and PTY lifecycle scenarios in
+parallel. The root README lists the remaining official API limitations.
 
-Run the root change-aware gate while iterating and `pnpm run verify:full` before
-architectural acceptance. Public seams require real consumers, exact-Host and
-Session isolation, replay/abort/late-result tests, width coverage, publication
-closure, and a dedicated real Host/TUI profile acceptance.
+Run `pnpm run verify:round` / `pnpm run verify:changed` while iterating and
+`pnpm run verify:full` before architectural acceptance. Public seams require
+real consumers, exact-Host and Session isolation, replay/abort/late-result
+tests, width coverage, publication closure (`pnpm run verify:pack` / CI
+packaging), and dedicated-profile acceptance.
 
 ## TUI composition
 

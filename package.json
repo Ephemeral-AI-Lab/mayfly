@@ -27,11 +27,16 @@
     "check:agent-docs": "node script/check-agent-docs.mjs",
     "check": "node script/check.mjs",
     "build:changed": "node script/build-changed.mjs",
+    "dev": "bash script/dev-launch.sh",
+    "e2e:smoke": "node script/split-e2e.mjs --scenario smoke",
+    "e2e:core": "node script/split-e2e.mjs --scenario core",
     "website:dev": "pnpm --filter @ephemeral-ai/mayfly-website run dev",
     "website:build": "pnpm --filter @ephemeral-ai/mayfly-website run build",
     "website:preview": "pnpm --filter @ephemeral-ai/mayfly-website run preview",
+    "verify:round": "node script/check.mjs --tier round",
     "verify:changed": "node script/check.mjs --tier pr",
-    "verify:full": "node script/check.mjs --tier full"
+    "verify:full": "node script/check.mjs --tier full",
+    "verify:pack": "pnpm run check:examples && pnpm run check:pack && pnpm run smoke:cli-registry"
   },
   "devDependencies": {
     "@types/node": "^24.9.0",

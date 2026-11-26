@@ -34,12 +34,11 @@ Components are developed part by part under
 [design/component-development-spec.md](./design/component-development-spec.md): each part has a scenario demo, a
 brief of what it implements and what to judge, and a question round with the owner in the terminal.
 
-The current split acceptance is defined in
-[split-parity-validation.md](./split-parity-validation.md). It uses an immutable
-npm `0.1.4-rc.2` reference, independent reference/candidate captures, real
-Host/Remote transport, PTY lifecycle scenarios, and cell-grid comparison.
-Runtime claims come from implementation and validation, not the title or
-completion labels of an older plan.
+The current split end-to-end validation is defined in
+[split-e2e-validation.md](./split-e2e-validation.md). It drives the built Host
+and independent TUI over real HTTP/WebSocket transport and PTY scenarios in
+parallel. Runtime claims come from implementation and validation, not the title
+or completion labels of an older plan.
 
 The design prototypes remain useful source fixtures. They are not a second
 supported product deployment or proof of split visual parity.

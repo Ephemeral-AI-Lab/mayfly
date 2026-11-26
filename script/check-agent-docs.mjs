@@ -5,7 +5,6 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BUILD_PACKAGE_DIRS, parseManifestText } from './package-contract.mjs'
-import { SPLIT_REFERENCE } from './scenarios/split-reference.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -39,7 +38,6 @@ export function auditAgentDocs(root, options = {}) {
     const manifest = parseManifestText(readFileSync(join(root, packageDir, 'package.json'), 'utf8'), `${packageDir}/package.json`)
     return manifest.version
   }))
-  packageVersions.add(SPLIT_REFERENCE.version)
   const hostManifest = join(root, 'packages', 'host', 'package.json')
   const harnessVersion = existsSync(hostManifest) ? parseManifestText(readFileSync(hostManifest, 'utf8'), 'packages/host/package.json').peerDependencies?.['@deepseek-ai/dsh-session'] : undefined
   if (harnessVersion !== undefined) packageVersions.add(harnessVersion)

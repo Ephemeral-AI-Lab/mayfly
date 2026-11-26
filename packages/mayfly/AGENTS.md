@@ -730,7 +730,7 @@ projection facts, and proof that historical commands do not replay notices.
 Command routing changes require Host catalog, alias, failure, and exact
 Host/Session coverage. Banner, footer, editor, and panel changes require narrow
 and wide rendering plus focus restoration tests. Runtime changes require the
-split smoke (`node script/split-parity.mjs --scenario smoke`), proving the
+split smoke (`pnpm run e2e:smoke` / `node script/split-e2e.mjs --scenario smoke`), proving the
 banner, footer, command surfaces, Session creation, and clean teardown against
 a real dsh Host; supply its Host through `MAYFLY_DSH_STARTUP_URL`, never argv.
 
@@ -748,7 +748,7 @@ under `tests/design/frames/`; `vitest -u` rewrites a grid only after review.
 The owner's live acceptance decides a component's look.
 
 Publication, dependency, or composition edits require `pnpm run check:lib`,
-`check:pack`, `check:examples`, `check:agent-docs`, a dedicated-profile install,
+`pnpm run verify:pack`, `pnpm run check:agent-docs`, a dedicated-profile install,
 the split smoke, and human acceptance. The Harness line comes from the Host
 manifest. All executable source in this package is subject to the repository's
-per-file 100% coverage gate.
+per-file coverage thresholds in `vitest.config.ts`.

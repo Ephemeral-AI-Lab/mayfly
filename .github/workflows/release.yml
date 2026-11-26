@@ -63,11 +63,15 @@ jobs:
           fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm release:preflight "${RELEASE_VERSION#v}"
-      - name: full architecture and split acceptance gate
+      - name: full architecture and split E2E gate
         run: pnpm run verify:full -- --verbose
+      - name: full theme catalog E2E sweep
+        run: node script/split-e2e.mjs --scenario theme-catalog
       - run: pnpm shots:check
       - run: pnpm website:build
+      - run: pnpm check:examples
       - run: pnpm check:pack
+      - run: pnpm smoke:cli-registry
       - run: pnpm release:preflight --artifact "${RELEASE_VERSION#v}"
       - uses: actions/upload-artifact@v4
         with:

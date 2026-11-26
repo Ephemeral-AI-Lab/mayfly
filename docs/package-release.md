@@ -37,17 +37,11 @@ and give the affected routes for human visual/content acceptance. Do not tag
 until that Website acceptance, the dedicated-profile checks, and the rest of
 the human acceptance are complete. Any earlier Website change also needs its
 own strict build and LAN preview under the repository's acceptance rules.
-For a release manifest change, the full plan includes `check:pack`; otherwise
-run `pnpm run check:pack` before using the artifact preflight. The full gate
-also builds and checks exports, examples, and tests; it does not check screenshots
-or the Website.
-The split step keeps raw strict comparison results in `split.json` and validates
-the explicit, source-bound release decisions separately in `split-review.json`.
-Only a successful release review satisfies this step; it never relabels raw
-differences as strict parity. Missing checkpoints, unknown text/style changes,
-runtime failures and unreviewed reference failures still block publication.
-See [split-parity-validation.md](./split-parity-validation.md#release-decisions-in-the-full-gate)
-before reviewing or changing a release policy.
+Run `pnpm run verify:full`, `node script/split-e2e.mjs --scenario theme-catalog`,
+and `pnpm run verify:pack` (`check:examples`, `check:pack`, `smoke:cli-registry`)
+before using the artifact preflight; the release workflow runs all of these
+automatically before publication. See [split-e2e-validation.md](./split-e2e-validation.md)
+for the split E2E suite.
 `release:preflight` checks release metadata before building; its `--artifact`
 form additionally checks the packed package set. These commands do not
 publish or replace the registry-install matrix.

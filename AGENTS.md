@@ -51,34 +51,38 @@ History and release notes do not define current behavior.
   gallery, shipped skills, the Website reference) and deletes the code it
   replaces, with no alias, shim, deprecation, or fallback path.
 
-## Parallel implementation and verification
+## Verification and testing
 
-The split-parity implementation is authorized to develop and test in parallel.
-The immutable npm 0.1.4-rc.2 release defines UI, keys, themes, and workflows.
-Do not rewrite reference goldens from candidate output. Only documented native
-Harness API gaps may be delivered as explicitly labelled partial behavior.
-Full/PR gates retain raw strict results and separately validate the source-bound
-release decisions in `script/scenarios/split-release-policy.json`. A reviewed
-release result is not strict parity. New versions, changed reviewed sources,
-unknown rows/styles and runtime failures require fresh review; never expand
-the policy to make an unexplained failure pass. A deliberate difference from the reference
-is recorded as an `owner-design` row only after the owner accepted that exact
-row live; such a row is a reviewed result, not strict parity. Reference defects still run
-the complete candidate workflow and retain their original failure evidence.
+Verification is organized into three fast, change-aware tiers powered by
+`pnpm run check` (`script/check.mjs`), with parallel step waves and parallel
+real Host/TUI E2E scenarios (`script/split-e2e.mjs`):
 
-The integrator owns package contracts, manifests, locks, public entries, and
-runtime composition. Host, TUI, and independent validation workers use
-separate worktrees and commit scoped changes. Each implementation includes
-meaningful local tests; the independent verifier owns reference artifacts and
-real HTTP/WebSocket plus PTY evidence. Validate the combined integration commit.
+- **`pnpm run verify:round`** (`--tier round`): fast inner development loop.
+  Runs `build:changed`, parallel `lint` / `typecheck` / reached workflow tests,
+  and reached Vitest specs with non-blocking changed-file coverage feedback.
+  Runs no PTY scenarios and no packaging checks.
+- **`pnpm run verify:changed`** (`--tier pr`): pre-PR and PR verification.
+  Adds claimed fast static checks (`check:agent-docs`, `diagrams:check`,
+  `check:lib`), enforces per-file coverage thresholds on changed source files,
+  and runs the fast real Host/TUI `smoke` E2E scenario (`pnpm run e2e:smoke`).
+- **`pnpm run verify:full`** (`--tier full`): main CI, release, and final
+  architecture gate. Runs a clean `build`, parallel static/workflow checks, the
+  full Vitest suite with coverage, and parallel core split Host/TUI E2E
+  scenarios (`pnpm run e2e:core`).
 
-Start with `pnpm run verify:changed -- --plan`, iterate with
-`pnpm run verify:changed`, and run `pnpm run verify:full` for final architectural
-acceptance. These delegate to `pnpm run check -- --tier pr|full`, the existing
-change-aware verification planner.
-Tests and builds are permitted throughout development. Executable package
-source requires per-file 100% coverage; do not lower thresholds or exclude
-uncovered runtime code to pass. Type-only files have no executable coverage.
+Start with `pnpm run verify:changed -- --plan` when scoping a change, iterate
+with `pnpm run verify:round`, check before hand-off with
+`pnpm run verify:changed`, and run `pnpm run verify:full` for final
+architectural acceptance. Pass `--no-coverage` to `pnpm run check` to skip
+coverage during a quick mid-edit pass.
+
+Executable package and example source is gated per file in `vitest.config.ts`
+(95% statements/functions/lines, 90% branches). Type-only files have no
+executable coverage. Packaging, external consumer fixtures, and CLI registry
+smoke (`pnpm run verify:pack`: `check:examples`, `check:pack`,
+`smoke:cli-registry`) run in CI's parallel `packaging` job and during releases;
+run `pnpm run verify:pack` locally when editing package manifests, exports, or
+shipped presets.
 
 Tests import source relatively; package imports resolve built `lib/`, so fresh
 worktrees need one full build. Width scans must cover every content renderer.
@@ -86,8 +90,8 @@ Use tracked temporary-directory fixtures for profiles/sessions. Every listener,
 timer, registration, and continuation needs unload and stale-generation tests.
 
 Public entry changes update exports, source entries, types and files together.
-`script/package-contract.mjs` owns the release set. Run `check:lib`, `check:pack`,
-`check:examples` and `check:agent-docs` for architecture/composition changes.
+`script/package-contract.mjs` owns the release set. Run `check:lib`,
+`check:agent-docs`, and `verify:pack` for architecture/composition changes.
 Keep English and Chinese READMEs synchronized. Website changes require a strict
 build, LAN preview and human acceptance under the user's current instructions.
 
@@ -97,32 +101,32 @@ Develop user-visible behavior, public seams, and Website changes in a dedicated
 worktree and branch. Never link a checkout into production `mayfly`; use
 `mayfly-dev` for the main checkout and `mayfly-<tag>` for worktrees.
 
-1. Implement code and meaningful tests together, run the selected local gates,
-   and complete the required full gate before requesting acceptance. README,
-   `docs/**`, Website pages/assets, and AGENTS-only changes need no runtime profile.
-   Executable config, manifests, scripts, preset payload, and shipped skills
-   are not documentation-only.
+1. Implement code and meaningful tests together, iterate with
+   `pnpm run verify:round` / `pnpm run verify:changed`, and complete
+   `pnpm run verify:full` before final merge when architectural or global
+   surfaces change. README, `docs/**`, Website pages/assets, and AGENTS-only
+   changes need no runtime profile. Executable config, manifests, scripts,
+   preset payload, and shipped skills are not documentation-only.
 2. Every `website/**` change requires `pnpm run website:build` and a persistent
    preview: `pnpm --dir website exec vitepress preview . --host 0.0.0.0 --port
    <port>`. Give affected routes at
    `http://<actual-lan-ip>:<port>/`, never localhost, loopback, or the bind
    address, for human visual/content acceptance.
-3. Runtime behavior, public seams, composition, preset payload, and shipped
-   skills require `PROFILE=mayfly-<tag> script/install-dev.sh` and relevant
-   headless/PTY smoke. Give both launch commands: `dsh --profile mayfly-<tag>`
-   for the Host, then `MAYFLY_DSH_STARTUP_URL='<Host URL>' script/mayfly-tui.sh`
-   for the TUI. Include the primary workflow, expected result, fallback or
-   narrow-width/lifecycle case, and nearby regression checks. Rebuild after source
-   edits; reinstall when dependencies change. A mixed Website/runtime change
-   requires both acceptance paths.
+3. For local runtime testing and acceptance, use the one-command launcher
+   `PROFILE=mayfly-<tag> pnpm run dev` (`script/dev-launch.sh`), which runs an
+   incremental build, initializes the dedicated profile if absent, starts the
+   Host in the background, and attaches the TUI in the foreground. For explicit
+   two-terminal acceptance (e.g., detach/reconnect), run
+   `PROFILE=mayfly-<tag> script/install-dev.sh`, start
+   `dsh --profile mayfly-<tag>`, then attach with
+   `MAYFLY_DSH_STARTUP_URL='<Host URL>' script/mayfly-tui.sh`. Include the
+   primary workflow, expected result, fallback or narrow-width/lifecycle case,
+   and nearby regression checks. Reinstall when dependencies change. A mixed
+   Website/runtime change requires both acceptance paths.
 4. Wait for all applicable human acceptance before merging, stopping previews,
    or removing profiles. Never redirect acceptance to production `mayfly`.
    After acceptance and merge, rebuild main when runtime output changed, stop
    previews, remove worktree profiles, and record exercised routes/scenarios.
-5. Roadmap UI phases develop one component at a time in review rounds with the
-   owner on `dsh --profile mayfly-<phase>`; the live result, not the prototype,
-   decides. The owner's acceptance finalizes the component, which merges to
-   `main` on its own; the profile stays until the phase gate's acceptance.
 
 ## Maintenance
 

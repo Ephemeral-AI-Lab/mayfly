@@ -19,7 +19,7 @@ English | [中文](README.zh.md)
 
 Mayfly is an independent terminal frontend for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). The product runs as two processes: a native dsh **Host** and an independent **TUI** connected through the official HTTP/WebSocket Client. The Host owns Agents, models, tools, and Sessions; the TUI owns input, themes, panels, and terminal rendering. Closing the TUI detaches it while Host work continues.
 
-This development branch targets official Harness `0.2.2-rc.1`. The published Mayfly `0.1.4-rc.2` is the immutable reference for appearance, keys, and workflows. Shared presentation is being carried into the split runtime; complete visual parity still requires the acceptance described in [split validation](docs/split-parity-validation.md).
+This development branch targets official Harness `0.2.2-rc.1`. End-to-end verification drives the real Host and independent TUI over HTTP/WebSocket transport and PTY scenarios; see [split E2E validation](docs/split-e2e-validation.md).
 
 ## Unified command
 
@@ -145,8 +145,8 @@ Host plugins are ordinary Cordis plugins using documented native dsh services. T
 
 ## Development and verification
 
-Use a dedicated worktree and `mayfly-<tag>` profile. `pnpm run verify:changed -- --plan` shows selected checks, `pnpm run verify:changed` runs them, and `pnpm run verify:full` runs the full architecture gate. Package imports resolve built `lib/`; a fresh checkout needs a build before tests that import package names.
+Use a dedicated worktree and `mayfly-<tag>` profile. Run `PROFILE=mayfly-<tag> pnpm run dev` for a one-command incremental build and Host/TUI launch. Iterate with `pnpm run verify:round`, check before PR with `pnpm run verify:changed`, and run `pnpm run verify:full` for the full architecture gate (`pnpm run verify:pack` runs packaging and example checks locally; CI runs them in a parallel job). Package imports resolve built `lib/`; a fresh checkout needs a build before tests that import package names.
 
-[Split validation](docs/split-parity-validation.md) defines immutable reference acquisition, real Host/Remote HTTP/WebSocket and PTY scenarios, and cell-grid comparison. Smoke success and a reused shared component do not establish visual parity. Reference output must be captured independently of the candidate, and acceptance must include the selected workflows, terminal widths, themes, cancellation, and lifecycle cases.
+[Split E2E validation](docs/split-e2e-validation.md) describes the parallel real Host/TUI HTTP/WebSocket and PTY regression suite (`pnpm run e2e:smoke` and `pnpm run e2e:core`).
 
-Maintainer boundaries live in [AGENTS.md](AGENTS.md) and package instruction files. The published `0.1.4-rc.2` reference and historical source fixtures are validation inputs; they do not provide a second supported product installation path.
+Maintainer boundaries live in [AGENTS.md](AGENTS.md) and package instruction files.

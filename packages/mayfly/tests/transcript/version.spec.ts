@@ -149,7 +149,7 @@ describe('the harness dependency line', () => {
   })
 
   it('split verification resolves the packaged current runtime without changing global dsh', () => {
-    const split = readFileSync(new URL('../../../../script/split-parity.mjs', import.meta.url), 'utf8')
+    const split = readFileSync(new URL('../../../../script/split-e2e.mjs', import.meta.url), 'utf8')
     expect(split).toContain("createRequire(resolve(root, 'packages/cli/package.json')).resolve('@deepseek-ai/dsh/lib/bin.js')")
     const ci = readFileSync(new URL('../../../../.github/workflows/ci.yml', import.meta.url), 'utf8')
     expect(ci).not.toContain('npm install -g "@deepseek-ai/dsh@')
