@@ -22,6 +22,7 @@ import {
 } from './official.ts'
 import { EffortPicker, ModelPicker, formatContextWindow } from '../../components/model-picker.ts'
 import { modelSwitchNotice, sameModelSelection } from '../../components/model-selection.ts'
+import { readSubagentIdentity, readTeamProjection, registerTeamLocale, teamDisableConfirmation, teamModeFacts } from '../../interaction/team-model.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
 import type { MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 
@@ -111,6 +112,8 @@ interface RemoteModelTarget {
 
 /** Model selection over the official Host API with the reference wire UI. */
 export class RemoteModelsController extends RemoteFeatureController {
+  private readonly teamT: RemoteFeatureContext['t']
+
   constructor(
     context: RemoteFeatureContext,
     private readonly source?: RemoteModelCatalogSource,
@@ -118,6 +121,7 @@ export class RemoteModelsController extends RemoteFeatureController {
     private readonly catalogObserved?: (client: HostClient, catalog: ModelCatalog) => void,
   ) {
     super(context)
+    this.teamT = registerTeamLocale(context.ctx) ?? context.t
   }
 
   /** Read the current Host generation's catalog without creating a parallel store. */
@@ -298,6 +302,54 @@ export class RemoteModelsController extends RemoteFeatureController {
     }
   }
 
+  private teamToggleFacts(selection: RemoteFeatureSelection | undefined) {
+    if (selection === undefined || selection.access === 'readonly') return undefined
+    const projections = selection.binding.session.projections
+    const origin = selection.client.sessions?.list?.getSnapshot().byId[selection.ref.sessionId]?.origin
+    const mode = teamModeFacts({
+      kind: selection.kind,
+      subagent: readSubagentIdentity(projections.faceOf('subagent').getSnapshot()),
+      origin,
+      team: readTeamProjection(projections.faceOf('agentTeam').getSnapshot()),
+      modelSelection: projections.faceOf('modelSelection').getSnapshot(),
+    })
+    if (!mode.root) return undefined
+    const t = this.teamT
+    return {
+      enabled: mode.enabled,
+      label: t(mode.enabled ? 'Turn team mode off' : 'Turn team mode on'),
+      hintLabel: t('team mode'),
+      badge: `${t('Agent teamwork')}: ${t(mode.enabled ? 'on' : 'off')}`,
+      ...mode.confirmDisable ? { confirm: teamDisableConfirmation(t) } : {},
+    }
+  }
+
+  private async toggleTeam(target: RemoteModelTarget, caller?: AbortSignal): Promise<MayflyUiActionReply> {
+    const signal = caller === undefined ? target.operation.signal : AbortSignal.any([target.operation.signal, caller])
+    const valid = (): boolean => target.operation.valid() && !signal.aborted
+    const t = this.teamT
+    if (!valid() || target.selection === undefined) return { kind: 'cancelled', dismiss: true }
+    try {
+      target.operation.assertWritable()
+      const projections = target.selection.binding.session.projections
+      const origin = target.selection.client.sessions?.list?.getSnapshot().byId[target.selection.ref.sessionId]?.origin
+      const mode = teamModeFacts({
+        kind: target.selection.kind,
+        subagent: readSubagentIdentity(projections.faceOf('subagent').getSnapshot()),
+        origin,
+        team: readTeamProjection(projections.faceOf('agentTeam').getSnapshot()),
+        modelSelection: projections.faceOf('modelSelection').getSnapshot(),
+      })
+      if (!mode.root) return { kind: 'failed', message: t('Team mode can only be configured on a root session') }
+      const desired = !mode.enabled
+      await remoteValue(target.client.remote.agentTeams.setEnabled(target.selection.ref.sessionId, desired, signal))
+      if (!valid()) return { kind: 'cancelled', dismiss: true }
+      return { kind: 'completed', feedback: { severity: 'success', message: t(desired ? 'Agent teamwork enabled' : 'Agent teamwork disabled') } }
+    } catch (error) {
+      return valid() ? { kind: 'failed', message: remoteErrorMessage(error) } : { kind: 'cancelled', dismiss: true }
+    }
+  }
+
   private mountModels(target: RemoteModelTarget, initial: readonly RemoteModelRow[], providerFilter?: string): void {
     let rows = initial
     let current = target.current
@@ -308,6 +360,7 @@ export class RemoteModelsController extends RemoteFeatureController {
       title: this.context.t('Select a model'), description: this.context.t('Your pick becomes the default for new sessions.'),
       thinking: this.context.t('Thinking'), empty: this.context.t('No models advertised'),
       refresh: this.context.t('Refresh'), refreshHint: this.context.t('refresh'),
+      teamToggle: this.teamToggleFacts(target.selection),
       live: rows.find(row => row.current)?.key,
       rows: rows.map(row => ({
         id: row.key, label: `${row.providerLabel}/${row.model.name || row.model.id}`, group: row.providerLabel,
@@ -336,6 +389,11 @@ export class RemoteModelsController extends RemoteFeatureController {
       isCurrent: () => target.operation.valid(), view,
       action: async (event, context) => {
         if (event.kind === 'activate' && event.actionId === 'refresh') { await refresh(); return { kind: 'completed' } }
+        if (event.kind === 'activate' && event.actionId === 'team-toggle') {
+          const reply = await this.toggleTeam(target, context.signal)
+          if (reply.kind === 'completed') panel.refresh()
+          return reply
+        }
         if (event.kind !== 'selection-accept' || event.controlId !== 'selection') return { kind: 'completed' }
         if (context.signal.aborted) return { kind: 'cancelled' }
         const row = rows.find(candidate => candidate.key === event.selectedIds[0])
@@ -347,13 +405,20 @@ export class RemoteModelsController extends RemoteFeatureController {
     })
     target.operation.onDispose(() => panel.close())
     if (target.selection !== undefined) {
-      const projection = target.selection.binding.session.projections.faceOf('modelSelection')
-      target.operation.onDispose(projection.subscribe(() => {
+      const projections = target.selection.binding.session.projections
+      const modelProjection = projections.faceOf('modelSelection')
+      const refreshSelection = (): void => {
         if (!target.operation.valid()) return
-        current = currentRemoteModelSelection(projection.getSnapshot(), currentCatalog)
+        current = currentRemoteModelSelection(modelProjection.getSnapshot(), currentCatalog)
         rows = rows.map(row => ({ ...row, current: row.provider === current.provider && row.model.id === current.model }))
         panel.refresh()
-      }))
+      }
+      target.operation.onDispose(modelProjection.subscribe(refreshSelection))
+      for (const key of ['agentTeam', 'subagent'] as const) {
+        target.operation.onDispose(projections.faceOf(key).subscribe(() => {
+          if (target.operation.valid()) panel.refresh()
+        }))
+      }
     }
   }
 }

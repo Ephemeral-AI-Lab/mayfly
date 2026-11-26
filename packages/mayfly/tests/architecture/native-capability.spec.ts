@@ -29,6 +29,7 @@ const NATIVE_PROJECTIONS = new Set([
   'subagentCatalog',
   'subagentTiming',
   'subagent',
+  'agentTeam',
   'modelSelection',
   'workingDirectory',
   'sessionStats',
