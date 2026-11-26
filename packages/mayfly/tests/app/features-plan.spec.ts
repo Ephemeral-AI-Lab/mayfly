@@ -490,14 +490,17 @@ describe('mountPlanFeature', () => {
     dispose()
   })
 
-  it('publishes settled/pending native plan badges and clears them on detach', () => {
-    const f = fixture({ plan: { active: true, pending: false } })
+  it('publishes settled/pending native plan badges, hides pending exit, and clears them on detach', () => {
+    const f = fixture({ plan: { active: false, pending: true } })
     const dispose = mountPlanFeature(f.context)
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan…', tone: 'accent' })
+    f.emitPlan({ active: true, pending: false })
     expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan', tone: 'accent' })
     f.emitPlan({ active: true, pending: true })
-    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan…', tone: 'accent' })
+    expect(f.status.set).toHaveBeenLastCalledWith(null)
     f.emitPlan({ active: false, pending: false })
     expect(f.status.set).toHaveBeenLastCalledWith(null)
+    f.emitPlan({ active: true, pending: false })
     f.detach()
     expect(f.status.set).toHaveBeenLastCalledWith(null)
     dispose()

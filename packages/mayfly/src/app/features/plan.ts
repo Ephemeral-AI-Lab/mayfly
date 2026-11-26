@@ -117,9 +117,9 @@ class RemotePlanController {
 
   private publish(): void {
     const nextPlan = this.options.hosts.current() === undefined ? this.options.startupPlan?.pending() : undefined
-    const pending = nextPlan !== undefined || this.plan?.pending === true
-    const active = nextPlan === true || this.plan?.active === true || this.plan?.pending === true
-    const plan: MayflyStatusNode | null = active ? { kind: 'text', content: this.t(pending ? 'plan…' : 'plan'), tone: 'accent' } : null
+    const target = this.plan !== undefined ? this.plan.active !== this.plan.pending : nextPlan === true
+    const pending = this.plan !== undefined ? this.plan.pending : nextPlan === true
+    const plan: MayflyStatusNode | null = target ? { kind: 'text', content: this.t(pending ? 'plan…' : 'plan'), tone: 'accent' } : null
     const yolo: MayflyStatusNode | null = this.yolo ? { kind: 'text', content: this.t('yolo'), tone: 'warning' } : null
     this.status.set(plan === null ? yolo : yolo === null ? plan : { kind: 'stack', direction: 'row', gap: 1, children: [{ node: plan }, { node: yolo }] })
   }
