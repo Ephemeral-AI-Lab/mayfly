@@ -105,7 +105,7 @@ fallback only when no working-directory service is composed.
 | Models | `ctx.llm` / `ctx.agentDefaultModel` | catalog/defaults; selection through the controller |
 | Credentials/account | `ctx.credentials*`, `ctx.authorization`, `ctx.deepseekAccount` | sign-in UI and redacted views |
 | Skills | `ctx.skills` | list/snapshot only |
-| MCP | `ctx.mcpResources` / `ctx.tools` | resources through the exact Agent's tool pipeline |
+| MCP | `ctx.tools` (Host) / `mcpManager` (Remote) | Session tool visibility and resources via exact Agent's `ctx.tools`; lifecycle, status watch, restart, probe, and `'mcp-manager'` config via native `mcpManager` |
 | File references | `ctx.fileReferences` | `list(agent, query, signal)` plus the official mention grammar |
 | Deliverables | `deliverables/presented` + `ctx.workspaceChanges` | `/files` cards and changed-file summaries |
 | Workspace | `ctx.workspaceRegistry` | `WorkspaceId`, archive, pin, grouping |

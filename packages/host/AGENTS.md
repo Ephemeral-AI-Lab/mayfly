@@ -33,11 +33,10 @@ process; it must never import the terminal UI, pi-tui, or a renderer.
   re-reads the authorized root's descendants and drains only a continuable live
   leaf through its exact live direct parent. Wait for native completion; caller
   cancellation or unload retires results without cancelling sent teardown.
-- The MCP catalog reads the optional native resource runtime through the narrow
-  structural face in `src/remote/mcp-catalog-face.ts`. A composition without
-  that runtime keeps the tool-derived catalog, leaves `config` unresolved, and
-  must not advertise `mcpTransportHealth`; an unconnected server is never
-  reported as `no-tools` or `synced`, but as `unknown`.
+- `mcpCatalog` reports only exact-Session MCP tool visibility (`synced` or
+  `restricted`) from native tool schemas. MCP server configuration, health,
+  restart and probe belong to the native `mcpManager` Remote and `mcp-manager`
+  settings; do not reintroduce a Host transport-health face or feature key.
 - Handshake versions come from the published package manifest. Raw settings
   writes are serialized by the service-owned `SettingsDocumentCoordinator`;
   stale content revisions remain conflicts, including during validation.
@@ -76,9 +75,9 @@ process; it must never import the terminal UI, pi-tui, or a renderer.
 A projection change requires its fold, state-version, wire-schema, and
 summary-exclusion coverage. A Remote change requires an exact-Agent resolution
 test plus its refusal path, and the generated client artifact must be rebuilt
-(`pnpm run build` bundles the Host first). Catalog changes exercise the native
-runtime present and absent, a configured server without tools, and the
-redaction of every connection detail. The built artifacts are what the Remote
+(`pnpm run build` bundles the Host first). Catalog changes exercise synced and
+restricted visibility, orphaned tool names, and the absence of every
+connection detail. The built artifacts are what the Remote
 package consumes, so rebuild before judging any client behavior.
 The Host build lowers decorators through `script/source-decorators.mjs` before
 native Typert metadata generation. Its output must match the native generator;

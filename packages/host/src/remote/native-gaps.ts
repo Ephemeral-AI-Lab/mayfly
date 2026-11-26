@@ -22,7 +22,7 @@ export const NATIVE_GAPS: Readonly<Record<string, NativeGap>> = Object.freeze({
   presentTools: { scope: 'session', missing: 'Native tool presentation runs against in-process Agent tool definitions; no Remote operation presents tool entries.' },
   followWorkflow: { scope: 'session', missing: 'No native Remote stream follows complete Workflow state.' },
   gitStatus: { scope: 'session', missing: 'No native Remote reads the Git status of a Session\'s working copy.' },
-  mcpCatalog: { scope: 'session', missing: 'No public catalog of configured MCP servers and their transport health.' },
+  mcpCatalog: { scope: 'session', missing: 'mcpManager owns Host MCP server configuration, health and lifecycle; no native Remote reports which registered MCP tools the exact Session\'s preset and permission scope make visible.' },
   toolCatalog: { scope: 'session', missing: 'No native Remote returns a Session\'s construction-frozen tool schema catalog.' },
   skillCatalog: { scope: 'session', missing: 'No native Remote lists user-invocable skills with their source and provider details.' },
   retractTurn: { scope: 'session', missing: 'No native Remote retracts a running tool-free turn.' },

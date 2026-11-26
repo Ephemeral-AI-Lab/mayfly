@@ -20,7 +20,7 @@ function toolSchema(name: string, description = 'Does a thing.'): unknown {
   return { name, description, parameters: { type: 'object' } }
 }
 
-/** One MCP server as the Host's wire shape declares it, with nullable config resolved. */
+/** One MCP server as the simplified Session visibility catalog returns it. */
 function mcpServer(overrides: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> {
   return {
     entryId: 'entry-alpha',
@@ -28,14 +28,13 @@ function mcpServer(overrides: Readonly<Record<string, unknown>> = {}): Readonly<
     status: 'synced',
     registeredCount: 0,
     toolsVisible: [],
-    config: { transport: null, endpoint: null },
     ...overrides,
   }
 }
 
 /** One construction-frozen MCP catalog as the Host returns it. */
 function mcpCatalog(servers: readonly unknown[], orphanCount = 0): unknown {
-  return { servers, orphanCount, sessionLive: true }
+  return { servers, orphanCount }
 }
 
 /** One construction-frozen tool catalog as the Host returns it. */
@@ -214,11 +213,11 @@ describe('mountCatalogFeature commands', () => {
 })
 
 describe('mountCatalogFeature MCP catalog', () => {
-  it('maps the Host wire catalog to rows in status order and keeps an absent connection absent', async () => {
+  it('maps the Host wire catalog to rows gracefully even without mcpManager', async () => {
     const servers = [
-      mcpServer({ entryId: 'entry-beta', serverName: 'beta', status: 'synced', connection: 'connected', registeredCount: 3 }),
-      mcpServer({ entryId: 'entry-alpha', serverName: 'alpha', status: 'no-tools' }),
-      mcpServer({ entryId: 'entry-zeta', serverName: 'zeta', status: 'restricted', connection: 'disconnected' }),
+      mcpServer({ entryId: 'entry-beta', serverName: 'beta', status: 'synced', registeredCount: 3 }),
+      mcpServer({ entryId: 'entry-alpha', serverName: 'alpha', status: 'synced' }),
+      mcpServer({ entryId: 'entry-zeta', serverName: 'zeta', status: 'restricted' }),
     ]
     const { context, commands } = fixture({ mcp: mcpCatalog(servers) })
     const dispose = mountCatalogFeature(context)
@@ -228,10 +227,8 @@ describe('mountCatalogFeature MCP catalog', () => {
     await vi.waitFor(() => { expect(labelsOf(browserOf().view())).toHaveLength(3) })
 
     const view = browserOf().view()
-    expect(labelsOf(view)).toEqual(['alpha', 'zeta', 'beta'])
+    expect(labelsOf(view)).toEqual(['alpha', 'beta', 'zeta'])
     const items = listOf(view, 'servers').items as ReadonlyArray<{ readonly cells: readonly unknown[] }>
-    // alpha carries no connection phase, so its row has two cells; a fabricated
-    // empty third cell would paint an unexplained gap.
     expect(items.map(item => item.cells.length)).toEqual([2, 2, 2])
     expect(errorTextsOf(view)).toEqual([])
     dispose()

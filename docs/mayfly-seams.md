@@ -41,7 +41,7 @@ Session but suppresses that resource on purpose.
 | `presentTools` | session | Native tool presentation runs against in-process Agent tool definitions; no Remote operation presents tool entries. |
 | `followWorkflow` | session | No native Remote stream follows complete Workflow state. |
 | `gitStatus` | session | No native Remote reads the Git status of a Session's working copy. |
-| `mcpCatalog` | session | No public catalog of configured MCP servers and their transport health. |
+| `mcpCatalog` | session | mcpManager owns Host MCP server configuration, health and lifecycle; no native Remote reports which registered MCP tools the exact Session's preset and permission scope make visible. |
 | `toolCatalog` | session | No native Remote returns a Session's construction-frozen tool schema catalog. |
 | `skillCatalog` | session | No native Remote lists user-invocable skills with their source and provider details. |
 | `retractTurn` | session | No native Remote retracts a running tool-free turn. |
@@ -86,8 +86,9 @@ stream content. Reconnect replaces the baseline; old history must not replay
 command notices. Every Session reference includes Host identity. Detach,
 reconnect, selection change, cancellation, and unload fence late results.
 
-Official alpha.2 lacks a public configured-MCP-server/transport-health catalog
-and cold-child Agent controls without resumption. Frontend extension hot mounting
+Native `mcpManager` owns MCP server configuration, health, restart and probe;
+`mayflyHost.mcpCatalog` keeps only exact-Session MCP tool visibility. Official
+Remotes still lack cold-child Agent controls without resumption. Frontend extension hot mounting
 and an isolated Host boot check also lack an official Remote API.
 The root README describes each partial behavior and its
 visible feedback. These API boundaries do not excuse missing workflows when

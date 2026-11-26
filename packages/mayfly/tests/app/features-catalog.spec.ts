@@ -6,20 +6,47 @@ import type { HostClient, SessionRef } from '../../src/client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../../src/app/features.ts'
 import type { RemoteBrowserOptions } from '../../src/app/panels/browser.ts'
 import { mountCatalogFeature } from '../../src/app/features/catalog.ts'
-import { serverConfigNode as remoteMcpConfigNode, serverItems as remoteMcpServerItems } from '../../src/interaction/catalog-model.ts'
-import type { MayflyMcpCatalog, MayflyMcpServer } from '@ephemeral-ai/mayfly-host/types'
+import { serverConfigNode as remoteMcpConfigNode, serverItems as remoteMcpServerItems, type McpCatalogFacts, type McpServerFacts } from '../../src/interaction/catalog-model.ts'
 
-describe('unknown MCP transport state', () => {
-  it('keeps unavailable live state distinct from an empty connected server', () => {
-    const unknown = mcpServer({ status: 'unknown', connection: 'disconnected', registeredCount: 1, toolsVisible: [toolSchema('cached-tool')] }) as unknown as MayflyMcpServer
-    const empty = mcpServer({ entryId: 'empty', serverName: 'empty', status: 'no-tools', connection: 'connected' }) as unknown as MayflyMcpServer
+describe('MCP transport health presentation', () => {
+  it('renders managed live connection status and restricted session visibility accurately', () => {
+    const unknown: McpServerFacts = {
+      entryId: 'entry-alpha',
+      serverName: 'alpha',
+      origin: 'session',
+      managed: false,
+      configured: false,
+      connection: { phase: 'unknown' },
+      visibility: 'restricted',
+      registeredCount: 1,
+      toolsVisible: [toolSchema('cached-tool') as { name: string, description: string, parameters?: unknown }],
+    }
+    const empty: McpServerFacts = {
+      entryId: 'empty',
+      serverName: 'empty',
+      origin: 'configured',
+      managed: true,
+      configured: true,
+      connection: { phase: 'connected', toolCount: 0 },
+      visibility: 'synced',
+      registeredCount: 0,
+      toolsVisible: [],
+    }
     const t = (text: string) => text
-    const rows = remoteMcpServerItems({ servers: [empty, unknown], orphanCount: 0, sessionLive: true } as MayflyMcpCatalog, t)
-    expect(rows.map(row => row.id)).toEqual(['entry-alpha', 'empty'])
-    expect(rows[0]!.cells![0]!.spans[0]).toEqual({ text: 'unknown', tone: 'muted' })
+    const facts: McpCatalogFacts = {
+      servers: [empty, unknown],
+      orphanCount: 0,
+      mcpManagerAvailable: true,
+      writable: true,
+      sessionActive: true,
+      sessionCatalogAvailable: true,
+    }
+    const rows = remoteMcpServerItems(facts, t)
+    expect(rows.map(row => row.id)).toEqual(['empty', 'entry-alpha'])
+    expect(rows[0]!.cells![0]!.spans[0]).toEqual({ text: 'connected', tone: 'success' })
+    expect(rows[1]!.cells![0]!.spans[0]).toEqual({ text: 'unknown', tone: 'muted' })
     const strings = nodesOf(remoteMcpConfigNode(unknown, t)).filter(node => node.kind === 'text').map(node => node.content)
-    expect(strings).toContain('Live tool availability is unknown while the server is not connected')
-    expect(strings).not.toContain('No tools registered; connection state is unavailable')
+    expect(strings).toContain('Tools are registered but restricted for this Agent')
   })
 })
 
@@ -36,7 +63,7 @@ function toolSchema(name: string, description = 'Does a thing.'): unknown {
   return { name, description, parameters: { type: 'object' } }
 }
 
-/** One MCP server as the Host's wire shape declares it, with nullable config resolved. */
+/** One MCP server as the simplified Session visibility catalog returns it. */
 function mcpServer(overrides: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> {
   return {
     entryId: 'entry-alpha',
@@ -44,14 +71,13 @@ function mcpServer(overrides: Readonly<Record<string, unknown>> = {}): Readonly<
     status: 'synced',
     registeredCount: 0,
     toolsVisible: [],
-    config: { transport: null, endpoint: null },
     ...overrides,
   }
 }
 
 /** One construction-frozen MCP catalog as the Host returns it. */
 function mcpCatalog(servers: readonly unknown[], orphanCount = 0): unknown {
-  return { servers, orphanCount, sessionLive: true }
+  return { servers, orphanCount }
 }
 
 /** One construction-frozen tool catalog as the Host returns it. */
@@ -230,11 +256,11 @@ describe('mountCatalogFeature commands', () => {
 })
 
 describe('mountCatalogFeature MCP catalog', () => {
-  it('maps the Host wire catalog to rows in status order and keeps an absent connection absent', async () => {
+  it('maps the Host wire catalog to rows gracefully even without mcpManager', async () => {
     const servers = [
-      mcpServer({ entryId: 'entry-beta', serverName: 'beta', status: 'synced', connection: 'connected', registeredCount: 3 }),
-      mcpServer({ entryId: 'entry-alpha', serverName: 'alpha', status: 'no-tools' }),
-      mcpServer({ entryId: 'entry-zeta', serverName: 'zeta', status: 'restricted', connection: 'disconnected' }),
+      mcpServer({ entryId: 'entry-beta', serverName: 'beta', status: 'synced', registeredCount: 3 }),
+      mcpServer({ entryId: 'entry-alpha', serverName: 'alpha', status: 'synced' }),
+      mcpServer({ entryId: 'entry-zeta', serverName: 'zeta', status: 'restricted' }),
     ]
     const { context, commands } = fixture({ mcp: mcpCatalog(servers) })
     const dispose = mountCatalogFeature(context)
@@ -244,11 +270,10 @@ describe('mountCatalogFeature MCP catalog', () => {
     await vi.waitFor(() => { expect(labelsOf(browserOf().view())).toHaveLength(3) })
 
     const view = browserOf().view()
-    expect(labelsOf(view)).toEqual(['alpha', 'zeta', 'beta'])
+    expect(labelsOf(view)).toEqual(['alpha', 'beta', 'zeta'])
     const items = listOf(view, 'servers').items as ReadonlyArray<{ readonly cells: readonly unknown[] }>
-    // alpha carries no connection phase, so its row has two cells; a fabricated
-    // empty third cell would paint an unexplained gap.
     expect(items.map(item => item.cells.length)).toEqual([2, 2, 2])
+    expect(mutedTextsOf(view)).toContain('Host does not expose mcpManager; showing session tool visibility only')
     expect(errorTextsOf(view)).toEqual([])
     dispose()
   })

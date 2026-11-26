@@ -65,7 +65,6 @@ const HOST_SERVICES = new Set([
   'fs',
   'invocation',
   'llm',
-  'mcpResources',
   'permissionPresets',
   'profileContext',
   'sessionController',

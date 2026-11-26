@@ -7,7 +7,17 @@ import { mountCatalogFeature } from '../../src/app/features/catalog.ts'
 import { remoteMcpResourceItem } from '../../src/app/features/mcp-resources.ts'
 import type { RemoteBrowserOptions } from '../../src/app/panels/browser.ts'
 import { firstSentence as remoteFirstSentence } from '../../src/interaction/catalog-model.ts'
-import { listPanel as mcpListNode, serverPage as mcpServerPageNode, toolPanel as mcpToolNode, resourcePanel as mcpResourceNode, resourceBodyPanel as mcpResourceBodyNode, toolsBrowserNode, type ResourceState as McpResourceFacts } from '../../src/interaction/catalog-model.ts'
+import {
+  listPanel as mcpListNode,
+  serverPage as mcpServerPageNode,
+  toolPanel as mcpToolNode,
+  resourcePanel as mcpResourceNode,
+  resourceBodyPanel as mcpResourceBodyNode,
+  toolsBrowserNode,
+  type McpCatalogFacts,
+  type McpServerFacts,
+  type ResourceState as McpResourceFacts,
+} from '../../src/interaction/catalog-model.ts'
 import { taskFixture, tick, translate, activated, good, bad } from './task-feature-fixture.ts'
 
 const browser = vi.hoisted(() => vi.fn())
@@ -15,7 +25,7 @@ vi.mock('../../src/app/panels/browser.ts', () => ({ openRemoteBrowser: browser }
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const stop of cleanups.splice(0).reverse()) await stop(); vi.restoreAllMocks(); browser.mockReset() })
 const schema = (name = 'mcp__alpha__read', description = 'Read native data. More details.') => ({ name, description, parameters: { type: 'object', properties: { path: { type: 'string' } } } })
-const server = (extra: Partial<MayflyMcpServer> = {}): MayflyMcpServer => ({ entryId: 'alpha-entry', serverName: 'alpha', status: 'synced', connection: 'connected', registeredCount: 1, toolsVisible: [schema()], config: { transport: 'stdio', endpoint: null }, ...extra })
+const server = (extra: Partial<MayflyMcpServer> = {}): MayflyMcpServer => ({ entryId: 'alpha-entry', serverName: 'alpha', status: 'synced', registeredCount: 1, toolsVisible: [schema()], ...extra })
 const choose = (controlId: string, id?: string): MayflyUiActionEvent => ({ kind: 'selection-accept', controlId, selectedIds: id === undefined ? [] : [id], pagePath: [] })
 const tab = (controlId: string, tabId: string): MayflyUiObservationEvent => ({ kind: 'tab-change', controlId, tabId, pagePath: [] })
 const eventContext = (): MayflyUiEventContext => ({ surfaceId: 'catalog', source: [], signal: new AbortController().signal, revision: 1, operationId: 'read', report: vi.fn() })
@@ -23,7 +33,7 @@ const eventContext = (): MayflyUiEventContext => ({ surfaceId: 'catalog', source
 async function fixture(selected = true, enabled = ['mcpCatalog', 'toolCatalog', 'mcpResources']) {
   const f = await taskFixture(selected)
   const features = [...enabled]
-  const catalogs: { mcp: MayflyMcpCatalog, tools: MayflyToolCatalog } = { mcp: { servers: [server()], orphanCount: 0, sessionLive: true }, tools: { tools: [schema('shell'), schema('read', '')] } }
+  const catalogs: { mcp: MayflyMcpCatalog, tools: MayflyToolCatalog } = { mcp: { servers: [server()], orphanCount: 0 }, tools: { tools: [schema('shell'), schema('read', '')] } }
   const capabilities = vi.fn(async (): Promise<unknown> => good({ protocolVersion: 1, hostVersion: '0.1.4', requiredDshVersion: '0.1.0', features }))
   const mcp = vi.fn(async (..._args: unknown[]): Promise<unknown> => good(catalogs.mcp))
   const tools = vi.fn(async (..._args: unknown[]): Promise<unknown> => good(catalogs.tools))
@@ -106,9 +116,15 @@ describe('current Host catalogs', () => {
     }
   })
 
-  it('handles absent selections, native events, latest tickets, unavailable capabilities and detach cleanup', async () => {
+  it('handles sessionless opens, absent Hosts, native events, latest tickets, unavailable capabilities and detach cleanup', async () => {
     const f = await fixture(false)
-    await f.open(); await f.open('tools'); expect(f.panels).toEqual([])
+    await f.open('tools'); expect(f.panels).toEqual([])
+    const sessionlessPanel = await f.open()
+    expect(sessionlessPanel.options.scope).toEqual({ kind: 'app', targetId: 'mcp' })
+    expect(sessionlessPanel.options.isCurrent()).toBe(true)
+    expect(f.text()).toContain('Select or start a session')
+    sessionlessPanel.close()
+    f.panels.length = 0
     f.select(true); await f.open()
     const panel = f.panels.at(-1)!; expect(panel.options.isCurrent()).toBe(true)
     const calls = f.capabilities.mock.calls.length
@@ -135,7 +151,7 @@ describe('current Host catalogs', () => {
       const pending = Promise.withResolvers<unknown>(); f[kind].mockReturnValueOnce(pending.promise)
       const stale = f.act(activated('refresh')); await tick()
       await f.act(activated('refresh'))
-      if (reject) pending.reject('old catalog failure'); else pending.resolve(good(kind === 'capabilities' ? { features: [] } : { servers: [], orphanCount: 0, sessionLive: true }))
+      if (reject) pending.reject('old catalog failure'); else pending.resolve(good(kind === 'capabilities' ? { features: [] } : { servers: [], orphanCount: 0 }))
       await stale
       expect(f.text()).not.toContain('old catalog failure'); expect(f.text()).toContain('alpha')
     }
@@ -363,8 +379,43 @@ describe('catalog safe presentation and native row narrowing', () => {
     const f = await fixture()
     const base: McpResourceFacts = { templates: false, items: [], cursor: undefined, loading: false, loaded: true, error: undefined }
     const states = [undefined, base, { ...base, templates: true, loading: true, error: 'native error' }, { ...base, loading: true, cursor: 'next', items: [{ uri: 'file://a', name: 'Resource', description: 'Description' }, { uriTemplate: 'template://{id}', mimeType: 'text/plain' }, { uri: 'file://c' }] }]
-    const servers = [server(), server({ status: 'no-tools', connection: undefined, toolsVisible: [], registeredCount: 0 }), server({ status: 'restricted' }), server({ status: 'unknown' })].map((value, index) => ({ ...value, entryId: `server-${String(index)}` }))
-    const nodes = [mcpListNode({ servers: [], orphanCount: 0 }, true, translate), mcpListNode({ servers, orphanCount: 2 }, false, translate), ...servers.flatMap(value => states.map(state => mcpServerPageNode(value, 'resources', state, translate))), mcpToolNode(server(), schema(), translate), mcpToolNode(server(), schema('empty', ''), translate), toolsBrowserNode([], undefined, true, true, translate), toolsBrowserNode([schema(), schema('empty', '')], 'empty', true, false, translate), mcpResourceNode(server(), { ...base, items: [{ uriTemplate: 'template://{id}' }] }, 0, translate), mcpResourceBodyNode(server(), { bodyText: 'Resource 你好 '.repeat(20) }, translate)]
+    const serverFact = (extra: Partial<McpServerFacts> = {}): McpServerFacts => ({
+      entryId: 'alpha-entry',
+      serverName: 'alpha',
+      origin: 'session',
+      managed: false,
+      configured: false,
+      connection: { phase: 'unknown' },
+      visibility: 'synced',
+      registeredCount: 1,
+      toolsVisible: [schema()],
+      ...extra,
+    })
+    const catalogFact = (list: readonly McpServerFacts[], orphanCount = 0): McpCatalogFacts => ({
+      servers: list,
+      orphanCount,
+      mcpManagerAvailable: true,
+      writable: true,
+      sessionActive: true,
+      sessionCatalogAvailable: true,
+    })
+    const servers = [
+      serverFact(),
+      serverFact({ origin: 'configured', managed: true, configured: true, connection: { phase: 'connected', toolCount: 0 }, toolsVisible: [], registeredCount: 0 }),
+      serverFact({ visibility: 'restricted' }),
+      serverFact({ connection: { phase: 'failed', reason: 'load', error: 'spawn failed' } }),
+    ].map((value, index) => ({ ...value, entryId: `server-${String(index)}` }))
+    const nodes = [
+      mcpListNode(catalogFact([]), true, translate),
+      mcpListNode(catalogFact(servers, 2), false, translate),
+      ...servers.flatMap(value => states.map(state => mcpServerPageNode(value, 'resources', state, translate))),
+      mcpToolNode(serverFact(), schema(), translate),
+      mcpToolNode(serverFact(), schema('empty', ''), translate),
+      toolsBrowserNode([], undefined, true, true, translate),
+      toolsBrowserNode([schema(), schema('empty', '')], 'empty', true, false, translate),
+      mcpResourceNode(serverFact(), { ...base, items: [{ uriTemplate: 'template://{id}' }] }, 0, translate),
+      mcpResourceBodyNode(serverFact(), { bodyText: 'Resource 你好 '.repeat(20) }, translate),
+    ]
     for (const node of nodes) for (const width of [1, 8, 20, 40, 80, 120]) expect(f.render(node, width).every(row => visibleWidth(row) <= width)).toBe(true)
     expect(remoteFirstSentence('')).toBe(''); expect(remoteFirstSentence('Single sentence')).toBe('Single sentence'); expect(remoteFirstSentence('\n  中文句子。下一句')).toBe('中文句子。')
     expect(remoteMcpResourceItem({ uri: '' })).toEqual({}); expect(remoteMcpResourceItem({ name: 1, description: '', mimeType: true })).toEqual({})

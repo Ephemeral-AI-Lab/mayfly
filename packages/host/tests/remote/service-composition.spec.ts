@@ -228,7 +228,7 @@ describe('Host Remote composition', () => {
     await expect(service.btwFork(request, signal)).resolves.toEqual({ sessionId: SessionId('btw-child'), historyFloorSeq: 37 })
     await expect(service.presentTools({ entries: [{ ...request, callId: 'one', updatedSeq: 1, name: 'missing', arguments: '{}' }] }, signal))
       .resolves.toMatchObject({ presentations: { parent: { one: { updatedSeq: 1 } } } })
-    await expect(service.mcpCatalog(request, signal)).resolves.toMatchObject({ servers: [], sessionLive: true })
+    await expect(service.mcpCatalog(request, signal)).resolves.toEqual({ servers: [], orphanCount: 0 })
     await expect(service.toolCatalog(request, signal)).resolves.toEqual({ tools: [] })
     await expect(service.skillCatalog(request, signal)).resolves.toEqual({ skills: [], complete: true })
     await expect(service.retractTurn({ ...request, messageId: 'missing' }, signal)).resolves.toBe(false)
