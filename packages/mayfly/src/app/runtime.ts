@@ -376,6 +376,11 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
         editor!.focus()
         return true
       },
+      selectSession: async (sessionId, signal) => {
+        if (lifetime.signal.aborted || signal?.aborted) return
+        sideViews?.showPrimary()
+        await app!.selectOrCreate(sessionId, options.cwd, signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, signal]))
+      },
       hosts: {
         active: () => app!.activeClient,
         list: () => app!.registry.list(),

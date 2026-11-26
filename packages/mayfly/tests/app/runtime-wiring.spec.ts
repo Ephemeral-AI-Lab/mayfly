@@ -326,8 +326,18 @@ describe('standalone Remote runtime wiring', () => {
     expect(edit('/goal edit native objective', () => true)).toBe(true)
     expect(wiring.setText).toHaveBeenCalledExactlyOnceWith('/goal edit native objective')
     expect(wiring.focus).toHaveBeenCalledOnce()
+    await wiring.features!.selectSession!(SessionId('jumped-session'))
+    expect(wiring.showPrimary).toHaveBeenCalledOnce()
+    expect(wiring.selectOrCreate).toHaveBeenCalledWith('jumped-session', '/local/workspace', expect.any(AbortSignal))
+    const cancelled = new AbortController(); cancelled.abort()
+    await wiring.features!.selectSession!(SessionId('ignored'), cancelled.signal)
+    const beforeAbort = wiring.selectOrCreate.mock.calls.length
+    await wiring.features!.selectSession!(SessionId('linked'), new AbortController().signal)
+    expect(wiring.selectOrCreate).toHaveBeenCalledTimes(beforeAbort + 1)
     wiring.actions!.exit()
     await running
+    await wiring.features!.selectSession!(SessionId('after-unload'))
+    expect(wiring.selectOrCreate).toHaveBeenCalledTimes(beforeAbort + 1)
     expect(edit('/goal edit after unload', () => true)).toBe(false)
     wiring.actions!.onError(new Error('late input failure'))
     expect(wiring.setText).toHaveBeenCalledOnce()

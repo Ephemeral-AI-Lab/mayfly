@@ -3,6 +3,7 @@
  * @module @ephemeral-ai/mayfly/app/features
  */
 
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { MayflyComponents, MayflySemanticColors } from '../core/types.ts'
@@ -64,6 +65,8 @@ export interface RemoteFeatureMountContext {
   readonly hosts: RemoteFeatureHosts
   /** Replace the local prompt only while the exact status action still owns it. */
   readonly editPrompt?: (text: string, current: () => boolean) => boolean
+  /** Select another session cleanly (e.g. jumping from a delivery history record). */
+  readonly selectSession?: (sessionId: SessionId, signal?: AbortSignal) => Promise<void>
   readonly startupPlan?: RemoteStartupPlan
   readonly notice: RemoteNotice
 }

@@ -72,7 +72,7 @@ it('keeps recurring reminders precise and orders equal targets stably', () => {
   const node = scheduleNode(records, now, t, 'en')
   const serialized = text(node)
   expect(serialized.indexOf('"id":"old"')).toBeLessThan(serialized.indexOf('"id":"due"'))
-  for (const value of ['Due now', 'RRULE', 'Every 1 day', 'Every 2 hours', 'Every 61 seconds', 'Asia/Shanghai', 'overdue']) expect(serialized).toContain(value)
+  for (const value of ['Schedule', 'Due now', 'RRULE', 'Every 1 day', 'Every 2 hours', 'Every 61 seconds', 'Asia/Shanghai', 'overdue']) expect(serialized).toContain(value)
   const ties = scheduleNode([records[1]!, { ...records[1]!, id: 'tie', title: 'Tie' }], now, t)
   expect(text(ties).indexOf('"id":"due"')).toBeLessThan(text(ties).indexOf('"id":"tie"'))
   for (const delta of [500, -500, -65_000, -3_600_000]) fits(scheduleNode([{ id: 'relative', title: 'Target', kind: 'after', scheduledAt: at(delta) }], now, t))

@@ -24,7 +24,17 @@ async function fixture(kind: 'todo' | 'schedule', selected = true) {
   const dispose = kind === 'todo' ? mountTodoFeature(f.options) : mountScheduleFeature(f.options)
   cleanups.push(async () => { dispose(); await f.dispose() })
   await tick()
-  return { ...f, panels, localeSubscriptions, stop: dispose, node: (): MayflyUiNode | null => f.pane('mayfly.view.todo')?.node ?? null, summary: () => f.pane('mayfly.view.todo')?.summary ?? null, invoke: (signal: AbortSignal) => registered.mock.calls[0]![0].execute('', signal), status: () => f.ctx.mayflyStatus.list().find(entry => entry.id === 'mayfly.schedule')?.node ?? null }
+  return {
+    ...f,
+    panels,
+    localeSubscriptions,
+    stop: dispose,
+    node: (): MayflyUiNode | null => f.pane(kind === 'todo' ? 'mayfly.view.todo' : 'mayfly.view.schedule')?.node ?? null,
+    summary: () => f.pane(kind === 'todo' ? 'mayfly.view.todo' : 'mayfly.view.schedule')?.summary ?? null,
+    invoke: (signal: AbortSignal) => registered.mock.calls[0]![0].execute('', signal),
+    status: () => f.ctx.mayflyStatus.list().find(entry => entry.id === 'mayfly.schedule')?.node ?? null,
+    viewPane: () => f.pane('mayfly.view.schedule'),
+  }
 }
 const panelText = (f: Awaited<ReturnType<typeof fixture>>) => JSON.stringify(f.panels.at(-1)?.options.view())
 const reminder = (extra: Record<string, unknown> = {}): RemoteScheduleRecord => ({ id: 'reminder', title: 'Native reminder', prompt: 'Native reminder prompt', kind: 'at', scheduledAt: new Date(2_000).toISOString(), status: 'active', involvedSessionIds: ['session'], target: { kind: 'session', sessionId: 'session' }, ...extra }) as RemoteScheduleRecord
@@ -135,10 +145,13 @@ describe('native Schedule reads and observations', () => {
       else gate.resolve(good([reminder()]))
       await tick()
       expect(f.status()).toBeNull()
-      expect(await panel.options.action!(activated('refresh'), { signal: new AbortController().signal } as never)).toEqual({ kind: 'cancelled' })
+      expect(f.viewPane()?.node).toBeNull()
+      expect(await panel.options.action!(activated('schedule-refresh'), { signal: new AbortController().signal } as never)).toEqual({ kind: 'cancelled' })
       f.schedule.catalog.mockResolvedValue(good([reminder()]))
       f.event('schedule/changed'); await tick()
-      expect(JSON.stringify(f.status())).toContain('Reminders 1')
+      expect(f.status()).toBeNull()
+      expect(JSON.stringify(f.viewPane()?.summary)).toContain('schedule')
+      expect(JSON.stringify(f.viewPane()?.summary)).toContain('1')
       f.stop()
       await f.invoke(new AbortController().signal)
       expect(f.panels).toHaveLength(1)
@@ -157,14 +170,14 @@ describe('native Schedule reads and observations', () => {
     await f.run('schedule')
     const panel = f.panels.at(-1)!
     const cancelled = new AbortController(); cancelled.abort()
-    expect(await panel.options.action!(activated('refresh'), { signal: cancelled.signal } as never)).toEqual({ kind: 'cancelled' })
+    expect(await panel.options.action!(activated('schedule-refresh'), { signal: cancelled.signal } as never)).toEqual({ kind: 'cancelled' })
     const caller = new AbortController()
     const gate = Promise.withResolvers<unknown>()
     f.schedule.catalog.mockReturnValueOnce(gate.promise)
-    const pending = panel.options.action!(activated('refresh'), { signal: caller.signal } as never)
+    const pending = panel.options.action!(activated('schedule-refresh'), { signal: caller.signal } as never)
     caller.abort(); gate.resolve(good([reminder()]))
     expect(await pending).toEqual({ kind: 'cancelled' })
-    expect(f.status()).toBeNull()
+    expect(f.viewPane()?.node).toBeNull()
   })
 
   it('refocuses the live reminder panel while keeping its first invocation owner and timer', async () => {
@@ -186,40 +199,44 @@ describe('native Schedule reads and observations', () => {
   it('opens selected native reminders, ignores reference command arguments, ticks only an open panel and clears exact subscriptions', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }); vi.setSystemTime(1_000)
     const f = await fixture('schedule', false)
-    await f.run('schedule'); expect(f.options.notice.set).toHaveBeenCalledWith('Schedule unavailable', 'error')
-    expect(f.status()).toBeNull()
+    await f.run('schedule'); expect(panelText(f)).toContain('Schedule')
+    f.panels.at(-1)!.close()
+    expect(f.viewPane()?.node).toBeNull()
     f.schedule.catalog.mockResolvedValue(good([reminder(), reminder({ id: 'paused', status: 'paused' }), reminder({ id: 'other-session', involvedSessionIds: ['elsewhere'] })]))
     f.select(true); await tick()
-    expect(JSON.stringify(f.status())).toContain('Reminders 1')
+    expect(f.status()).toBeNull()
+    expect(JSON.stringify(f.viewPane()?.summary)).toContain('schedule')
+    expect(JSON.stringify(f.viewPane()?.node)).toContain('Native reminder')
     await f.run('schedule'); await tick()
-    expect(panelText(f)).toContain('Reminders')
+    expect(panelText(f)).toContain('Schedule')
     expect(panelText(f)).toContain('"escapeLabel":"close"')
-    expect(panelText(f)).toContain('"acceptVerb":"none"')
-    expect(panelText(f)).toContain('"id":"refresh"')
+    expect(panelText(f)).toContain('"id":"schedule-new"')
     expect(f.panels.at(-1)!.options.isCurrent()).toBe(true)
     const refreshes = f.panels.at(-1)!.refresh.mock.calls.length
     await vi.advanceTimersByTimeAsync(1_000)
     expect(f.panels.at(-1)!.refresh.mock.calls.length).toBeGreaterThan(refreshes)
     await f.panels.at(-1)!.options.action!(activated('unrelated'), { signal: new AbortController().signal } as never)
     await f.panels.at(-1)!.options.action!({ kind: 'dismiss', pagePath: [] }, { signal: new AbortController().signal } as never)
-    await f.panels.at(-1)!.options.action!(activated('refresh'), { signal: new AbortController().signal } as never); await tick()
+    await f.panels.at(-1)!.options.action!(activated('schedule-refresh'), { signal: new AbortController().signal } as never); await tick()
     f.panels.at(-1)!.close()
     await f.run('schedule', 'all'); await tick()
-    expect(panelText(f)).toContain('Reminders'); expect(f.schedule.catalog).toHaveBeenCalled()
+    expect(panelText(f)).toContain('Schedule'); expect(f.schedule.catalog).toHaveBeenCalled()
     f.panels.at(-1)!.close()
     expect(vi.getTimerCount()).toBe(0)
-    await f.run('schedule', 'invalid'); expect(panelText(f)).toContain('Reminders'); f.panels.at(-1)!.close()
+    await f.run('schedule', 'invalid'); expect(panelText(f)).toContain('Schedule'); f.panels.at(-1)!.close()
     const callbacks = [...f.topology]
     f.detach(); expect(f.events.get('schedule/changed')?.size).toBe(0)
+    await f.run('schedule'); expect(f.options.notice.set).toHaveBeenCalledWith('Schedule unavailable', 'error')
     f.stop(); f.stop(); for (const callback of callbacks) callback()
     expect(f.ctx.mayflyStatus.list()).toEqual([])
+    expect(f.ctx.mayflyPanes.list()).toEqual([])
   })
 
   it('shows the exact reference unavailable state and refreshes on current Host facts only', async () => {
     const f = await fixture('schedule')
     f.schedule.catalog.mockResolvedValueOnce(bad('list denied'))
     f.event('schedule/changed'); await tick()
-    expect(f.status()).toBeNull()
+    expect(f.viewPane()?.node).toBeNull()
     await f.run('schedule'); await tick()
     f.schedule.catalog.mockResolvedValueOnce(bad('list denied'))
     f.event('schedule/changed'); await tick()
@@ -234,10 +251,10 @@ describe('native Schedule reads and observations', () => {
       expect(panelText(f)).toContain('Schedule unavailable')
     }
     const stale = f.panels.at(-1)!
-    f.select(false); f.event('schedule/changed'); await stale.options.action!(activated('refresh'), { signal: new AbortController().signal } as never); await tick()
-    expect(f.status()).toBeNull()
+    f.select(false); f.event('schedule/changed'); await stale.options.action!(activated('schedule-refresh'), { signal: new AbortController().signal } as never); await tick()
+    expect(f.viewPane()?.node).toBeNull()
     f.select(true); await tick(); f.reconnect(); await tick()
-    expect(f.status()).toBeNull()
+    expect(f.viewPane()?.node).toBeNull()
   })
 
   it('drops replaced and failed reads after refresh/reconnection/unload', async () => {
@@ -250,14 +267,14 @@ describe('native Schedule reads and observations', () => {
       if (failure) late.reject(new Error('retired refresh failed'))
       else late.resolve(good([reminder()]))
       await tick()
-      expect(f.status()).toBeNull()
+      expect(f.viewPane()?.node).toBeNull()
     }
     const late = Promise.withResolvers<unknown>(); f.schedule.catalog.mockReturnValueOnce(late.promise)
     f.event('schedule/changed'); f.reconnect(); late.resolve(good([])); await tick()
-    expect(f.status()).toBeNull()
+    expect(f.viewPane()?.node).toBeNull()
     const failed = Promise.withResolvers<unknown>(); f.schedule.catalog.mockReturnValueOnce(failed.promise)
     f.event('schedule/changed'); f.stop(); failed.reject('unloaded'); await tick()
-    expect(f.ctx.mayflyStatus.list()).toEqual([])
+    expect(f.ctx.mayflyPanes.list()).toEqual([])
   })
 
   it('waits for WebSocket reconnection before polling schedule catalog automatically', async () => {
@@ -270,6 +287,7 @@ describe('native Schedule reads and observations', () => {
     f.schedule.catalog.mockResolvedValueOnce(good([reminder()]))
     f.setConnection('connected', false); await tick()
     expect(f.schedule.catalog).toHaveBeenCalledTimes(before + 1)
-    expect(JSON.stringify(f.status())).toContain('Reminders 1')
+    expect(JSON.stringify(f.viewPane()?.summary)).toContain('schedule')
+    expect(JSON.stringify(f.viewPane()?.summary)).toContain('1')
   })
 })
