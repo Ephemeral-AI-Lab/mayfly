@@ -7,9 +7,11 @@ import type { MayflySubagentTreeEntry } from '../../src/hosts/host-contract.ts'
 import { mountAgentsView, type AgentsViewSeam } from '../../src/app/operations/agents-view.ts'
 import {
   agentMembers,
+  agentsActive,
   agentsLive,
   agentsPanel,
   agentsSummary,
+  AGENTS_DONE_LINGER_MS,
   AGENTS_VIEW_INTERRUPT_ID,
   AGENTS_VIEW_LIST_ID,
   AGENTS_VIEW_STOP_ID,
@@ -275,13 +277,65 @@ describe('the Agents view owner', () => {
     const f = await fixture()
     expect(f.registration.mock.calls[0]![0]).toMatchObject({ id: 'mayfly.view.agents', placement: 'views', priority: 11 })
     expect(f.pane()?.summary).toBeNull()
+    expect(agentsActive([], undefined)).toBe(false)
+    expect(agentsActive([member({ state: 'completed' })], { enabled: true, tasks: [teamTask({ status: 'completed' })] })).toBe(false)
+    expect(agentsActive([member()], undefined)).toBe(true)
+    expect(agentsActive([], { enabled: true, tasks: [teamTask({ status: 'pending' })] })).toBe(true)
+    expect(agentsActive([], { enabled: true, tasks: [], failure: 'corrupt' })).toBe(true)
+    // Already-settled subagents on session resume stay hidden in the bottom status bar.
     f.spawn([call('a', 'Explore', {})])
-    expect(JSON.stringify(f.pane()?.summary)).toContain('1/1')
+    expect(f.pane()?.summary).toBeNull()
+    expect(f.pane()?.node).toBeNull()
     f.setChildren(known({ a: { state: 'running' } }))
     expect(JSON.stringify(f.pane()?.summary)).toContain('0/1')
     expect(f.seam.tree).not.toHaveBeenCalled()
     f.state.mayflyConversationFacts.set(undefined)
     expect(f.pane()?.summary).toBeNull()
+  })
+
+  it('lingers settled agents and team tasks for 5 seconds, cancels linger on new activity, and fences timers on reconnect/dispose', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const f = await fixture()
+    f.spawn([call('a', 'Explore', {})])
+    f.setChildren(known({ a: { state: 'running' } }))
+    expect(JSON.stringify(f.pane()?.summary)).toContain('0/1')
+
+    // Transitioning from live -> settled lingers ✓ agents 1/1 for AGENTS_DONE_LINGER_MS, then hides.
+    f.setChildren(known({ a: { state: 'settled', failed: false } }))
+    expect(JSON.stringify(f.pane()?.summary)).toContain('✓')
+    expect(JSON.stringify(f.pane()?.summary)).toContain('1/1')
+    expect(f.pane()?.node).not.toBeNull()
+
+    // New activity during linger cancels auto-hide.
+    f.agentTeam.set({ enabled: true, tasks: [teamTask({ status: 'in_progress' })] })
+    await vi.advanceTimersByTimeAsync(AGENTS_DONE_LINGER_MS)
+    expect(JSON.stringify(f.pane()?.summary)).toContain('●')
+    expect(JSON.stringify(f.pane()?.summary)).toContain('1/1')
+
+    // Completing the last team task starts a fresh linger and then hides both summary and panel.
+    f.agentTeam.set({ enabled: true, tasks: [teamTask({ status: 'completed' })] })
+    expect(JSON.stringify(f.pane()?.summary)).toContain('✓')
+    expect(JSON.stringify(f.pane()?.summary)).toContain('1/1')
+    await vi.advanceTimersByTimeAsync(AGENTS_DONE_LINGER_MS - 1)
+    expect(f.pane()?.summary).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.pane()?.summary).toBeNull()
+    expect(f.pane()?.node).toBeNull()
+
+    // Clearing items during linger resets cleanly, and reconnect/dispose drops pending linger timers.
+    f.setChildren(known({ a: { state: 'running' } }))
+    f.setChildren(known({ a: { state: 'settled', failed: false } }))
+    expect(vi.getTimerCount()).toBe(1)
+    f.reconnect()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(f.pane()?.summary).toBeNull()
+
+    f.spawn([call('a', 'Explore', {})])
+    f.setChildren(known({ a: { state: 'running' } }))
+    f.setChildren(known({ a: { state: 'settled', failed: false } }))
+    expect(vi.getTimerCount()).toBe(1)
+    f.stop()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('reads the tree once on entry, and polls at one a second only while it is entered with a live member', async () => {

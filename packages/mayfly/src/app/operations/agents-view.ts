@@ -16,9 +16,11 @@ import type { RemoteFeatureContext } from '../features.ts'
 import { isRemoteHostConnected, RemoteFeatureLifecycle } from '../features/lifecycle.ts'
 import {
   agentMembers,
+  agentsActive,
   agentsLive,
   agentsPanel,
   agentsSummary,
+  AGENTS_DONE_LINGER_MS,
   AGENTS_VIEW_INTERRUPT_ID,
   AGENTS_VIEW_LIST_ID,
   AGENTS_VIEW_STOP_ID,
@@ -59,6 +61,9 @@ class RemoteAgentsViewController {
   private members: readonly AgentMember[] = []
   private tree: readonly MayflySubagentTreeEntry[] = []
   private timer: ReturnType<typeof setInterval> | undefined
+  private doneTimer: ReturnType<typeof setTimeout> | undefined
+  private tracking = false
+  private lingering = false
   private readingGeneration: number | undefined
   private entered = false
   private disposed = false
@@ -85,6 +90,7 @@ class RemoteAgentsViewController {
     this.offViews()
     this.offLocale()
     this.stopPolling()
+    this.stopDoneTimer()
     this.pane.dispose()
   }
 
@@ -97,6 +103,9 @@ class RemoteAgentsViewController {
     this.reads.abort()
     this.reads = new AbortController()
     this.releaseProjections()
+    this.stopDoneTimer()
+    this.tracking = false
+    this.lingering = false
     this.calls = []
     this.team = undefined
     this.tree = []
@@ -140,6 +149,11 @@ class RemoteAgentsViewController {
     this.timer = undefined
   }
 
+  private stopDoneTimer(): void {
+    if (this.doneTimer !== undefined) clearTimeout(this.doneTimer)
+    this.doneTimer = undefined
+  }
+
   /** One read of the tree, kept for the figures. A failed read keeps the last one: the rows still have their members. */
   private async read(): Promise<void> {
     const generation = this.lifecycle.currentGeneration()
@@ -162,8 +176,32 @@ class RemoteAgentsViewController {
   private readonly publish = (): void => {
     if (this.disposed) return
     this.members = agentMembers(this.calls, this.seam.children())
-    this.pane.setSummary(agentsSummary(this.members, this.t, this.team))
-    this.pane.set(agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT))
+    const active = agentsActive(this.members, this.team)
+    const hasItems = this.members.length > 0 || (this.team?.tasks.length ?? 0) > 0
+    if (active) {
+      this.tracking = true
+      this.lingering = false
+      this.stopDoneTimer()
+    } else if (hasItems && this.tracking) {
+      this.tracking = false
+      this.lingering = true
+      const generation = this.lifecycle.currentGeneration()
+      this.stopDoneTimer()
+      this.doneTimer = setTimeout(() => {
+        this.doneTimer = undefined
+        if (this.disposed || !this.lifecycle.owns(generation)) return
+        this.lingering = false
+        this.publish()
+      }, AGENTS_DONE_LINGER_MS)
+      this.doneTimer.unref()
+    } else if (!hasItems) {
+      this.tracking = false
+      this.lingering = false
+      this.stopDoneTimer()
+    }
+    const visible = active || this.lingering
+    this.pane.setSummary(visible ? agentsSummary(this.members, this.t, this.team) : null)
+    this.pane.set(visible ? agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT) : null)
     this.syncPolling()
   }
 

@@ -25,6 +25,8 @@ export const AGENTS_VIEW_INTERRUPT_ID = 'agents-view-interrupt'
 export const AGENTS_VIEW_STOP_ID = 'agents-view-stop'
 /** The open `/team` action of the panel, shown while team mode is enabled or shared tasks exist. */
 export const AGENTS_VIEW_TEAM_ID = 'agents-view-team'
+/** How long the settled Agents summary and panel linger before leaving the status row. */
+export const AGENTS_DONE_LINGER_MS = 5_000
 
 type ChildEntry = Extract<MayflySubagentTreeEntry, { readonly kind: 'child' }>
 
@@ -69,6 +71,13 @@ const isLive = (member: AgentMember): boolean => member.state === 'running'
 /** Whether any member still works. */
 export function agentsLive(members: readonly AgentMember[]): boolean {
   return members.some(isLive)
+}
+
+/** Whether the Agents view still has live subagents, unfinished Team tasks, or a Team load failure. */
+export function agentsActive(members: readonly AgentMember[], team?: TeamProjection | undefined): boolean {
+  return agentsLive(members)
+    || team?.failure !== undefined
+    || team?.tasks.some(task => task.status !== 'completed') === true
 }
 
 function summaryMark(members: readonly AgentMember[], team: TeamProjection | undefined): MayflyInlineSpan {
