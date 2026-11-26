@@ -25,6 +25,8 @@ export interface SessionListFacts {
   readonly archived: boolean
   readonly current: boolean
   readonly reminders: boolean
+  /** In the Host's registry-global pin set (archived sessions are never shown pinned). */
+  readonly pinned?: boolean
   /** The stored log predates the current Session format; absent reads as false. */
   readonly migrationRequired?: boolean
   readonly parentId?: string
@@ -88,14 +90,23 @@ export function sessionLabel(facts: SessionListFacts, t: MayflyTranslate): strin
  * @param showCwd - include the path span (off inside one workspace).
  * @returns the list item.
  */
-export function sessionListItem(facts: SessionListFacts, now: number, home: string, t: MayflyTranslate, showCwd = true): MayflyListItem {
+export function sessionListItem(
+  facts: SessionListFacts,
+  now: number,
+  home: string,
+  t: MayflyTranslate,
+  showCwd = true,
+  unavailable?: Readonly<Record<string, string>>,
+): MayflyListItem {
   const tokens = facts.tokens === undefined ? 0 : totalTokens(facts.tokens)
   const cells: MayflyListCell[] = [
     { spans: tokens > 0 ? [{ text: `${formatTokens(tokens)} tok` }] : [], align: 'right', shed: 1 },
     { spans: facts.lastActiveAt === undefined ? [] : [{ text: formatAgo(now - facts.lastActiveAt, t), tone: 'muted' }], align: 'right', shed: 2 },
     ...showCwd ? [{ spans: facts.cwd === undefined ? [] : [{ text: shortenCwd(facts.cwd, home), tone: 'muted' as const }], max: 48, shed: 3 }] : [],
   ]
+  const pinned = facts.pinned === true && !facts.archived
   const badges = [
+    ...(pinned ? [t('pinned')] : []),
     ...(facts.running ? [t('running')] : []),
     ...(facts.migrationRequired ? [t('migration required')] : []),
     ...(facts.archived ? [t('archived')] : []),
@@ -105,11 +116,13 @@ export function sessionListItem(facts: SessionListFacts, now: number, home: stri
   return {
     id: facts.id,
     label,
+    ...(pinned ? { labelSpans: [{ text: '★ ', tone: 'accent' as const }, { text: label }] } : {}),
     cells,
-    searchText: `${label} ${facts.id} ${facts.cwd ?? ''}`,
+    searchText: `${label} ${facts.id} ${facts.cwd ?? ''}${pinned ? ' pinned' : ''}`,
     ...(badges.length === 0 ? {} : { badge: badges.join(' · ') }),
     ...(facts.current ? { current: true } : {}),
     ...(facts.parentId === undefined ? {} : { parentId: facts.parentId }),
+    ...(unavailable === undefined || Object.keys(unavailable).length === 0 ? {} : { unavailableActions: unavailable }),
   }
 }
 
@@ -127,8 +140,10 @@ function field(label: string, value: string, tone: MayflyTone = 'default'): Mayf
  */
 export function sessionDetailNode(facts: SessionListFacts, now: number, t: MayflyTranslate): MayflyUiNode {
   const unknown = '—'
+  const pinned = facts.pinned === true && !facts.archived
   const status = [
     t(facts.running ? 'running' : 'inactive'),
+    ...(pinned ? [t('pinned')] : []),
     ...(facts.migrationRequired ? [t('migration required')] : []),
     ...(facts.archived ? [t('archived')] : []),
     ...(facts.current ? [t('current')] : []),
