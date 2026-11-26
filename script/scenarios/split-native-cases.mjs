@@ -57,7 +57,7 @@ export const SPLIT_AGENTS_STEPS = Object.freeze([
   { step: 'until', text: 'Ask anything' }, ...send('Prepare a completed native turn before creating descendants'),
   { step: 'until', text: 'the model is a stub' }, ...send('native:agents:tree'),
   { step: 'audit', event: 'agents-fixture-ready', label: 'tree' },
-  ...send('/agents stop'), { step: 'until', text: 'usage: /agents [stop <id>]' }, checkpoint('agents-parser-usage'),
+  ...send('/agents stop'), { step: 'until', text: 'usage: /agents [interrupt|stop <id>]' }, checkpoint('agents-parser-usage'),
   ...send('/agents stop missing-native-child'), { step: 'until', text: 'unknown subagent: missing-native-child' }, checkpoint('agents-parser-unknown'),
   ...send('/agents'), { step: 'until', text: 'Subagents' }, checkpoint('agents-tree'),
   { step: 'key', name: 'right' }, checkpoint('agents-expanded'),

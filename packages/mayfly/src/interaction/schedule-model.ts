@@ -470,7 +470,7 @@ function scheduleDetailBody(
       : [{ label: t('Cooldown until'), value: [{ text: formatReminderLocalTime(entry.deliveryFloorEndsAt, locale, timeZone) }] }]),
     ...(entry.lastDelivery === undefined
       ? []
-      : [{ label: t('Last delivery'), value: [{ text: `${formatReminderLocalTime(entry.lastDelivery.deliveredAt, locale, timeZone)} → ${entry.lastDelivery.targetSessionId}` }] }]),
+      : [{ label: t('Last delivery'), value: [{ text: `${formatReminderLocalTime(entry.lastDelivery.deliveredAt, locale, timeZone)} · ${entry.lastDelivery.targetSessionId}` }] }]),
   ]
   return ui.stack.column([
     ui.fields(rows),
