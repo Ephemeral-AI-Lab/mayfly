@@ -13,6 +13,7 @@ export type MayflySubagentTreeEntry = SubagentDescendantListEntry & {
   readonly settledMs?: number | undefined
   readonly activeSince?: number | undefined
   readonly streamPhase?: 'thinking' | 'composing' | undefined
+  readonly interruptBlocked?: string | undefined
   readonly stopBlocked?: string | undefined
 }
 
@@ -41,7 +42,7 @@ function agentMetricsText(
  * `stopBlocked` names why Stop cannot run for a row, so the action shows the
  * reason instead of confirming a stop that the native check would refuse.
  */
-function agentTreeItems(entries: readonly MayflySubagentTreeEntry[], now: number): readonly MayflyListItem[] {
+function agentTreeItems(entries: readonly MayflySubagentTreeEntry[], now: number, t: MayflyTranslate): readonly MayflyListItem[] {
   const ids = new Set(entries.map(entry => String(entry.id)))
   return entries.map(entry => {
     const id = String(entry.id)
@@ -53,7 +54,14 @@ function agentTreeItems(entries: readonly MayflySubagentTreeEntry[], now: number
     const label = entry.label ?? id
     const metrics = agentMetricsText(entry, now)
     const stream = entry.streamPhase === 'thinking' ? 'Thinking…' : entry.streamPhase === 'composing' ? 'Writing…' : undefined
+    const interruptBlocked = entry.activity === 'running'
+      ? entry.interruptBlocked
+      : entry.interruptBlocked ?? t('Not running; there is nothing to interrupt')
     const blocked = entry.stopBlocked
+    const unavailableActions = {
+      ...(interruptBlocked === undefined ? {} : { interrupt: interruptBlocked }),
+      ...(blocked === undefined ? {} : { stop: blocked }),
+    }
     return {
       id,
       label: `${entry.activity === 'running' ? '●' : '○'} ${label}`,
@@ -61,16 +69,17 @@ function agentTreeItems(entries: readonly MayflySubagentTreeEntry[], now: number
       searchText: `${label} ${id} ${entry.mode}`,
       ...(ids.has(parentId) ? { parentId } : {}),
       ...(entry.activity === 'running' ? { badge: 'running' } : {}),
-      ...(blocked === undefined ? {} : { unavailableActions: { stop: blocked } }),
+      ...(Object.keys(unavailableActions).length === 0 ? {} : { unavailableActions }),
     }
   })
 }
 
-/** The exact reference tree, slash filter, and selected-row stop declaration. */
+/** The exact reference tree, slash filter, and selected-row interrupt/stop declarations. */
 export function agentsPanelModel(entries: readonly MayflySubagentTreeEntry[], now: number, t: MayflyTranslate): MayflyUiNode {
   return panel({ title: t('Subagents'), escapeLabel: 'close', body: ui.stack.column([
-    ui.list({ id: 'subagents', role: 'browse', tree: true, selectedIds: [], filterable: true, filterMode: 'slash', items: agentTreeItems(entries, now) }),
+    ui.list({ id: 'subagents', role: 'browse', tree: true, selectedIds: [], filterable: true, filterMode: 'slash', items: agentTreeItems(entries, now, t) }),
     ui.actions({ id: 'subagent-actions', items: [
+      { id: 'interrupt', key: 'i', label: t('Interrupt turn'), hintLabel: t('interrupt'), hidden: true, selections: [{ pagePath: [], controlId: 'subagents' }] },
       { id: 'stop', label: t('Stop selected'), hintLabel: t('stop'), semantic: 'delete', hidden: true, intent: 'danger', confirm: { title: t('Stop selected subagent?'), detail: t('Its live Agent shuts down; the stored conversation stays browsable.'), confirmLabel: t('Stop'), tone: 'danger' }, selections: [{ pagePath: [], controlId: 'subagents' }] },
     ] }),
   ]) })

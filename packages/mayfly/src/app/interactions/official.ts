@@ -1,12 +1,11 @@
 /**
- * Client-safe official approval/question DTOs and the narrow userQuestions Remote adapter.
+ * Client-safe official approval/question DTOs and the approval waterfall adapter.
  * @module @ephemeral-ai/mayfly/app/interactions/official
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { HostClient } from '../../client/types.ts'
 
 /** Official approval request without its transport-resolved Agent Context. */
@@ -81,24 +80,6 @@ export interface RemotePendingQuestion {
 
 export interface RemoteQuestionProjection {
   readonly active: readonly RemotePendingQuestion[]
-}
-
-export interface OfficialQuestionWait extends AsyncIterable<{ readonly remainingMs: number }> {
-  dispose(): void
-}
-
-/** Exact official userQuestions methods used by Remote; no generic Remote invocation surface. */
-interface OfficialUserQuestionsRemote {
-  attachWait(sessionId: SessionId, callId: QuestionCallId, signal: AbortSignal): OfficialQuestionWait
-  answer(sessionId: SessionId, callId: QuestionCallId, answer: QuestionAnswer): Promise<
-    | { readonly ok: true, readonly value: boolean }
-    | { readonly ok: false, readonly error: { readonly message: string } }
-  >
-}
-
-/** Read the official namespace omitted by the nested lock's ClientRemote declarations. */
-export function officialUserQuestions(client: HostClient): OfficialUserQuestionsRemote {
-  return (client.remote as HostClient['remote'] & { readonly userQuestions: OfficialUserQuestionsRemote }).userQuestions
 }
 
 /** Subscribe to the official approval waterfall key missing from the nested handoff declarations. */

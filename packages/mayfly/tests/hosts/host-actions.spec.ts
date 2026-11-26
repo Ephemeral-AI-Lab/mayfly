@@ -261,6 +261,7 @@ describe('HostActions', () => {
     expect(() => actions.retain(sessionRef(host))).toThrow(HostNotAttachedError)
     expect(() => actions.create(host)).toThrow(HostNotAttachedError)
     expect(() => actions.prompt(sessionRef(host), promptInput())).toThrow(HostNotAttachedError)
+    expect(() => actions.interruptSubagent(host, sessionId('child'))).toThrow(HostNotAttachedError)
     await expect(actions.select(sessionRef(host))).rejects.toBeInstanceOf(HostNotAttachedError)
 
     const fixture = makeSession(sessionId('shared'))
@@ -322,8 +323,10 @@ describe('HostActions', () => {
     const goals = Object.fromEntries(['get', 'create', 'edit', 'pause', 'resume', 'complete', 'clear'].map(name => [name, vi.fn(async (..._args: unknown[]) => ({ ok: true, value: name }))]))
     const skills = { list: vi.fn(async (..._args: unknown[]) => ({ ok: true, value: [] })) }
     const fileReferences = { list: vi.fn(async (..._args: unknown[]) => ({ ok: true, value: [] })) }
+    const sessionReferenceResolver = { candidates: vi.fn(async (..._args: unknown[]) => ({ ok: true, value: [] })) }
+    const subagents = { interruptByUser: vi.fn(async (..._args: unknown[]) => ({ ok: true, value: { accepted: true as const } })) }
     const selectModel = vi.fn(async (..._args: unknown[]) => ({ ok: true, value: { accepted: true } }))
-    Object.assign(client.client.remote, { goals, skills, fileReferences })
+    Object.assign(client.client.remote, { goals, skills, fileReferences, sessionReferenceResolver, subagents })
     Object.assign(client.client.remote.session, { selectModel })
     const goal: GoalRef = { id: 'goal' as GoalRef['id'], revision: 3 }
     await actions.goal(ref)
@@ -339,6 +342,10 @@ describe('HostActions', () => {
     expect(skills.list).toHaveBeenCalledWith({ sessionId: 'shared' }, signal)
     await actions.listFileReferences(ref, 'src/', signal)
     expect(fileReferences.list).toHaveBeenCalledWith('shared', 'src/', signal)
+    await actions.listSessionReferences(ref, 'auth', signal)
+    expect(sessionReferenceResolver.candidates).toHaveBeenCalledWith('shared', 'auth', signal)
+    await actions.interruptSubagent(host, sessionId('child'))
+    expect(subagents.interruptByUser).toHaveBeenCalledWith('child')
     await actions.selectModel(ref, { provider: 'native', model: 'model', reasoningEffort: 'high' })
     expect(selectModel).toHaveBeenCalledWith({ sessionId: 'shared', provider: 'native', model: 'model', reasoningEffort: 'high' })
     expect(client.references.every(reference => vi.mocked(reference.release).mock.calls.length === 1)).toBe(true)

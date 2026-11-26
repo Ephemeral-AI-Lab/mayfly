@@ -11,7 +11,8 @@ afterEach(() => { for (const owner of owners.splice(0)) owner.dispose() })
 async function fixture() {
   const host = wire('autocomplete')
   const listFiles = vi.fn(async (_sessionId: SessionId, _query: string, _signal: AbortSignal): Promise<unknown> => ({ ok: true, value: [{ kind: 'file', path: 'src/index.ts' }, { kind: 'directory', path: 'my files' }, { kind: 'file', path: 'line\nbreak' }] }))
-  Object.assign(host.selected.client.remote, { fileReferences: { list: listFiles } })
+  const listSessions = vi.fn(async (_sessionId: SessionId, _query: string, _signal?: AbortSignal): Promise<unknown> => ({ ok: true, value: [] }))
+  Object.assign(host.selected.client.remote, { fileReferences: { list: listFiles }, sessionReferenceResolver: { candidates: listSessions } })
   let selected: EditorFeatureSession | undefined = host.selected
   let bash = false
   const f = submissionFixture(selected)
@@ -23,7 +24,7 @@ async function fixture() {
   owners.push(autocomplete)
   const provider = autocomplete.source()
   const suggest = (line: string, signal = new AbortController().signal) => provider.getSuggestions([line], 0, line.length, { signal })
-  return { ...f, host, listFiles, autocomplete, provider, notice, suggest, beginWait,
+  return { ...f, host, listFiles, listSessions, autocomplete, provider, notice, suggest, beginWait,
     select(next: EditorFeatureSession | undefined) { selected = next; f.select(next) },
     shell(value: boolean) { bash = value },
   }
@@ -70,12 +71,59 @@ describe('editor autocomplete', () => {
     expect(await f.suggest('@missing')).toBeNull()
     expect(f.notice.set).toHaveBeenLastCalledWith('no matching files under the session cwd')
     f.listFiles.mockResolvedValueOnce(denied('no file access'))
+    f.listSessions.mockResolvedValueOnce(denied('no session access'))
     expect(await f.suggest('@private')).toBeNull()
     f.listFiles.mockRejectedValueOnce(new Error('Host offline'))
+    f.listSessions.mockRejectedValueOnce(new Error('Host offline'))
     expect(await f.suggest('@offline')).toBeNull()
     expect(await f.suggest('@cancelled', AbortSignal.abort())).toBeNull()
     expect(f.notice.set).toHaveBeenCalledOnce()
     expect(f.beginWait.mock.results.every(result => result.value.mock.calls.length === 1)).toBe(true)
+  })
+
+  it('merges sessionReferenceResolver candidates in parallel, survives partial failures, skips quoted queries, and inserts mention verbatim', async () => {
+    const f = await fixture()
+    const candidate = {
+      sessionId: SessionId('prior'),
+      label: 'Design review',
+      displayTitle: 'architect',
+      cwd: '/tmp/other-work',
+      sameWorkspace: false,
+      createdAt: 100,
+      mention: '@[architect](dsh-session:cHJpb3I)',
+    }
+    f.listSessions.mockResolvedValueOnce({ ok: true, value: [candidate] })
+    const merged = await f.suggest('check @des')
+    expect(f.listSessions).toHaveBeenCalledWith(f.host.selected.ref.sessionId, 'des', expect.any(AbortSignal))
+    expect(merged?.items).toContainEqual({
+      value: '@[architect](dsh-session:cHJpb3I)',
+      label: 'Design review · architect',
+      description: 'session · /tmp/other-work',
+    })
+    const sessionItem = merged!.items.find(item => item.value === candidate.mention)!
+    expect(f.provider.applyCompletion(['check @des'], 0, 10, sessionItem, '@des')).toEqual({
+      lines: ['check @[architect](dsh-session:cHJpb3I) '],
+      cursorLine: 0,
+      cursorCol: 40,
+    })
+    f.autocomplete.acceptDirectory(sessionItem.value)
+    expect(f.autocomplete.tokenSpans('check @[architect](dsh-session:cHJpb3I) ')).toEqual([])
+
+    // Quoted path queries never call sessionReferenceResolver; surviving session candidates still appear when fileReferences fails.
+    f.listSessions.mockClear()
+    await f.suggest('read @"src')
+    expect(f.listSessions).not.toHaveBeenCalled()
+
+    f.listFiles.mockRejectedValueOnce(new Error('file index down'))
+    f.listSessions.mockResolvedValueOnce({ ok: true, value: [candidate] })
+    expect(await f.suggest('@des')).toEqual({
+      prefix: '@des',
+      items: [sessionItem],
+    })
+
+    // Unmounted sessionReferenceResolver degrades cleanly to file candidates.
+    Reflect.deleteProperty(f.host.selected.client.remote, 'sessionReferenceResolver')
+    expect(await f.suggest('@src')).toMatchObject({ prefix: '@src' })
   })
 
   it.each(['new query', 'edit', 'dispose', 'Host', 'Session', 'generation'] as const)('drops a late file catalog after %s', async transition => {

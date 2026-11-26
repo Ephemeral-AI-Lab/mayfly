@@ -12,7 +12,7 @@ import type { MayflySubagentTreeEntry } from '../../hosts/host-contract.ts'
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import type { RemoteFeatureContext } from '../features.ts'
 import { isRemoteHostConnected, RemoteFeatureLifecycle } from '../features/lifecycle.ts'
-import { agentMembers, agentsLive, agentsPanel, agentsSummary, AGENTS_VIEW_LIST_ID, AGENTS_VIEW_STOP_ID, type AgentMember } from '../panels/agents.ts'
+import { agentMembers, agentsLive, agentsPanel, agentsSummary, AGENTS_VIEW_INTERRUPT_ID, AGENTS_VIEW_LIST_ID, AGENTS_VIEW_STOP_ID, type AgentMember } from '../panels/agents.ts'
 
 const VIEW_ID = 'mayfly.view.agents'
 const POLL_MS = 1_000
@@ -23,6 +23,7 @@ type StopBlocked = NonNullable<Extract<MayflySubagentTreeEntry, { readonly kind:
 export interface AgentsViewSeam {
   /** The native tree, absent when no Session is selected. */
   tree(signal: AbortSignal): Promise<readonly MayflySubagentTreeEntry[] | undefined>
+  interrupt(id: string, signal: AbortSignal): Promise<MayflyUiActionReply>
   stop(id: string, signal: AbortSignal): Promise<MayflyUiActionReply>
   open(id: string, signal: AbortSignal): Promise<MayflyUiActionReply>
   blocked(reason: StopBlocked): string
@@ -148,10 +149,14 @@ class RemoteAgentsViewController {
       if (reply.kind === 'completed') this.options.screen.leaveViews()
       return reply
     }
-    if (event.kind !== 'activate' || event.actionId !== AGENTS_VIEW_STOP_ID) return { kind: 'completed' }
+    if (event.kind !== 'activate' || (event.actionId !== AGENTS_VIEW_STOP_ID && event.actionId !== AGENTS_VIEW_INTERRUPT_ID)) {
+      return { kind: 'completed' }
+    }
     const id = event.inputs?.selections?.find(selection => selection.controlId === AGENTS_VIEW_LIST_ID)?.selectedIds[0]
     if (id === undefined) return { kind: 'completed' }
-    const reply = await this.seam.stop(id, context.signal)
+    const reply = event.actionId === AGENTS_VIEW_INTERRUPT_ID
+      ? await this.seam.interrupt(id, context.signal)
+      : await this.seam.stop(id, context.signal)
     if (reply.kind === 'completed') void this.read()
     return reply
   }

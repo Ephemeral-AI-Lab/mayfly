@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MayflyUiActionEvent, MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
 import type { MayflySubagentTreeEntry } from '../../src/hosts/host-contract.ts'
 import { mountAgentsView, type AgentsViewSeam } from '../../src/app/operations/agents-view.ts'
-import { agentMembers, agentsLive, agentsPanel, agentsSummary, AGENTS_VIEW_LIST_ID, AGENTS_VIEW_STOP_ID, type AgentMember } from '../../src/app/panels/agents.ts'
+import { agentMembers, agentsLive, agentsPanel, agentsSummary, AGENTS_VIEW_INTERRUPT_ID, AGENTS_VIEW_LIST_ID, AGENTS_VIEW_STOP_ID, type AgentMember } from '../../src/app/panels/agents.ts'
 import { interpolateLocaleMessage as t } from '../../src/frontend/locale.ts'
 import type { SpawnedChildren } from '../../src/transcript/tool-calls.ts'
 import { taskFixture, tick } from './task-feature-fixture.ts'
@@ -109,9 +109,10 @@ describe('the Agents item and panel', () => {
     expect(items.find(item => item['id'] === 'l')).not.toHaveProperty('disabled')
   })
 
-  it('names the reason a row cannot stop', () => {
-    const node = agentsPanel([member()], [], () => 'Not live', NOW, t)
-    expect(text(node)).toContain(`"unavailableActions":{"${AGENTS_VIEW_STOP_ID}":"Not live"}`)
+  it('names the reason a row cannot stop or interrupt', () => {
+    const node = agentsPanel([member(), member({ callId: 'done', childId: 'done', state: 'completed', endedAt: NOW })], [], (_entry, m) => m.state === 'running' ? undefined : 'Not live', NOW, t)
+    expect(text(node)).toContain(`"unavailableActions":{"${AGENTS_VIEW_INTERRUPT_ID}":"Not running; there is nothing to interrupt","${AGENTS_VIEW_STOP_ID}":"Not live"}`)
+    expect(text(node)).toContain(`"id":"${AGENTS_VIEW_INTERRUPT_ID}","key":"i"`)
   })
 })
 
@@ -127,6 +128,7 @@ async function fixture(selected = true) {
   let children: SpawnedChildren | undefined
   const seam = {
     tree: vi.fn(async (_signal: AbortSignal): Promise<readonly MayflySubagentTreeEntry[] | undefined> => [child('child-a', { outputTokens: 2_000 })]),
+    interrupt: vi.fn(async (_id: string, _signal: AbortSignal) => ({ kind: 'completed' as const })),
     stop: vi.fn(async (_id: string, _signal: AbortSignal) => ({ kind: 'completed' as const })),
     open: vi.fn(async (_id: string, _signal: AbortSignal) => ({ kind: 'completed' as const })),
     blocked: vi.fn((reason: string) => `blocked: ${reason}`),
@@ -142,6 +144,7 @@ async function fixture(selected = true) {
   return { ...f, views, leaveViews, seam, stop, pane, spawn, enter, act, childListeners,
     setChildren: (next: SpawnedChildren | undefined) => { children = next; for (const listener of childListeners) listener() } }
 }
+const interruptEvent = (id?: string): MayflyUiActionEvent => ({ kind: 'activate', controlId: 'agents-view-actions', actionId: AGENTS_VIEW_INTERRUPT_ID, pagePath: [], ...id === undefined ? {} : { inputs: { actionId: AGENTS_VIEW_INTERRUPT_ID, draftRevision: 0, forms: [], selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID, selectedIds: [id] }] } } } as unknown as MayflyUiActionEvent)
 const stopEvent = (id?: string): MayflyUiActionEvent => ({ kind: 'activate', controlId: 'agents-view-actions', actionId: AGENTS_VIEW_STOP_ID, pagePath: [], ...id === undefined ? {} : { inputs: { actionId: AGENTS_VIEW_STOP_ID, draftRevision: 0, forms: [], selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID, selectedIds: [id] }] } } } as unknown as MayflyUiActionEvent)
 const accept = (controlId: string, selectedIds: readonly string[]): MayflyUiActionEvent => ({ kind: 'selection-accept', pagePath: [], controlId, selectedIds } as unknown as MayflyUiActionEvent)
 
@@ -255,14 +258,22 @@ describe('the Agents view owner', () => {
     await expect(f.act(accept(AGENTS_VIEW_LIST_ID, []))).resolves.toEqual({ kind: 'completed' })
     await expect(f.act(accept('other', ['child-a']))).resolves.toEqual({ kind: 'completed' })
     await expect(f.act({ kind: 'activate', controlId: 'x', actionId: 'other', pagePath: [] } as never)).resolves.toEqual({ kind: 'completed' })
+    await expect(f.act(interruptEvent())).resolves.toEqual({ kind: 'completed' })
+    expect(f.seam.interrupt).not.toHaveBeenCalled()
+    await expect(f.act(interruptEvent('child-a'))).resolves.toEqual({ kind: 'completed' })
+    expect(f.seam.interrupt).toHaveBeenCalledWith('child-a', expect.any(AbortSignal))
+    expect(f.seam.tree).toHaveBeenCalledOnce()
+    f.seam.interrupt.mockResolvedValueOnce({ kind: 'failed', message: 'busy' } as never)
+    await expect(f.act(interruptEvent('child-a'))).resolves.toEqual({ kind: 'failed', message: 'busy' })
+    expect(f.seam.tree).toHaveBeenCalledOnce()
     await expect(f.act(stopEvent())).resolves.toEqual({ kind: 'completed' })
     expect(f.seam.stop).not.toHaveBeenCalled()
     await expect(f.act(stopEvent('child-a'))).resolves.toEqual({ kind: 'completed' })
     expect(f.seam.stop).toHaveBeenCalledWith('child-a', expect.any(AbortSignal))
-    expect(f.seam.tree).toHaveBeenCalledOnce()
+    expect(f.seam.tree).toHaveBeenCalledTimes(2)
     f.seam.stop.mockResolvedValueOnce({ kind: 'failed', message: 'no' } as never)
     await expect(f.act(stopEvent('child-a'))).resolves.toEqual({ kind: 'failed', message: 'no' })
-    expect(f.seam.tree).toHaveBeenCalledOnce()
+    expect(f.seam.tree).toHaveBeenCalledTimes(2)
     expect(f.seam.open).toHaveBeenCalledTimes(2)
   })
 

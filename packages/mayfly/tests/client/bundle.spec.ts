@@ -47,11 +47,34 @@ beforeEach(() => {
 })
 
 describe('loadClientPlugins', () => {
-  it('materializes all four official handoffs with their declared externals', async () => {
-    register(() => ({ inject: [], apply: () => {} }))
+  it('materializes all four official handoffs with their declared externals and mounts remoteAccess', async () => {
+    const disposeRemotes = vi.fn()
+    register(() => ({ inject: [], apply: () => disposeRemotes }))
     const plugins = await loadClientPlugins()
     expect(Object.keys(plugins)).toEqual(['remotes', 'fileUpload', 'sessions', 'workspaces'])
-    for (const plugin of Object.values(plugins)) expect(plugin.inject).toEqual([])
+    expect(plugins.remotes.inject).toEqual(['remote'])
+    for (const plugin of [plugins.fileUpload, plugins.sessions, plugins.workspaces]) expect(plugin.inject).toEqual([])
+
+    const unmount = vi.fn()
+    const mount = vi.fn(async () => unmount)
+    const dispose = await plugins.remotes.apply({ remote: { $mount: mount } } as never) as () => Promise<void>
+    expect(mount).toHaveBeenCalledOnce()
+    await dispose()
+    expect(unmount).toHaveBeenCalledOnce()
+    expect(disposeRemotes).toHaveBeenCalledOnce()
+
+    // Also handles a handoff returning void and rolls back when $mount fails.
+    register(() => ({ inject: ['remote'], apply: () => undefined }))
+    const voidPlugins = await loadClientPlugins()
+    const voidDispose = await voidPlugins.remotes.apply({ remote: { $mount: mount } } as never) as () => Promise<void>
+    await voidDispose()
+
+    const rollbackRemotes = vi.fn()
+    register(() => ({ inject: [], apply: () => rollbackRemotes }))
+    const failingPlugins = await loadClientPlugins()
+    mount.mockRejectedValueOnce(new Error('mount failed'))
+    await expect(failingPlugins.remotes.apply({ remote: { $mount: mount } } as never)).rejects.toThrow('mount failed')
+    expect(rollbackRemotes).toHaveBeenCalledOnce()
   })
 
   it('rejects a missing or mismatched registration', async () => {
