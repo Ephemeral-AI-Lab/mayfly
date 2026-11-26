@@ -63,8 +63,6 @@ const TEAM_ZH: Readonly<Record<string, string>> = {
   'open owner': '打开负责人',
   'No owner yet': '尚无负责人',
   'no session is live yet': '尚无运行中的会话',
-  'team': '团队',
-  'tasks': '任务',
   'Open /team': '打开 /team',
   'open /team': '打开 /team',
   'on': '开',

@@ -269,7 +269,16 @@ describe('RemoteScheduleController integration', () => {
     f.emit('schedule/changed')
     await tick()
 
+    expect(JSON.stringify(f.viewPane()?.summary)).toContain('tasks ')
+    expect(JSON.stringify(f.viewPane()?.summary)).not.toContain('schedule')
     expect(JSON.stringify(f.viewPane()?.summary)).toContain('1')
+    f.ctx.mayflyLocale.setPreference('zh')
+    f.emit('schedule/changed')
+    await tick()
+    expect(JSON.stringify(f.viewPane()?.summary)).toContain('定时任务 ')
+    f.ctx.mayflyLocale.setPreference('en')
+    f.emit('schedule/changed')
+    await tick()
     expect(JSON.stringify(f.viewPane()?.node)).toContain('Session reminder')
     expect(JSON.stringify(f.viewPane()?.node)).not.toContain('Other session')
 

@@ -98,9 +98,11 @@ describe('schedule presentation and locale', () => {
     const t = mountScheduleLocale(ctx)
     ctx.mayflyLocale.setPreference('zh')
     expect(t('This session')).toBe('当前会话')
+    expect(t('tasks')).toBe('定时任务')
     expect(t('Every {value} {unit}', { value: 5, unit: t('minutes') })).toBe('每5分钟一次')
     ctx.mayflyLocale.setPreference('en')
     expect(t('This session')).toBe('This session')
+    expect(t('tasks')).toBe('tasks')
     await front.dispose()
     await ui.dispose()
     await ctx.fiber.dispose()
@@ -217,6 +219,8 @@ describe('schedule presentation and locale', () => {
     ]
     expect(scheduleViewSummary([], translate)).toBeNull()
     expect(scheduleViewPanel([], now, translate)).toBeNull()
+    expect(JSON.stringify(scheduleViewSummary(reminders, translate))).toContain('tasks ')
+    expect(JSON.stringify(scheduleViewSummary(reminders, translate))).not.toContain('schedule')
     expect(JSON.stringify(scheduleViewSummary(reminders, translate))).toContain('3')
     const viewPanel = scheduleViewPanel(reminders, now, translate)!
     fits(viewPanel)

@@ -162,7 +162,7 @@ class RemoteAgentsViewController {
   private readonly publish = (): void => {
     if (this.disposed) return
     this.members = agentMembers(this.calls, this.seam.children())
-    this.pane.setSummary(agentsSummary(this.members, this.t, this.team, this.teamT))
+    this.pane.setSummary(agentsSummary(this.members, this.t, this.team))
     this.pane.set(agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT))
     this.syncPolling()
   }

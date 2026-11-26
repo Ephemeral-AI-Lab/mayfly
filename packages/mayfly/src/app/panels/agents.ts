@@ -81,52 +81,33 @@ function summaryMark(members: readonly AgentMember[], team: TeamProjection | und
   if (members.some(member => member.state === 'failed')) {
     return { text: '✕', tone: 'danger' }
   }
-  const tasks = team?.tasks ?? []
-  if (tasks.length > 0 && tasks.some(task => task.status !== 'completed')) {
+  if (team?.tasks.some(task => task.status !== 'completed') === true) {
     return { text: '○', tone: 'muted' }
   }
   return { text: '✓', tone: 'success' }
 }
 
 /**
- * The item in the status row: `● agents 1/3`, or `● tasks 2/5 · agents 1/3` when shared team tasks exist.
+ * The item in the status row: `● agents 1/3`, or `● agents` / `○ agents` / `⚠ agents` before any subagent is spawned.
  * @param members - the subagent members.
  * @param t - the agents translator.
  * @param team - optional saved `agentTeam` projection.
- * @param teamT - optional team translator (defaults to `t`).
  * @returns the summary, absent with no members, tasks, or load failure.
  */
 export function agentsSummary(
   members: readonly AgentMember[],
   t: MayflyTranslate,
   team?: TeamProjection | undefined,
-  teamT: MayflyTranslate = t,
 ): MayflyPaneSummary | null {
-  const tasks = team?.tasks ?? []
-  const hasTasks = tasks.length > 0
+  const hasTasks = (team?.tasks.length ?? 0) > 0
   const hasFailure = team?.failure !== undefined
   if (members.length === 0 && !hasTasks && !hasFailure) return null
   const mark = summaryMark(members, team)
-  const settled = members.filter(member => !isLive(member)).length
-  if (!hasTasks) {
-    if (members.length > 0) return { node: remoteItemSummary(mark, t('agents'), settled, members.length) }
-    return { node: ui.richText([mark, { text: ' ' }, { text: teamT('team'), tone: 'muted' }]) }
+  if (members.length > 0) {
+    const settled = members.filter(member => !isLive(member)).length
+    return { node: remoteItemSummary(mark, t('agents'), settled, members.length) }
   }
-  const completed = tasks.filter(task => task.status === 'completed').length
-  if (members.length === 0) {
-    return { node: remoteItemSummary(mark, teamT('tasks'), completed, tasks.length) }
-  }
-  return {
-    node: ui.richText([
-      mark,
-      { text: ' ' },
-      { text: `${teamT('tasks')} `, tone: 'muted' },
-      { text: `${String(completed)}/${String(tasks.length)}` },
-      { text: ' · ', tone: 'muted' },
-      { text: `${t('agents')} `, tone: 'muted' },
-      { text: `${String(settled)}/${String(members.length)}` },
-    ]),
-  }
+  return { node: ui.richText([mark, { text: ' ' }, { text: t('agents'), tone: 'muted' }]) }
 }
 
 const MARKS: Readonly<Record<AgentMember['state'], MayflyInlineSpan>> = {
@@ -208,9 +189,16 @@ function taskRow(task: TeamTaskView, t: MayflyTranslate, teamT: MayflyTranslate)
   }
 }
 
+function taskPriority(task: TeamTaskView): number {
+  if (task.status === 'in_progress') return 0
+  if (task.status === 'pending') return task.ready && task.blockedBy.length === 0 ? 1 : 2
+  return 3
+}
+
 /**
- * The unified Agents/Team panel: shared team tasks on top (when present), then every subagent below (live first, then
- * finished, each in spawn order). Without shared tasks, subagents render ungrouped just as before.
+ * The unified Agents/Team panel: shared team tasks prioritized on top (`in_progress`, then `pending` ready before
+ * blocked, then `completed`), followed by subagents below (live first, then finished, each in spawn order). Without
+ * shared tasks, subagents render ungrouped just as before.
  * @param members - the subagent members.
  * @param tree - the last read of the native tree, for the figures.
  * @param blockedText - why the native stop would refuse a row, translated.
@@ -235,10 +223,11 @@ export function agentsPanel(
   if (members.length === 0 && !hasTasks && !hasFailure) return null
   const byId = new Map(tree.flatMap(entry => entry.kind === 'child' ? [[String(entry.id), entry] as const] : []))
   const entryOf = (member: AgentMember): ChildEntry | undefined => member.childId === undefined ? undefined : byId.get(member.childId)
+  const orderedTasks = [...tasks].sort((left, right) => taskPriority(left) - taskPriority(right))
   const ordered = [...members.filter(isLive), ...members.filter(member => !isLive(member))]
   const agentGroup = hasTasks ? t('Subagents') : undefined
   const items: MayflyListItem[] = [
-    ...tasks.map(task => taskRow(task, t, teamT)),
+    ...orderedTasks.map(task => taskRow(task, t, teamT)),
     ...ordered.map(member => rowOf(member, entryOf(member), blockedText(entryOf(member), member), now, t, agentGroup)),
   ]
   const showTeamAction = team !== undefined && (team.enabled || hasTasks || hasFailure)

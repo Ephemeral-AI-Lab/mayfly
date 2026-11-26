@@ -108,10 +108,14 @@ export function mountRemoteConfigurationComposition(
       },
     }),
     base.commands.register({
-      name: 'permissions', scope: 'sessionless',
+      name: 'permissions', scope: 'sessionless', aliases: ['permission'],
       description: 'Choose the permission preset',
-      execute: async (_rawInput, signal) => {
-        await features.permissions.open(signal)
+      input: { hint: '[<preset>]' },
+      execute: async (rawInput, signal) => {
+        if (signal.aborted) return
+        const preset = rawInput.trim()
+        if (preset === '') { await features.permissions.open(signal); return }
+        await features.permissions.apply(preset, signal)
       },
     }),
     base.commands.register({

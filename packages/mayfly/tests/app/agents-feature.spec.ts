@@ -141,54 +141,95 @@ describe('the Agents item and panel', () => {
     expect(text(node)).toContain(`"id":"${AGENTS_VIEW_INTERRUPT_ID}","key":"i"`)
   })
 
-  it('merges shared Team tasks above subagents in the unified panel and summary', () => {
+  it('keeps an agents-only summary pill and prioritizes shared Team tasks by status above subagents', () => {
     expect(agentsSummary([], t, { enabled: true, tasks: [] })).toBeNull()
     expect(agentsPanel([], [], none, NOW, t, { enabled: true, tasks: [] })).toBeNull()
 
     const warnSummary = agentsSummary([], t, { enabled: true, tasks: [], failure: 'corrupt' })
     expect(text(warnSummary)).toContain('⚠')
-    expect(text(warnSummary)).toContain('team')
+    expect(text(warnSummary)).toContain('agents')
+    expect(text(warnSummary)).not.toContain('team')
+    expect(text(warnSummary)).not.toContain('tasks')
+    expect(text(warnSummary)).not.toContain('0/0')
     const failPanel = agentsPanel([], [], none, NOW, t, { enabled: true, tasks: [], failure: 'corrupt' })
     expect(text(failPanel)).toContain('Team state failed to load: corrupt')
     expect(text(failPanel)).toContain(AGENTS_VIEW_TEAM_ID)
 
     const idleTasksOnly = agentsSummary([], t, { enabled: true, tasks: [teamTask()] })
     expect(text(idleTasksOnly)).toContain('○')
-    expect(text(idleTasksOnly)).toContain('tasks ')
-    expect(text(idleTasksOnly)).toContain('0/1')
+    expect(text(idleTasksOnly)).toContain('agents')
+    expect(text(idleTasksOnly)).not.toContain('tasks')
+    expect(text(idleTasksOnly)).not.toContain('0/0')
+    expect(text(idleTasksOnly)).not.toContain('0/1')
+
+    const activeTasksOnly = agentsSummary([], t, { enabled: true, tasks: [teamTask({ status: 'in_progress' })] })
+    expect(text(activeTasksOnly)).toContain('●')
+    expect(text(activeTasksOnly)).toContain('agents')
+    expect(text(activeTasksOnly)).not.toContain('tasks')
 
     const doneTasksOnly = agentsSummary([], t, { enabled: true, tasks: [teamTask({ status: 'completed' })] })
     expect(text(doneTasksOnly)).toContain('✓')
-    expect(text(doneTasksOnly)).toContain('1/1')
+    expect(text(doneTasksOnly)).toContain('agents')
+    expect(text(doneTasksOnly)).not.toContain('tasks')
+    expect(text(doneTasksOnly)).not.toContain('1/1')
 
     const team: TeamProjection = {
       enabled: true,
       tasks: [
-        teamTask({ id: 't1' as TeamTaskId, subject: 'Scan boundaries', status: 'in_progress', ownerId: SessionId('child-a'), ownerName: 'alpha' }),
-        teamTask({ id: 't2' as TeamTaskId, subject: 'Verify layers', status: 'pending', blockedBy: ['t1' as TeamTaskId], writeScopeWarnings: ['overlap'] }),
-        teamTask({ id: 't3' as TeamTaskId, subject: 'Done task', status: 'completed' }),
+        teamTask({ id: 't-done-1' as TeamTaskId, subject: 'Done first', status: 'completed' }),
+        teamTask({ id: 't-blocked-1' as TeamTaskId, subject: 'Verify layers', status: 'pending', ready: false, blockedBy: ['t-run-1' as TeamTaskId], writeScopeWarnings: ['overlap'] }),
+        teamTask({ id: 't-ready-1' as TeamTaskId, subject: 'Ready first', status: 'pending', ready: true }),
+        teamTask({ id: 't-run-1' as TeamTaskId, subject: 'Scan boundaries', status: 'in_progress', ownerId: SessionId('child-a'), ownerName: 'alpha' }),
+        teamTask({ id: 't-done-2' as TeamTaskId, subject: 'Done second', status: 'completed' }),
+        teamTask({ id: 't-blocked-2' as TeamTaskId, subject: 'Blocked by flag', status: 'pending', ready: false }),
+        teamTask({ id: 't-ready-2' as TeamTaskId, subject: 'Ready second', status: 'pending', ready: true }),
+        teamTask({ id: 't-run-2' as TeamTaskId, subject: 'Implement fix', status: 'in_progress', ownerId: SessionId('child-b'), ownerName: 'beta' }),
       ],
     }
-    const combinedSummary = agentsSummary([member()], t, team)
+    const combinedSummary = agentsSummary([member(), member({ callId: 'b', childId: 'child-b', state: 'completed', endedAt: NOW })], t, team)
     expect(text(combinedSummary)).toContain('⚠')
-    expect(text(combinedSummary)).toContain('1/3')
-    expect(text(combinedSummary)).toContain('0/1')
+    expect(text(combinedSummary)).toContain('agents ')
+    expect(text(combinedSummary)).toContain('1/2')
+    expect(text(combinedSummary)).not.toContain('tasks')
+    expect(text(combinedSummary)).not.toContain('2/8')
 
     const activeSummary = agentsSummary([member({ state: 'completed' })], t, { enabled: true, tasks: [teamTask({ status: 'in_progress' })] })
     expect(text(activeSummary)).toContain('●')
+    expect(text(activeSummary)).toContain('agents ')
+    expect(text(activeSummary)).toContain('1/1')
+    expect(text(activeSummary)).not.toContain('tasks')
 
-    const node = agentsPanel([member()], [], none, NOW, t, team) as unknown as { children: { node?: { kind: string, items: readonly Record<string, unknown>[] }, kind?: string, items?: readonly Record<string, unknown>[] }[] }
+    const pendingWithSettledSummary = agentsSummary([member({ state: 'completed' })], t, { enabled: true, tasks: [teamTask({ status: 'pending' })] })
+    expect(text(pendingWithSettledSummary)).toContain('○')
+    expect(text(pendingWithSettledSummary)).toContain('agents ')
+    expect(text(pendingWithSettledSummary)).toContain('1/1')
+
+    const node = agentsPanel(
+      [member({ callId: 'done', childId: 'child-done', label: 'Done worker', state: 'completed', endedAt: NOW }), member({ callId: 'a', childId: 'child-a', label: 'Live worker' })],
+      [],
+      none,
+      NOW,
+      t,
+      team,
+    ) as unknown as { children: { node?: { kind: string, items: readonly Record<string, unknown>[], maxRows?: number }, kind?: string, items?: readonly Record<string, unknown>[], maxRows?: number }[] }
     const list = node.children.map(each => each.node ?? each).find(each => each.kind === 'list')!
+    expect(list.maxRows).toBe(7)
     const items = list.items!.filter(item => item['gap'] !== true)
     expect(items.map(item => [item['group'], item['id']])).toEqual([
-      ['Tasks', 'task:t1'],
-      ['Tasks', 'task:t2'],
-      ['Tasks', 'task:t3'],
+      ['Tasks', 'task:t-run-1'],
+      ['Tasks', 'task:t-run-2'],
+      ['Tasks', 'task:t-ready-1'],
+      ['Tasks', 'task:t-ready-2'],
+      ['Tasks', 'task:t-blocked-1'],
+      ['Tasks', 'task:t-blocked-2'],
+      ['Tasks', 'task:t-done-1'],
+      ['Tasks', 'task:t-done-2'],
       ['Subagents', 'child-a'],
+      ['Subagents', 'child-done'],
     ])
     expect(text(items[0])).toContain('@alpha')
-    expect(text(items[1])).toContain('unassigned')
-    expect(text(items[1])).toContain('[blocked] [scope conflict]')
+    expect(text(items[4])).toContain('unassigned')
+    expect(text(items[4])).toContain('[blocked] [scope conflict]')
     expect(text(items[0])).toContain(`"${AGENTS_VIEW_INTERRUPT_ID}":"Select a subagent first"`)
     expect(text(node)).toContain(AGENTS_VIEW_TEAM_ID)
   })
@@ -405,8 +446,14 @@ describe('the Agents view owner', () => {
         teamTask({ id: 't2' as TeamTaskId }),
       ],
     })
-    expect(JSON.stringify(f.pane()?.summary)).toContain('0/2')
+    expect(JSON.stringify(f.pane()?.summary)).toContain('agents')
+    expect(JSON.stringify(f.pane()?.summary)).not.toContain('tasks')
+    expect(JSON.stringify(f.pane()?.summary)).not.toContain('0/2')
     expect(JSON.stringify(f.pane()?.node)).toContain('task:t1')
+    f.spawn([call('a', 'Explore', {})])
+    expect(JSON.stringify(f.pane()?.summary)).toContain('agents ')
+    expect(JSON.stringify(f.pane()?.summary)).toContain('1/1')
+    expect(JSON.stringify(f.pane()?.summary)).not.toContain('tasks')
 
     await expect(f.act(accept(AGENTS_VIEW_LIST_ID, ['task:t1']))).resolves.toEqual({ kind: 'completed' })
     expect(f.seam.open).toHaveBeenCalledWith('child-a', expect.any(AbortSignal))

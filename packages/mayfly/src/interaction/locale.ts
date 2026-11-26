@@ -700,6 +700,7 @@ const zh: Readonly<Record<string, string>> = {
   'yolo': 'yolo',
   'permission command is unavailable': '权限命令不可用',
   'permission dispatch failed: {error}': '权限分发失败：{error}',
+  'unknown preset "{preset}" (available: {available})': '未知预设“{preset}”（可用：{available}）',
   '{engine} {range}': '引擎 {engine} {range}',
   'reminders': '提醒',
   'usage: /theme [<theme>|auto|custom <path> [<base theme>]]': '用法：/theme [<主题>|auto|custom <路径> [<基础主题>]]',

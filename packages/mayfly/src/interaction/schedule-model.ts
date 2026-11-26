@@ -117,7 +117,7 @@ const SCHEDULE_STATUS_ORDER: Readonly<Record<ScheduleCatalogEntry['status'], num
 
 export const SCHEDULE_ZH: Readonly<Record<string, string>> = {
   'Schedule': '定时任务',
-  'schedule': '定时任务',
+  'tasks': '定时任务',
   'This session': '当前会话',
   'All tasks': '全部任务',
   'All': '全部',

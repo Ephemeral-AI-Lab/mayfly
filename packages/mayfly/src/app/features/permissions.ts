@@ -48,7 +48,7 @@ export class RemotePermissionsController extends RemoteFeatureController {
 
   /** Read the current process-level catalog. */
   async catalog(selection?: RemoteFeatureSelection): Promise<RemotePermissionCatalog | undefined> {
-    const client = selection?.client ?? this.context.hosts.current()?.client ?? this.context.hosts.active?.() ?? this.context.hosts.list()[0]
+    const client = this.resolveClient(selection ?? this.context.hosts.current())
     if (client === undefined) return undefined
     const operation = this.hostOperation(client)
     if (operation === undefined) return undefined
@@ -62,7 +62,7 @@ export class RemotePermissionsController extends RemoteFeatureController {
   async open(parent?: AbortSignal): Promise<void> {
     if (parent?.aborted) return
     const selection = this.context.hosts.current()
-    const client = selection?.client ?? this.context.hosts.active?.() ?? this.context.hosts.list()[0]
+    const client = this.resolveClient(selection)
     if (client === undefined) return
     const operation = selection === undefined ? this.hostOperation(client, parent) : this.sessionOperation(selection, parent)
     if (operation === undefined) return
@@ -89,6 +89,51 @@ export class RemotePermissionsController extends RemoteFeatureController {
       if (operation.valid()) this.context.notice.set(remoteErrorMessage(error), 'error')
       operation.dispose()
     }
+  }
+
+  /** Apply one permission preset directly via native `/permission` or sessionless default settings. */
+  async apply(preset: string, parent?: AbortSignal): Promise<void> {
+    if (parent?.aborted) return
+    const selection = this.context.hosts.current()
+    const client = this.resolveClient(selection)
+    if (client === undefined) return
+    const operation = selection === undefined ? this.hostOperation(client, parent) : this.sessionOperation(selection, parent)
+    if (operation === undefined) return
+    try {
+      let option: RemotePermissionCatalog['options'][number]
+      if (selection === undefined) {
+        const [catalog, settings] = await Promise.all([
+          remoteValue(client.remote.permissionPresets.catalog()),
+          remoteValue(client.remote.settings.describe()),
+        ])
+        if (!operation.valid()) return
+        const found = catalog.defaultOptions.find(candidate => candidate.value === preset)
+        if (found === undefined) throw this.unknownPresetError(preset, catalog.defaultOptions)
+        const descriptor = settings.namespaces.find(candidate => candidate.ns === 'permission')
+        if (descriptor === undefined) throw new Error(this.translate('permission command is unavailable'))
+        operation.assertWritable()
+        await this.settings.mutate(
+          client,
+          'permission',
+          [{ op: 'set', path: ['defaultPreset'], value: found.value }],
+          this.settings.revision(descriptor, settings.writable),
+          operation.signal,
+        )
+        option = found
+      } else {
+        operation.assertWritable()
+        const catalog = await remoteValue(client.remote.permissionPresets.catalog())
+        if (!operation.valid()) return
+        const found = catalog.options.find(candidate => candidate.value === preset)
+        if (found === undefined) throw this.unknownPresetError(preset, catalog.options)
+        await this.executePresetCommand(operation, selection, found.value)
+        option = found
+      }
+      if (!operation.valid()) return
+      this.context.notice.set(this.translate('Permission preset: {preset}', { preset: option.name }), 'success')
+    } catch (error) {
+      if (operation.valid()) throw error
+    } finally { operation.dispose() }
   }
 
   /** Switch one exact Session through the native /permission command. */
@@ -193,12 +238,27 @@ export class RemotePermissionsController extends RemoteFeatureController {
     operation.onDispose(operation.client.remote.$on('permission-presets/catalog-changed', () => { void refresh() }))
   }
 
+  private resolveClient(selection: RemoteFeatureSelection | undefined): HostClient | undefined {
+    return selection?.client ?? this.context.hosts.active?.() ?? this.context.hosts.list()[0]
+  }
+
+  private unknownPresetError(preset: string, options: readonly { readonly value: string }[]): Error {
+    const available = options.map(candidate => candidate.value).join(', ')
+    return new Error(available === ''
+      ? this.translate('permission command is unavailable')
+      : this.translate('unknown preset "{preset}" (available: {available})', { preset, available }))
+  }
+
   private async selectInOperation(operation: RemoteFeatureOperation, selection: RemoteFeatureSelection, value: string, signal?: AbortSignal): Promise<void> {
     operation.assertWritable()
     const catalog = await remoteValue(selection.client.remote.permissionPresets.catalog())
     if (!operation.valid() || signal?.aborted) return
-    operation.assertWritable()
     if (!catalog.options.some(option => option.value === value)) throw new Error(this.translate('permission command is unavailable'))
+    await this.executePresetCommand(operation, selection, value, signal)
+  }
+
+  private async executePresetCommand(operation: RemoteFeatureOperation, selection: RemoteFeatureSelection, value: string, signal?: AbortSignal): Promise<void> {
+    operation.assertWritable()
     const result = await selection.client.remote.commands.execute(selection.ref.sessionId, `/permission ${value}`, [], signal === undefined ? operation.signal : AbortSignal.any([operation.signal, signal]))
     if (!operation.valid() || signal?.aborted) return
     if (!result.ok) throw new Error(result.error.message)

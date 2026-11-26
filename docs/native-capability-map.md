@@ -33,7 +33,9 @@ subset Mayfly consumes and the rules that keep it native.
    indexes.
 6. **No duplicate command names.** A native command owns its name. Mayfly adds
    a different name (for example `/permissions`, `/save`) when it needs a
-   terminal panel.
+   terminal panel. In the TUI, `/permissions` aliases `/permission` so `/`
+   autocomplete and `/help` expose one unified entry while writes still go
+   through native `/permission <preset>`.
 7. **Sessions are browsed natively.** `/sessions` reads the official Client
    catalog, projection reads, and Workspace registry. It never opens
    `sessionPersistence` to list sessions, consults no private projection cache,
@@ -119,7 +121,7 @@ fallback only when no working-directory service is composed.
 | Message feedback | `ctx.messageFeedback` | `list`, `put`, `delete` (`ifVersion` CAS) on finalized assistant `messageId` via stream `f` with inline telemetry disclosure |
 | Remote access | `ctx.remoteAccess` | `@deepseek-ai/dsh-api-remote-access/remote` mounted in `client/bundle.ts`; slot-free `HostAccessTracker` over `remoteAccess.follow` for read-only peer capability gating |
 | Working directory | `ctx.workingDirectory` | service-side changes mirrored by the `workingDirectory` projection |
-| Permissions | `ctx.permissionPresets` | catalog/current; `/permission` remains native |
+| Permissions | `ctx.permissionPresets` | catalog/current; TUI `/permissions` aliases `/permission` (no-arg opens picker, arg switches via native `/permission <preset>` or sessionless `permission.defaultPreset`) |
 | Session query | `ctx.sessionQuery` | `/trace`, `/stats` history; no second log store |
 | Persistence | native Session Query/controller | Host passive presentation queries; no TUI filesystem access or persistence-based session browsing |
 | Startup URL | `ctx.connection` / `ctx.webApp` | the authenticated advertised URL `mayfly-host-startup` hands to the TUI |
@@ -189,15 +191,18 @@ rewrites. Sessionless `/plan` records startup intent; a selected Session's
 
 | Owner | Commands |
 |---|---|
-| Native Host | `/permission`, `/plan`, `/goal`, `/compact`, `/feedback`, plus that Host's discovered command catalog |
-| Mayfly | `/permissions`, `/save`, `/copy`, `/sessions`, `/new`, `/fork`, `/rewind`, `/rename`, `/help`, `/mode`, `/model`, `/effort`, `/provider`, `/plugin`, `/preset`, `/mcp`, `/skills`, `/tools`, `/stats`, `/context`, `/version`, `/changelog`, `/trace`, `/update`, `/init`, `/schedule`, `/jobs`, `/agents`, `/team`, `/btw`, `/quit`, `/theme`, `/settings`, `/files` |
+| Native Host | `/permission` (target of TUI `/permissions <preset>` writes), `/plan`, `/goal`, `/compact`, `/feedback`, plus that Host's discovered command catalog |
+| Mayfly | `/permissions` (aliases `/permission`), `/save`, `/copy`, `/sessions`, `/new`, `/fork`, `/rewind`, `/rename`, `/help`, `/mode`, `/model`, `/effort`, `/provider`, `/plugin`, `/preset`, `/mcp`, `/skills`, `/tools`, `/stats`, `/context`, `/version`, `/changelog`, `/trace`, `/update`, `/init`, `/schedule`, `/jobs`, `/agents`, `/team`, `/btw`, `/quit`, `/theme`, `/settings`, `/files` |
 
 The Remote's `/save` and `/export` write local files from Host-projected
 conversation data; `full` explicitly reads passive native audit pages. They do
 not invoke the Web download command or read Host paths locally. Permission
-presets use Mayfly's `/permissions` panel; native `/permission` retains its
-name and argument form. `/host`, `/attach`, `/detach`, and `/host-status` are
-additional frontend-local connection commands.
+presets use Mayfly's `/permissions` command, which aliases `/permission` in the
+TUI: without an argument both `/permissions` and `/permission` open the picker
+panel, and with `<preset>` they switch directly via native `/permission <preset>`
+on a live Session or update `permission.defaultPreset` when sessionless. `/host`,
+`/attach`, `/detach`, and `/host-status` are additional frontend-local
+connection commands.
 
 ## Enforcement
 

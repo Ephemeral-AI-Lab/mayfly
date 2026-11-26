@@ -28,7 +28,7 @@ function markOf(entry: ScheduleCatalogEntry, now: number): MayflyInlineSpan {
 /** Build the compact status-row summary for active reminders in the current session. */
 export function scheduleViewSummary(reminders: readonly ScheduleCatalogEntry[], t: MayflyTranslate): MayflyPaneSummary | null {
   if (reminders.length === 0) return null
-  return { node: remoteCountSummary({ text: '●', tone: 'accent' }, t('schedule'), reminders.length) }
+  return { node: remoteCountSummary({ text: '●', tone: 'accent' }, t('tasks'), reminders.length) }
 }
 
 /** Build the expanded `mayfly.view.schedule` list panel for active session reminders. */

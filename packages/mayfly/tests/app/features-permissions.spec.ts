@@ -360,4 +360,173 @@ describe('Remote permission reference UI', () => {
     expect(await action).toEqual({ kind: 'cancelled', dismiss: true })
     expect(test.notice.set).not.toHaveBeenCalled()
   })
+
+  it('applies a valid preset on a live Session through native /permission with single catalog fetch and success notice', async () => {
+    const test = fixture()
+    await test.controller.apply('review')
+    expect(test.catalog).toHaveBeenCalledOnce()
+    expect(test.execute).toHaveBeenCalledExactlyOnceWith(test.selection.ref.sessionId, '/permission review', [], expect.any(AbortSignal))
+    expect(test.settings.mutate).not.toHaveBeenCalled()
+    expect(test.opened).toHaveLength(0)
+    expect(test.notice.set).toHaveBeenCalledExactlyOnceWith('Permission preset: Review', 'success')
+  })
+
+  it('rejects unknown live-session presets with available options in English and Chinese and handles empty catalogs', async () => {
+    const test = fixture()
+    await expect(test.controller.apply('missing')).rejects.toThrow('unknown preset "missing" (available: safe, review, unrestricted)')
+    test.locale.setPreference('zh')
+    await expect(test.controller.apply('missing')).rejects.toThrow('未知预设“missing”（可用：safe, review, unrestricted）')
+    test.catalog.mockResolvedValueOnce({ ok: true, value: { ...permissionCatalog(), options: [] } })
+    await expect(test.controller.apply('missing')).rejects.toThrow('权限命令不可用')
+    expect(test.execute).not.toHaveBeenCalled()
+    expect(test.notice.set).not.toHaveBeenCalled()
+  })
+
+  it('surfaces live-session native command failures and readonly rejections on apply()', async () => {
+    const test = fixture()
+    test.execute.mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+    await expect(test.controller.apply('safe')).rejects.toThrow('gone')
+    test.execute.mockResolvedValueOnce({ ok: true, value: undefined })
+    await expect(test.controller.apply('safe')).rejects.toThrow('permission command is unavailable')
+    test.execute.mockResolvedValueOnce({ ok: true, value: { result: { kind: 'error', text: 'native refusal' } } })
+    await expect(test.controller.apply('safe')).rejects.toThrow('native refusal')
+    test.execute.mockResolvedValueOnce({ ok: true, value: { result: { kind: 'error' } } })
+    await expect(test.controller.apply('safe')).rejects.toThrow('permission command is unavailable')
+    expect(test.notice.set).not.toHaveBeenCalled()
+
+    test.select({ ...test.selection, access: 'readonly' })
+    test.catalog.mockClear()
+    await expect(test.controller.apply('review')).rejects.toThrow('read-only')
+    expect(test.catalog).not.toHaveBeenCalled()
+    expect(test.settings.mutate).not.toHaveBeenCalled()
+  })
+
+  it('applies a sessionless default preset via settings.mutate and rejects unknown defaults or missing namespace', async () => {
+    const test = fixture({ session: false, namespaces: [namespace('permission')] })
+    test.catalog.mockResolvedValue({
+      ok: true,
+      value: {
+        options: [...permissionCatalog().options, { value: 'auto', name: 'Auto', description: 'Live only' }],
+        defaultOptions: permissionCatalog().options,
+        defaultPreset: 'safe',
+      },
+    })
+    await expect(test.controller.apply('auto')).rejects.toThrow('unknown preset "auto" (available: safe, review, unrestricted)')
+    await test.controller.apply('review')
+    expect(test.settings.revision).toHaveBeenCalledWith(expect.objectContaining({ ns: 'permission' }), true)
+    expect(test.settings.mutate).toHaveBeenCalledExactlyOnceWith(
+      test.client,
+      'permission',
+      [{ op: 'set', path: ['defaultPreset'], value: 'review' }],
+      { descriptor: 7, fields: 'revision' },
+      expect.any(AbortSignal),
+    )
+    expect(test.execute).not.toHaveBeenCalled()
+    expect(test.notice.set).toHaveBeenCalledExactlyOnceWith('Permission preset: Review', 'success')
+
+    test.catalog.mockResolvedValueOnce({ ok: true, value: { ...permissionCatalog(), defaultOptions: [] } })
+    await expect(test.controller.apply('safe')).rejects.toThrow('permission command is unavailable')
+
+    const missingNamespace = fixture({ session: false, namespaces: [namespace('other')] })
+    await expect(missingNamespace.controller.apply('safe')).rejects.toThrow('permission command is unavailable')
+    expect(missingNamespace.settings.mutate).not.toHaveBeenCalled()
+    expect(missingNamespace.notice.set).not.toHaveBeenCalled()
+  })
+
+  it('refuses a sessionless default write if a Session becomes selected mid-flight', async () => {
+    const test = fixture({ session: false, namespaces: [namespace('permission')] })
+    const gate = deferred<unknown>()
+    test.catalog.mockReturnValueOnce(gate.promise)
+    const pending = test.controller.apply('review')
+    test.select(test.selection)
+    gate.resolve({ ok: true, value: permissionCatalog() })
+    await expect(pending).rejects.toThrow('Session selection changed before the write')
+    expect(test.settings.mutate).not.toHaveBeenCalled()
+    expect(test.notice.set).not.toHaveBeenCalled()
+  })
+
+  it('fences cancellation, stale generations, missing clients, and disposed controllers on apply()', async () => {
+    const test = fixture()
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await test.controller.apply('review', preAborted.signal)
+    expect(test.catalog).not.toHaveBeenCalled()
+
+    // Abort during live-session catalog resolve and reject
+    const liveCatalogGate = deferred<unknown>()
+    test.catalog.mockReturnValueOnce(liveCatalogGate.promise)
+    const abortCatalog = new AbortController()
+    const applyingAbortCatalog = test.controller.apply('review', abortCatalog.signal)
+    abortCatalog.abort()
+    liveCatalogGate.resolve({ ok: true, value: permissionCatalog() })
+    await applyingAbortCatalog
+    expect(test.execute).not.toHaveBeenCalled()
+
+    const liveCatalogReject = Promise.withResolvers<unknown>()
+    test.catalog.mockReturnValueOnce(liveCatalogReject.promise)
+    const abortCatalogReject = new AbortController()
+    const applyingAbortReject = test.controller.apply('review', abortCatalogReject.signal)
+    abortCatalogReject.abort()
+    liveCatalogReject.reject(new Error('aborted catalog'))
+    await applyingAbortReject
+
+    // Binding replacement / reconnect during live-session execute (resolve & reject)
+    for (const shouldReject of [false, true]) {
+      const execGate = Promise.withResolvers<unknown>()
+      test.execute.mockReturnValueOnce(execGate.promise)
+      const pending = test.controller.apply('review')
+      await vi.waitFor(() => { expect(test.execute).toHaveBeenCalledOnce() })
+      test.reconnect()
+      if (shouldReject) execGate.reject(new Error('stale execute failure'))
+      else execGate.resolve({ ok: true, value: { result: { kind: 'success' } } })
+      await pending
+      test.execute.mockClear()
+    }
+
+    // Sessionless abort / reconnect during describe & mutate (resolve & reject)
+    const hostOnly = fixture({ session: false, namespaces: [namespace('permission')] })
+    for (const shouldReject of [false, true]) {
+      const descGate = Promise.withResolvers<unknown>()
+      hostOnly.describe.mockReturnValueOnce(descGate.promise)
+      const pending = hostOnly.controller.apply('review')
+      hostOnly.reconnect()
+      if (shouldReject) descGate.reject(new Error('stale describe failure'))
+      else descGate.resolve({ ok: true, value: { writable: true, hasDocument: true, namespaces: [namespace('permission')] } })
+      await pending
+      expect(hostOnly.settings.mutate).not.toHaveBeenCalled()
+    }
+
+    for (const shouldReject of [false, true]) {
+      const mutateGate = Promise.withResolvers<{}>()
+      hostOnly.settings.mutate.mockReturnValueOnce(mutateGate.promise)
+      const caller = new AbortController()
+      const pending = hostOnly.controller.apply('review', caller.signal)
+      await vi.waitFor(() => { expect(hostOnly.settings.mutate).toHaveBeenCalledOnce() })
+      caller.abort()
+      if (shouldReject) mutateGate.reject(new Error('stale mutate failure'))
+      else mutateGate.resolve({})
+      await pending
+      hostOnly.settings.mutate.mockClear()
+    }
+    expect(test.notice.set).not.toHaveBeenCalled()
+    expect(hostOnly.notice.set).not.toHaveBeenCalled()
+
+    // Fallback to hosts.list()[0] when hosts.active is absent
+    const fallback = fixture({ session: false, namespaces: [namespace('permission')] })
+    delete (fallback.hosts as { active?: unknown }).active
+    await fallback.controller.apply('safe')
+    expect(fallback.settings.mutate).toHaveBeenCalledOnce()
+
+    // Missing client & disposed controller
+    fallback.detach()
+    fallback.catalog.mockClear()
+    await fallback.controller.apply('safe')
+    expect(fallback.catalog).not.toHaveBeenCalled()
+
+    const disposed = fixture()
+    disposed.controller.dispose()
+    await disposed.controller.apply('safe')
+    expect(disposed.catalog).not.toHaveBeenCalled()
+    expect(disposed.execute).not.toHaveBeenCalled()
+  })
 })

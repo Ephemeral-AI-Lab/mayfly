@@ -1,14 +1,18 @@
 /** Configuration commands dispatch through the actual registry and retire every mount-owned contribution. @module */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import type { HostClient } from '../../src/client/types.ts'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
+import { HostKey, type HostClient } from '../../src/client/types.ts'
 import type { RemoteConfigurationMountContext } from '../../src/app/features/configuration.ts'
 import { RemoteFeatureCommandRegistry } from '../../src/app/features/commands.ts'
+import { remoteCommandCatalog } from '../../src/app/command-catalog.ts'
+import { EditorCommands } from '../../src/app/editor/commands.ts'
+import type { EditorFeatureSession, EditorLocalAdapter } from '../../src/app/editor/types.ts'
 
 const feature = vi.hoisted(() => ({
   models: { open: vi.fn(async () => {}), effort: vi.fn(async () => {}), cycle: vi.fn(async () => {}) },
   providers: { open: vi.fn(async () => {}), openAdd: vi.fn(async () => {}), edit: vi.fn(async () => {}), openModels: vi.fn(async () => {}) },
-  account: { open: vi.fn(async () => {}) }, settings: { open: vi.fn(async () => {}) }, permissions: { open: vi.fn(async () => {}) }, presets: { open: vi.fn(async () => {}) },
+  account: { open: vi.fn(async () => {}) }, settings: { open: vi.fn(async () => {}) }, permissions: { open: vi.fn(async () => {}), apply: vi.fn(async () => {}) }, presets: { open: vi.fn(async () => {}) },
   preferences: { openTheme: vi.fn(), applyTheme: vi.fn(async () => {}), applyCustomTheme: vi.fn(async () => {}), openLocale: vi.fn(), applyLocale: vi.fn(async () => {}) },
   onboarding: { open: vi.fn() }, dispose: vi.fn(), ioDispose: vi.fn(), ioConstructor: vi.fn(), hostConstructor: vi.fn(), create: vi.fn(),
 }))
@@ -79,23 +83,100 @@ describe('Remote configuration composition', () => {
     expect(feature.settings.open).toHaveBeenCalledWith(undefined, f.signal)
     expect(feature.permissions.open).toHaveBeenCalledWith(f.signal)
     expect(feature.presets.open).toHaveBeenCalledWith(f.signal)
-    await f.run('settings', 'ignored arguments'); await f.run('permissions', 'ignored arguments')
+    await f.run('settings', 'ignored arguments')
     expect(feature.settings.open).toHaveBeenLastCalledWith(undefined, f.signal)
-    expect(feature.permissions.open).toHaveBeenLastCalledWith(f.signal)
     for (const name of ['account', 'presets', 'onboarding']) await expect(f.run(name, 'unexpected')).rejects.toThrow(`Usage: /${name}`)
+  })
+
+  it('unifies /permissions and /permission with picker on empty input, apply on preset, and native shadowing', async () => {
+    const f = await fixture()
+    expect(f.commands.list().find(command => command.name === 'permissions')).toMatchObject({
+      name: 'permissions',
+      scope: 'sessionless',
+      aliases: ['permission'],
+      input: { hint: '[<preset>]' },
+    })
+    expect(f.commands.resolve('permission')?.name).toBe('permissions')
+
+    await f.run('permissions')
+    await f.run('permissions', '   ')
+    await f.run('permission')
+    await f.run('permission', '   ')
+    expect(feature.permissions.open).toHaveBeenCalledTimes(4)
+    expect(feature.permissions.open).toHaveBeenLastCalledWith(f.signal)
+    expect(feature.permissions.apply).not.toHaveBeenCalled()
+
+    await f.run('permissions', 'review')
+    await f.run('permissions', ' review ')
+    await f.run('permission', 'review')
+    await f.run('permission', ' safe ')
+    expect(feature.permissions.open).toHaveBeenCalledTimes(4)
+    expect(feature.permissions.apply.mock.calls).toEqual([
+      ['review', f.signal],
+      ['review', f.signal],
+      ['review', f.signal],
+      ['safe', f.signal],
+    ])
+
+    const listCommands = vi.fn(async () => ({
+      ok: true as const,
+      value: [
+        { name: 'permission', description: 'Native permission command', input: { hint: '<preset>' } },
+        { name: 'compact', description: 'Compact history' },
+      ],
+    }))
+    const executeHost = vi.fn(async () => ({ ok: true as const, value: { result: { kind: 'success' as const } } }))
+    const session: EditorFeatureSession = {
+      ref: { host: HostKey('one'), sessionId: SessionId('sess-1') },
+      generation: 1,
+      access: 'interactive',
+      session: {} as EditorFeatureSession['session'],
+      client: { remote: { commands: { list: listCommands, execute: executeHost } } } as unknown as HostClient,
+    }
+    const local: EditorLocalAdapter = {
+      cwd: () => '/work',
+      list: () => remoteCommandCatalog(true, f.commands.list(true)),
+      resolve: name => f.commands.resolve(name),
+      execute: async invocation => {
+        await f.commands.execute(invocation.name, invocation.rawInput, invocation.signal)
+        return { kind: 'success' }
+      },
+      exit: () => {},
+    }
+    const editorCommands = new EditorCommands({ session: () => session, local, notice: { set: vi.fn() }, t: key => key })
+    await editorCommands.refresh()
+    const listed = editorCommands.list()
+    expect(listed.filter(command => command.name === 'permission' || command.name === 'permissions')).toEqual([
+      expect.objectContaining({ name: 'permissions', aliases: ['permission'], input: { hint: '[<preset>]' } }),
+    ])
+    expect(listed.some(command => command.name === 'compact')).toBe(true)
+
+    feature.permissions.open.mockClear()
+    feature.permissions.apply.mockClear()
+    await expect(editorCommands.execute('/permission', [], f.signal)).resolves.toEqual({ handled: true, exit: false, accepted: true })
+    await expect(editorCommands.execute('/permissions', [], f.signal)).resolves.toEqual({ handled: true, exit: false, accepted: true })
+    expect(feature.permissions.open).toHaveBeenCalledTimes(2)
+    await expect(editorCommands.execute('/permission review', [], f.signal)).resolves.toEqual({ handled: true, exit: false, accepted: true })
+    await expect(editorCommands.execute('/permissions safe', [], f.signal)).resolves.toEqual({ handled: true, exit: false, accepted: true })
+    expect(feature.permissions.apply.mock.calls).toEqual([['review', f.signal], ['safe', f.signal]])
+    expect(executeHost).not.toHaveBeenCalled()
   })
 
   it('does not dispatch any cancelled configuration picker or language write', async () => {
     const f = await fixture()
     const caller = new AbortController()
     caller.abort()
-    for (const name of ['account', 'presets', 'onboarding', 'language']) await f.run(name, '', caller.signal)
+    for (const name of ['account', 'presets', 'onboarding', 'language', 'permissions', 'permission']) await f.run(name, '', caller.signal)
     await f.run('language', 'zh', caller.signal)
+    await f.run('permissions', 'review', caller.signal)
+    await f.run('permission', 'review', caller.signal)
     expect(feature.account.open).not.toHaveBeenCalled()
     expect(feature.presets.open).not.toHaveBeenCalled()
     expect(feature.onboarding.open).not.toHaveBeenCalled()
     expect(feature.preferences.openLocale).not.toHaveBeenCalled()
     expect(feature.preferences.applyLocale).not.toHaveBeenCalled()
+    expect(feature.permissions.open).not.toHaveBeenCalled()
+    expect(feature.permissions.apply).not.toHaveBeenCalled()
   })
 
   it('dispatches provider management only for a current native Host and uncancelled invocation', async () => {
