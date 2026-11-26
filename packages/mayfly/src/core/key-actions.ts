@@ -29,8 +29,10 @@ export const ACTION_EXPAND = 'ui.expand'
 export const ACTION_NEWLINE = 'ui.newline'
 export const ACTION_PREV_TAB = 'ui.tab-prev'
 export const ACTION_NEXT_TAB = 'ui.tab-next'
-export const ACTION_FOCUS_PREV = 'ui.focus-prev'
-export const ACTION_FOCUS_NEXT = 'ui.focus-next'
+export const ACTION_SCROLL_LINE_UP = 'ui.scroll-line-up'
+export const ACTION_SCROLL_LINE_DOWN = 'ui.scroll-line-down'
+export const ACTION_TREE_EXPAND_ALL = 'ui.tree-expand-all'
+export const ACTION_TREE_COLLAPSE_ALL = 'ui.tree-collapse-all'
 // Common meanings: one action across the product, whichever panel uses it.
 export const ACTION_SAVE = 'ui.save'
 export const ACTION_COPY = 'ui.copy'
@@ -40,18 +42,29 @@ export const ACTION_EXTERNAL_EDITOR = 'ui.external'
 export const ACTION_SEARCH = 'ui.search'
 // Product actions keep their ids.
 export const ACTION_INTERRUPT = 'mayfly.interaction.interrupt'
-
-export const ACTION_STEER = 'mayfly.interaction.steer'
+export const ACTION_QUEUE = 'mayfly.interaction.queue'
 export const ACTION_BACKSPACE = 'mayfly.interaction.backspace'
 export const ACTION_CYCLE_MODE = 'mayfly.interaction.cycle-mode'
-export const ACTION_CYCLE_MODEL = 'mayfly.interaction.cycle-model'
-export const ACTION_TOGGLE_AGENT_VIEW = 'mayfly.interaction.toggle-agent-view'
-export const ACTION_CLOSE_AGENT_VIEW = 'mayfly.interaction.close-agent-view'
-export const ACTION_FOLLOW_TAIL = 'mayfly.interaction.follow-tail'
+export const ACTION_FOCUS_STREAM = 'mayfly.focus.stream'
+// Stream browsing actions.
+export const ACTION_STREAM_FIND_DOWN = 'mayfly.stream.find-down'
+export const ACTION_STREAM_FIND_UP = 'mayfly.stream.find-up'
+export const ACTION_STREAM_MATCH_AGAIN = 'mayfly.stream.match-again'
+export const ACTION_STREAM_MATCH_BACK = 'mayfly.stream.match-back'
+export const ACTION_STREAM_COPY_RAW = 'mayfly.stream.copy-raw'
+export const ACTION_STREAM_PREV_TURN = 'mayfly.stream.prev-turn'
+export const ACTION_STREAM_NEXT_TURN = 'mayfly.stream.next-turn'
+export const ACTION_STREAM_TOP = 'mayfly.stream.top'
+export const ACTION_STREAM_BOTTOM = 'mayfly.stream.bottom'
+export const ACTION_STREAM_LEAVE = 'mayfly.stream.leave'
+export const ACTION_STREAM_QUEUED_EDIT = 'mayfly.stream.queued-edit'
+export const ACTION_STREAM_QUEUED_STEER = 'mayfly.stream.queued-steer'
+export const ACTION_STREAM_QUEUED_CANCEL = 'mayfly.stream.queued-cancel'
+export const ACTION_STREAM_QUEUED_UNDO = 'mayfly.stream.queued-undo'
 
 /**
- * Default keys of the core actions: the kit's DEFAULT_KEYMAP in pi-tui key ids. Every Alt default has a second default
- * without Alt, because terminals and multiplexers swallow or rewrite Alt (spec §3.5).
+ * Default keys of the core actions in pi-tui key ids: prefix-less, zero Alt and zero F-key defaults,
+ * designed to stay conflict-free across terminal emulators, SSH clients, and multiplexers.
  */
 export const DEFAULT_ACTION_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   [ACTION_MOVE_UP]: ['up'],
@@ -70,26 +83,39 @@ export const DEFAULT_ACTION_KEYS: Readonly<Record<string, readonly string[]>> = 
   [ACTION_RESET_FIELD]: ['delete'],
   [ACTION_FILTER]: ['/'],
   [ACTION_CLEAR_SEARCH]: ['ctrl+u'],
-  [ACTION_EXPAND]: ['ctrl+e'],
-  [ACTION_NEWLINE]: ['alt+enter', 'ctrl+j'],
-  [ACTION_PREV_TAB]: ['alt+left', 'f2'],
-  [ACTION_NEXT_TAB]: ['alt+right', 'f3'],
-  [ACTION_FOCUS_PREV]: ['alt+up', 'f4'],
-  [ACTION_FOCUS_NEXT]: ['alt+down', 'f5'],
-  [ACTION_SAVE]: ['ctrl+s'],
+  [ACTION_EXPAND]: ['z'],
+  [ACTION_NEWLINE]: ['shift+enter'],
+  [ACTION_PREV_TAB]: ['['],
+  [ACTION_NEXT_TAB]: [']'],
+  [ACTION_SCROLL_LINE_UP]: ['shift+k'],
+  [ACTION_SCROLL_LINE_DOWN]: ['shift+j'],
+  [ACTION_TREE_EXPAND_ALL]: ['*'],
+  [ACTION_TREE_COLLAPSE_ALL]: ['-'],
+  [ACTION_SAVE]: ['s'],
   [ACTION_COPY]: ['c'],
   [ACTION_DELETE]: ['x'],
   [ACTION_REFRESH]: ['r'],
   [ACTION_EXTERNAL_EDITOR]: ['ctrl+g'],
-  [ACTION_SEARCH]: ['ctrl+f'],
+  [ACTION_SEARCH]: ['f'],
   [ACTION_INTERRUPT]: ['ctrl+c'],
-  [ACTION_STEER]: ['ctrl+enter'],
+  [ACTION_QUEUE]: ['tab'],
   [ACTION_BACKSPACE]: ['backspace'],
   [ACTION_CYCLE_MODE]: ['shift+tab'],
-  [ACTION_CYCLE_MODEL]: ['alt+m'],
-  [ACTION_TOGGLE_AGENT_VIEW]: ['f7'],
-  [ACTION_CLOSE_AGENT_VIEW]: ['f8'],
-  [ACTION_FOLLOW_TAIL]: ['ctrl+down'],
+  [ACTION_FOCUS_STREAM]: ['ctrl+x'],
+  [ACTION_STREAM_FIND_DOWN]: ['/'],
+  [ACTION_STREAM_FIND_UP]: ['?'],
+  [ACTION_STREAM_MATCH_AGAIN]: ['n'],
+  [ACTION_STREAM_MATCH_BACK]: ['shift+n'],
+  [ACTION_STREAM_COPY_RAW]: ['shift+c'],
+  [ACTION_STREAM_PREV_TURN]: ['['],
+  [ACTION_STREAM_NEXT_TURN]: [']'],
+  [ACTION_STREAM_TOP]: ['g'],
+  [ACTION_STREAM_BOTTOM]: ['shift+g'],
+  [ACTION_STREAM_LEAVE]: ['q'],
+  [ACTION_STREAM_QUEUED_EDIT]: ['e'],
+  [ACTION_STREAM_QUEUED_STEER]: ['s'],
+  [ACTION_STREAM_QUEUED_CANCEL]: ['x'],
+  [ACTION_STREAM_QUEUED_UNDO]: ['u'],
 })
 
 const DISPLAY_KEY_BY_ID: Readonly<Record<string, string>> = {

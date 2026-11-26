@@ -3789,7 +3789,17 @@ class CompiledSurface implements MayflyEditorShellComponent {
     // Any key but the second press of Backspace puts a selected token back.
     if (operation !== 'backspace') model.updatePrompt(address, { kind: 'deselect' })
     switch (operation) {
-      case 'submit': model.updatePrompt(address, { kind: 'submit' }); return
+      case 'submit': {
+        const current = model.prompt(address)?.text ?? ''
+        if (current.endsWith('\\')) {
+          const editor = this.surfaceRuntime.promptEditor(prompt.key, address)
+          editor.sync(current)
+          editor.focused = this.state.focused
+          if (editor.backslashNewline()) return
+        }
+        model.updatePrompt(address, { kind: 'submit' })
+        return
+      }
       case 'backspace': model.updatePrompt(address, { kind: 'backspace' }); return
       case 'recall-older': model.updatePrompt(address, { kind: 'recall', direction: 'older' }); return
       case 'recall-newer': model.updatePrompt(address, { kind: 'recall', direction: 'newer' }); return
@@ -3878,13 +3888,23 @@ class CompiledSurface implements MayflyEditorShellComponent {
     const listNode = active.kind === 'list' ? active.node : active.kind === 'event' ? active.listEntry?.node : undefined
     const listAddress = listNode === undefined ? undefined : { pagePath: this.surfaceRuntime.pagePath(listNode), controlId: listNode.id }
     switch (intent.kind) {
-      case 'group': this.commitEditing(active as EditableControl); this.moveGroup(intent.delta, reconcile(this.state), active); return
+      case 'group':
+        if (this.state.editingKey === active.key) this.commitEditing(active as EditableControl)
+        this.moveGroup(intent.delta, reconcile(this.state), active)
+        return
       case 'focus-level': this.focusLevel(intent.delta, controls, active); return
       case 'text-newline': this.state.textEditor((active as Extract<ControlDescriptor, { readonly kind: 'text' }>).field, active.key).insertText('\n'); return
       case 'text-enter': {
         const text = active as Extract<ControlDescriptor, { readonly kind: 'text' }>
         const editor = this.state.textEditor(text.field, text.key)
-        this.state.setValue(text.key, editor.getExpandedText())
+        const raw = editor.getExpandedText()
+        if (text.field.kind === 'textarea' && raw.endsWith('\\') && (typeof editor.caretOffset !== 'function' || editor.caretOffset() === editor.getText().length)) {
+          const next = `${raw.slice(0, -1)}\n`
+          editor.setText(next)
+          this.state.setValue(text.key, next)
+          return
+        }
+        this.state.setValue(text.key, raw)
         const submits = formEnterAction(text.form, text.field)
         this.state.setEditing(undefined)
         if (submits === undefined) {

@@ -23,7 +23,7 @@ const RIGHT = '\x1b[C'
 const TAB = '\t'
 const ESC = '\x1b'
 const ENTER = '\r'
-const CTRL_S = '\x13'
+const SAVE = 's'
 const DELETE = '\x1b[3~'
 
 const models: UiSurfaceModel[] = []
@@ -65,11 +65,11 @@ describe('completions', () => {
     press(ENTER, '~/w')
     expect(render()).toContain('⇥ ~/work/mayfly')
     expect(render()).toContain('  ~/work/website')
-    expect(hint()).toBe('  Enter next · Ctrl+S save · Tab complete · Esc done')
+    expect(hint()).toBe('  Enter next · Tab complete · Esc done')
     press(TAB)
     expect(draft('dir').value).toBe('~/work/mayfly')
     // Nothing is left to complete: Tab now leaves the field like it does anywhere else.
-    expect(hint()).toBe('  Enter next · Ctrl+S save · Esc done')
+    expect(hint()).toBe('  Enter next · Esc done')
     expect(render()).not.toContain('⇥')
     press(TAB)
     expect(render()).toContain('→ Other')
@@ -78,12 +78,12 @@ describe('completions', () => {
   it('lets Tab leave a field whose text matches no suggestion, and offers no completion on a number', () => {
     const { press, hint, render } = open(directory)
     press(ENTER, 'zzz')
-    expect(hint()).toBe('  Enter next · Ctrl+S save · Esc done')
+    expect(hint()).toBe('  Enter next · Esc done')
     press(TAB)
     expect(render()).toContain('→ Other')
     const numeric = open(ui.stack.column([ui.form({ id: 'form', fields: [{ kind: 'number', id: 'n', label: 'N', value: 3 }] }), save()]))
     numeric.press(ENTER)
-    expect(numeric.hint()).toBe('  Enter next · Ctrl+S save · Esc done')
+    expect(numeric.hint()).toBe('  Enter next · Esc done')
   })
 
   it('completes the one suggestion that starts with what is typed', () => {
@@ -141,14 +141,14 @@ describe('Enter and Space on a form that Enter submits', () => {
 
   it('submits on Enter from an input while Enter and Space on a select always open its picker', async () => {
     const { press, hint, submitted, render, draft } = open(answers)
-    expect(hint()).toBe('  ↑/↓ fields · Enter submit · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter submit · Esc close')
     press(ENTER, ENTER)
     await vi.waitFor(() => expect(submitted()).toHaveLength(1))
     press(DOWN)
-    expect(hint()).toBe('  ←/→ adjust · Enter pick · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ←/→ adjust · Enter pick · s save · Esc close')
     press(ENTER)
     expect(submitted()).toHaveLength(1)
-    expect(hint()).toBe('  ↑/↓ options · Enter apply · Ctrl+S save · Esc cancel')
+    expect(hint()).toBe('  ↑/↓ options · Enter apply · s save · Esc cancel')
     expect(render()).toContain('→ ● US')
     press(DOWN, ENTER)
     expect(draft('region').value).toBe('eu')
@@ -159,12 +159,12 @@ describe('Enter and Space on a form that Enter submits', () => {
   it('opens a multiselect picker and flips a toggle on both Enter and Space without submitting', () => {
     const { press, hint, submitted, draft } = open(answers)
     press(DOWN, DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · Enter pick · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter pick · s save · Esc close')
     press(ENTER, ' ', ENTER)
     expect(draft('tags').value).toEqual(['a'])
     expect(submitted()).toHaveLength(0)
     press(DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · Enter toggle · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter toggle · s save · Esc close')
     press(' ')
     expect(draft('on').value).toBe(true)
     press(ENTER)
@@ -207,7 +207,7 @@ describe('Enter and Space on a form that Enter submits', () => {
       ui.actions({ id: 'bar', items: [{ id: 'save', label: 'Save', hidden: true, submit: [{ pagePath: [], formId: 'form' }] }] }),
     ]))
     expect(render()).not.toContain('Save')
-    expect(hint()).toBe('  Enter submit · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  Enter submit · Esc close')
     press(ENTER, ENTER)
     await vi.waitFor(() => expect(submitted()).toHaveLength(1))
   })
@@ -223,19 +223,21 @@ describe('ui.save', () => {
     bar,
   ])
 
-  it('submits the form from a field being edited, a select, a toggle, and a picker', async () => {
-    const { press, submitted } = open(profile())
-    press(ENTER, 'y', CTRL_S)
-    await vi.waitFor(() => expect(submitted()).toHaveLength(1))
-    expect((submitted()[0] as Extract<MayflyUiEvent, { readonly kind: 'submit' }>).submission.forms[0]!.fields[0]).toMatchObject({ id: 'name', value: 'xy' })
+  it('submits the form from a select, a picker, and a toggle while keeping s printable in text fields', async () => {
+    const { press, submitted, draft } = open(profile())
+    // On a text field, `s` types into the field instead of prematurely saving.
+    press(ENTER, 's', ESC)
+    expect(draft('name').value).toBe('xs')
+    expect(submitted()).toHaveLength(0)
     press(DOWN)
-    press(CTRL_S)
+    press(SAVE)
+    await vi.waitFor(() => expect(submitted()).toHaveLength(1))
+    expect((submitted()[0] as Extract<MayflyUiEvent, { readonly kind: 'submit' }>).submission.forms[0]!.fields[0]).toMatchObject({ id: 'name', value: 'xs' })
+    press(ENTER, SAVE)
     await vi.waitFor(() => expect(submitted()).toHaveLength(2))
-    press(ENTER, CTRL_S)
-    await vi.waitFor(() => expect(submitted()).toHaveLength(3))
     press(ESC, DOWN)
-    press(CTRL_S)
-    await vi.waitFor(() => expect(submitted()).toHaveLength(4))
+    press(SAVE)
+    await vi.waitFor(() => expect(submitted()).toHaveLength(3))
   })
 
   it('runs the form submit action, the primary action that submits it, or the action Enter submits through', async () => {
@@ -243,18 +245,18 @@ describe('ui.save', () => {
       { id: 'publish', label: 'Publish', intent: 'primary', submit: [{ pagePath: [], formId: 'form' }] },
       { id: 'commit', label: 'Commit', hidden: true, submit: [{ pagePath: [], formId: 'form' }] },
     ] })))
-    own.press(CTRL_S)
+    own.press(DOWN, SAVE)
     await vi.waitFor(() => expect(own.submitted()).toHaveLength(1))
     expect((own.submitted()[0] as Extract<MayflyUiEvent, { readonly kind: 'submit' }>).submission.actionId).toBe('commit')
     const auxiliary = open(profile({ enterSubmits: 'add-item' }, ui.actions({ id: 'bar', items: [
       { id: 'add-item', label: 'Add item', hidden: true, submit: [{ pagePath: [], formId: 'form' }] },
       { id: 'save', label: 'Save', intent: 'primary', hidden: true, submit: [{ pagePath: [], formId: 'form' }] },
     ] })))
-    auxiliary.press('y', CTRL_S)
+    auxiliary.press('y', ESC, DOWN, SAVE)
     await vi.waitFor(() => expect(auxiliary.submitted()).toHaveLength(1))
     expect((auxiliary.submitted()[0] as Extract<MayflyUiEvent, { readonly kind: 'submit' }>).submission.actionId).toBe('save')
     const enter = open(profile({ enterSubmits: 'send' }, ui.actions({ id: 'bar', items: [{ id: 'send', label: 'Send', hidden: true }] })))
-    enter.press(CTRL_S)
+    enter.press(DOWN, SAVE)
     await vi.waitFor(() => expect(enter.events).toContainEqual(expect.objectContaining({ kind: 'activate', actionId: 'send' })))
   })
 
@@ -263,24 +265,23 @@ describe('ui.save', () => {
       { id: 'draft', label: 'Draft', submit: [{ pagePath: [], formId: 'form' }] },
       { id: 'publish', label: 'Publish', intent: 'primary', submit: [{ pagePath: [], formId: 'form' }] },
     ] })))
-    two.press(CTRL_S)
+    two.press(DOWN, SAVE)
     await vi.waitFor(() => expect(two.submitted()).toHaveLength(1))
     expect(two.events.at(-1)).toMatchObject({ kind: 'submit', controlId: 'form' })
     const none = open(profile({}, ui.text('no button')))
-    none.press(CTRL_S)
-    none.press(ENTER, CTRL_S)
+    none.press(DOWN, SAVE)
+    none.press(ENTER, SAVE)
     await Promise.resolve()
     expect(none.submitted()).toHaveLength(0)
   })
 
-  it('submits from Ctrl+S on a multi-field form without drawing a button', async () => {
+  it('submits from s on a non-text field of a multi-field form without drawing a button', async () => {
     const { press, render, submitted } = open(ui.form({ id: 'form', submitActionId: 'save', fields: [
       { kind: 'input', id: 'name', label: 'Name', value: 'x' },
-      { kind: 'input', id: 'other', label: 'Other', value: '' },
+      { kind: 'toggle', id: 'on', label: 'On', value: false },
     ] }))
     expect(render()).not.toContain('[ Save ]')
-    press(DOWN, DOWN)
-    press(CTRL_S)
+    press(DOWN, SAVE)
     await vi.waitFor(() => expect(submitted()).toHaveLength(1))
   })
 })
@@ -406,23 +407,23 @@ describe('the hint row in each form state', () => {
 
   it('words each state the way the kit does', () => {
     const { press, hint } = open(kinds)
-    expect(hint()).toBe('  ↑/↓ fields · Enter edit · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter edit · Esc close')
     press(ENTER)
-    expect(hint()).toBe('  Enter next · Ctrl+S save · Esc done')
+    expect(hint()).toBe('  Enter next · Esc done')
     press(ESC, DOWN, DOWN, ENTER)
-    expect(hint()).toBe('  Enter next · Ctrl+S save · Alt+Enter newline · Esc done')
+    expect(hint()).toBe('  Enter next · Shift+Enter newline · Esc done')
     press(ESC, DOWN)
-    expect(hint()).toBe('  ←/→ step · Enter submit · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · ←/→ step · Enter submit · Esc close')
     press(RIGHT)
-    expect(hint()).toBe('  Enter submit · Delete use inherited · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ←/→ step · Enter submit · Delete use inherited · Esc close')
     press(DOWN)
-    expect(hint()).toBe('  ←/→ adjust · Enter pick · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ←/→ adjust · Enter pick · s save · Esc close')
     press(DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · Enter pick · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter pick · s save · Esc close')
     press(ENTER)
-    expect(hint()).toBe('  Space toggle · Enter apply · Ctrl+S save · Esc cancel')
+    expect(hint()).toBe('  Space toggle · Enter apply · s save · Esc cancel')
     press(ESC, DOWN)
-    expect(hint()).toBe('  ↑/↓ fields · Enter toggle · Ctrl+S save · Esc close')
+    expect(hint()).toBe('  ↑/↓ fields · Enter toggle · s save · Esc close')
   })
 
   it('names Delete reset for an edited field and keeps it narrow-safe', () => {

@@ -40,7 +40,6 @@ export const Config: z<Record<string, unknown>> = z.object({
   pasteImageBackend: z.union([z.const('auto'), z.const('wayland'), z.const('x11')]).default('auto').volatile(),
   marketIndexUrl: z.string().default('').volatile(),
   keybindings: KEYBINDINGS.default({}).volatile(),
-  preferPlainKeys: z.boolean().default(false).volatile(),
   prices: PRICES.default({}).volatile(),
   usdCnyRate: z.number().min(0.01).default(7.2).volatile(),
   lowBalanceCny: z.number().min(0).default(10).volatile(),

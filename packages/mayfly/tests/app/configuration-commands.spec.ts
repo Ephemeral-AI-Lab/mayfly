@@ -31,15 +31,10 @@ describe('local theme command arguments', () => {
     expect(observed).toHaveBeenCalledExactlyOnceWith(test.client, catalog)
     test.mounted.dispose()
   })
-  it('routes Alt+M to model cycling and removes its exact key registration on unload', async () => {
+  it('registers no Alt+M key binding when mounted', () => {
     const test = fixture()
-    const action = test.register.mock.calls[0]![0][0]!
-    expect(action).toMatchObject({ id: 'mayfly.interaction.cycle-model', keys: 'alt+m', scope: 'editor' })
-    action.handler!()
-    expect(mocks.cycle).toHaveBeenCalledOnce()
+    expect(test.register).not.toHaveBeenCalled()
     test.mounted.dispose()
-    test.mounted.dispose()
-    expect(test.unregister).toHaveBeenCalledOnce()
   })
   it('routes builtin/auto/custom path/base and preserves the reference hint', async () => {
     const test = fixture()

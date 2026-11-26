@@ -28,9 +28,9 @@ export function mountRemoteProviderAuthorization(
   const instructions = (): MayflyUiNode => notice === undefined ? ui.text('') : ui.scroll(ui.stack.column([
     ui.text(notice.message), ...notice.url === undefined ? [] : [ui.text(notice.url)], ...notice.code === undefined ? [] : [ui.fields([{ label: 'Code', value: [{ text: notice.code }] }])],
   ]), { scrollbar: true })
-  const copyActions = (textInput = false) => ui.actions({ id: 'authorization-copy', items: [
-    ...notice?.url === undefined ? [] : [{ id: 'copy-url', label: t('Copy URL'), hintLabel: t('copy URL'), ...textInput ? { key: 'alt+u' } : notice.code === undefined ? { semantic: 'copy' as const } : { key: 'u' }, hidden: true }],
-    ...notice?.code === undefined ? [] : [{ id: 'copy-code', label: t('Copy code'), hintLabel: t('copy code'), ...textInput ? { key: 'alt+c' } : { semantic: 'copy' as const }, hidden: true }],
+  const copyActions = () => ui.actions({ id: 'authorization-copy', items: [
+    ...notice?.url === undefined ? [] : [{ id: 'copy-url', label: t('Copy URL'), hintLabel: t('copy URL'), ...notice.code === undefined ? { semantic: 'copy' as const } : { key: 'u' }, hidden: true }],
+    ...notice?.code === undefined ? [] : [{ id: 'copy-code', label: t('Copy code'), hintLabel: t('copy code'), semantic: 'copy' as const, hidden: true }],
   ] })
   const copy = async (target: 'url' | 'code', signal: AbortSignal): Promise<MayflyUiActionReply> => {
     const text = notice?.[target]
@@ -58,7 +58,7 @@ export function mountRemoteProviderAuthorization(
       resolve(reply); child?.close()
     }
     const promptView = () => panel({ title: t('Sign in'), escapeLabel: 'cancel', body: ui.stack.column([
-      instructions(), copyActions(requested.kind !== 'select'), ui.text(requested.message),
+      instructions(), copyActions(), ui.text(requested.message),
       requested.kind === 'select' ? ui.list({ id: 'authorization-options', role: 'choose', numbered: true, selectedIds: answer === undefined ? [] : [answer.value], minSelected: 1, items: (requested.options ?? []).map(option => ({ id: option.id, label: option.label, ...option.description === undefined ? {} : { detail: option.description } })), empty: ui.empty({ title: t('No authorization options are available') }) })
         : ui.form({ id: 'authorization-answer', enterSubmits: 'submit-answer', fields: [{ kind: requested.kind === 'secret' ? 'secret' : 'input', id: 'answer', label: t('Answer'), value: '', required: true, ...requested.placeholder === undefined ? {} : { placeholder: requested.placeholder } }] }),
       ui.actions({ id: 'authorization-prompt-actions', items: requested.kind === 'select' ? [] : [{ id: 'submit-answer', label: t('Continue'), hintLabel: t('continue'), hidden: true, submit: [{ pagePath: [], formId: 'authorization-answer' }] }] }),

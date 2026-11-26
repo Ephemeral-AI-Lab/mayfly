@@ -243,9 +243,9 @@ it('yields scroll keys to the content region only for content-scroll overlays', 
     expect(scroll).toHaveBeenCalledWith('up', 20)
     slot.component.handleInput?.('\x1b[6~')
     expect(scroll).toHaveBeenCalledWith('down', 20)
-    slot.component.handleInput?.('\x1b[1;2A')
+    slot.component.handleInput?.('K')
     expect(scroll).toHaveBeenCalledWith('up', 3)
-    slot.component.handleInput?.('\x1b[1;2B')
+    slot.component.handleInput?.('J')
     expect(scroll).toHaveBeenCalledWith('down', 3)
     // Ordinary keys fall through to the surface unchanged.
     slot.component.handleInput?.('x')
@@ -365,8 +365,8 @@ it.each([2, 160])('lays out a %s-line preview on its first editor-overlay frame 
       expect(rows).toHaveLength(28)
       expect(rows.join('\n')).toContain('PREVIEW 023')
       expect(rows.join('\n')).toContain('options')
-      // The wide browser adds a list before the preview; F5 moves to the next control group.
-      slot.component.handleInput?.('\x1b[15~')
+      // The wide browser adds a list before the preview; Tab moves to the next control group.
+      slot.component.handleInput?.('\t')
       slot.component.handleInput?.('\x1b[B')
       expect(paint(120).join('\n')).toContain('PREVIEW 024')
       slot.component.handleInput?.('\x1b[F')
@@ -439,7 +439,7 @@ it('retains responsive preview positions when a settled focus move recompiles th
     const node = model.node
     const revision = model.revision
     const compiled = bind.mock.calls.length
-    await key('\x1b[15~')
+    await key('\t')
     expect(model.node).toBe(node)
     expect(model.revision).toBeGreaterThan(revision)
     expect(bind.mock.calls.length).toBeGreaterThan(compiled)

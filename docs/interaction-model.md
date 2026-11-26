@@ -24,9 +24,9 @@ interaction state.
 1. A capturing overlay (picker, form, approval, or other editor-slot surface)
    receives keys before the global keymap. Every conversation, including a
    readonly or stored child, renders in the transcript pane with the ordinary
-   editor below it, so global actions such as `F7`/`F8` keep working.
-2. A focused pane receives keys after `F6` moves focus to it; Escape in a pane
-   releases focus back to the editor (`leave`).
+   editor below it, so global actions and `/back`/`/close` keep working.
+2. A focused pane receives keys after empty-prompt `↓` (or `screen.cycleSurface`)
+   moves focus to it; Escape in a pane releases focus back to the editor (`leave`).
 3. In an editor shell (`presentation: 'editor'` decorations such as footer
    notices, slash hints, and editor extensions) the host editor owns every key
    except declared modifier accelerators. The shell never roves focus, never
@@ -47,11 +47,11 @@ a key that dispatch routes elsewhere.
 
 Binding order within a state is:
 
-1. Expanded view (`Ctrl+E`): collapse, scroll, swallow everything else.
+1. Expanded view (`z`): collapse, scroll, swallow everything else.
 2. Escape step, then `Ctrl+C` close when the surface is closable.
 3. Text editing or an open picker: their own bindings, then stop.
-4. Search control (`Ctrl+U` clear, `/` start), expand, declared accelerators,
-   digits for numbered rows, tab switches (`Alt+←/→`), and group moves
+4. Search control (`Ctrl+U` clear, `/` start), expand (`z`), declared accelerators,
+   digits for numbered rows, tab switches (`[`/`]` outside text/filter), and group moves
    (`Tab`/`Shift+Tab`).
 5. The focused control's own keys, then a final swallow.
 
@@ -68,10 +68,10 @@ block of both Website key references against it.
 - **Text fields.** Typing, `Backspace`, or `Enter` starts editing (`Enter` submits
   instead when the form declares `enterSubmits`); while editing, `Enter`
   confirms and moves on (or submits when the form declares `enterSubmits`),
-  and `Alt+Enter` inserts a textarea newline. `Tab` takes the first completion
+  and `Shift+Enter` (or `\`+`Enter`) inserts a textarea newline. `Tab` takes the first completion
   the typed text starts, while the field has `suggestions` and one matches. A
-  number field steps with `←`/`→` within `min` and `max`. `Ctrl+S` submits the
-  surface's form from any field.
+  number field steps with `←`/`→` within `min` and `max`. `s` submits the
+  surface's form from non-text fields.
 - **Select fields.** `↑`/`↓` always move between fields. `←`/`→` cycle the value
   without wrapping and skip disabled options; from an unset value `→` picks the
   first enabled option and `←` the last. `Enter` opens the option list. A
@@ -87,8 +87,8 @@ block of both Website key references against it.
 - **Pickers.** Arrows move the candidate, `Space` toggles in a multiselect,
   `Enter` applies, and `Tab`/`Shift+Tab` apply the candidate (or toggled set)
   before moving to the next group.
-- **Tabs.** `←`/`→` move along a focused tab strip; `Alt+←/→` switch tabs from
-  anywhere. In a wizard, a plain `←`/`→` on an option row walk the steps too,
+- **Tabs.** `←`/`→` move along a focused tab strip; `[`/`]` switch tabs from
+  anywhere outside text editing or filtering. In a wizard, a plain `←`/`→` on an option row walk the steps too,
   because such a row has nothing for them to adjust. A wizard runs the same step
   validation on a forward tab switch as on its Next action.
 - **Text rows.** A list row with an `input` is edited in place by the same editor
@@ -106,7 +106,7 @@ step it will take:
 
 | Step | Hint | Effect |
 | --- | --- | --- |
-| `collapse` | collapse | Leave the `Ctrl+E` expanded view |
+| `collapse` | collapse | Leave the `z` expanded view |
 | `cancel` | cancel | Discard an open picker and stay on the field |
 | `done` | done | End text editing, keeping the draft |
 | `end-search` | end search | End an active search, keeping the filter |
@@ -134,8 +134,7 @@ asks "Discard unsaved changes?" unless its definition declares
 A filterable list starts searching on the first printable character or `/`;
 `Backspace` on an idle list does nothing. While searching, typed text and
 `Backspace` edit the query, `Ctrl+U` clears it, and Escape ends the search with
-the filter kept. Modifier accelerators (for example `Alt+Enter` or `Ctrl+R`)
-still fire while searching, and `Space` still toggles in multi-select lists.
+the filter kept. Non-printable modifier accelerators still fire while searching, and `Space` still toggles in multi-select lists.
 The validator rejects printable accelerators on any page with a filterable
 list, so typed text always reaches the filter.
 
@@ -159,9 +158,9 @@ rejects (a plan declines, with no note). `Ctrl+G` opens the request in `$EDITOR`
 
 ## Stream selection and search
 
-`Alt+↑` (or `F4`) with an empty prompt moves focus to the newest row of the conversation stream, and `Alt+↓`
-or `Esc` returns to the prompt. On a row, `Enter` opens or folds it, `c` copies its text, `Ctrl+C` copies its raw
-JSON, and `Ctrl+G` opens it in `$EDITOR`. In conversation mode `/` searches toward the newer rows and `?` toward the
+`Ctrl+X` moves focus to the newest row of the conversation stream, and `Ctrl+X`, `q`,
+or `Esc` returns to the prompt. On a row, `Enter` opens or folds it, `c` copies its text, `Shift+C` copies its raw
+JSON, `[`/`]` jump turns, `g`/`G` jump top/bottom, and `Ctrl+G` opens it in `$EDITOR`. In conversation mode `/` searches toward the newer rows and `?` toward the
 older ones, as a regular expression with smart case, in a line above the editor. `Enter` selects the first match
 from the cursor, `↑`/`↓` and `n`/`N` walk every occurrence, and `Esc` ends the search (a second `Esc` returns to the
 prompt).
@@ -202,7 +201,7 @@ core `core-context-hints` catalog.
   its `Esc` hint. Number fields render their `unit`.
 - Action `key` must be a key id, cannot be a reserved navigation key (`enter`,
   `escape`, `tab`, `shift+tab`, `space`, `backspace`, arrows, `pageup`,
-  `pagedown`, `home`, `end`, `alt+left`, `alt+right`, `ctrl+c`, `ctrl+e`,
+  `pagedown`, `home`, `end`, `[`, `]`, `z`, `ctrl+c`,
   `ctrl+u`), and cannot repeat on one page.
 - Submitting a form retires validation and read operations still pending for
   that form, so a late reply cannot overwrite the submitted result.
@@ -240,7 +239,7 @@ this contract.
   from the pending inbox as soon as the aborted turn has settled (the
   `turn()` loop in `dsh-agent-loop` continues while the inbox has pending
   input). Nothing the user queued is discarded by an interrupt; the user
-  cancels a message with `d` on its row of the stream.
+  cancels a message with `x` on its row of the stream.
 - **A flow in progress** (the test that makes `Esc` interrupt instead of
   clearing the draft, and that holds the `■ interrupting…` latch open) is the
   displayed Agent running, not a descendant. With only a subagent running,

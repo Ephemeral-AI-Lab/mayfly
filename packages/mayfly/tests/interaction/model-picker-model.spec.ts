@@ -18,7 +18,7 @@ it('keeps an unknown or retired native default unselected instead of inventing a
     ],
   })
   if (node.child.kind !== 'list') throw new Error('The model picker must expose its shared list')
-  expect(node.footer).toMatchObject({ kind: 'actions', id: 'model-picker-actions', items: [{ id: 'refresh', label: 'Refresh', hintLabel: 'refresh', key: 'ctrl+r', hidden: true }] })
+  expect(node.footer).toMatchObject({ kind: 'actions', id: 'model-picker-actions', items: [{ id: 'refresh', label: 'Refresh', hintLabel: 'refresh' }] })
   const [unset, retired] = node.child.items
   expect(unset?.segment).toEqual({ label: 'Thinking', options: [{ id: 'low', label: 'low' }, { id: 'high', label: 'high' }] })
   expect(retired?.segment).toMatchObject({ selectedId: 'high' })

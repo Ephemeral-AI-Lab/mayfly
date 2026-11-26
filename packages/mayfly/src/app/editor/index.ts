@@ -7,7 +7,11 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import type { QueueAction, SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/client'
-import type { MayflyAutocompleteProvider, MayflyComponent, MayflyFocusable } from '../../core/types.ts'
+import { panel as uiPanel, ui } from '@ephemeral-ai/mayfly-ui'
+import {
+  ACTION_BACKSPACE, ACTION_CANCEL, ACTION_EXTERNAL_EDITOR, ACTION_INTERRUPT, ACTION_QUEUE, ACTION_SUBMIT,
+} from '../../core/key-actions.ts'
+import type { MayflyAutocompleteProvider } from '../../core/types.ts'
 import { mountInteractionLocale } from '../../interaction/locale.ts'
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import { EditorAttachments } from './attachments.ts'
@@ -24,7 +28,6 @@ import { copyLocalText } from '../local/clipboard.ts'
 import { editLocalText, resolveExternalEditorCommand } from '../local/external-editor.ts'
 import { clipboardFailureNotice, LocalImagePaste } from '../local/image-paste.ts'
 import { LocalProcessOwner } from '../local/process.ts'
-import { remotePanelOverlayOptions } from '../panels.ts'
 import { RemoteEditorFeedback } from '../editor-feedback.ts'
 import type {
   EditorFeatureController,
@@ -34,14 +37,6 @@ import type {
   EditorToken,
 } from './types.ts'
 
-
-
-
-
-
-
-
-
 const EMPTY_PROVIDER: MayflyAutocompleteProvider = {
   getSuggestions: () => Promise.resolve(null),
   applyCompletion: (lines, cursorLine, cursorCol) => ({ lines: [...lines], cursorLine, cursorCol }),
@@ -49,16 +44,6 @@ const EMPTY_PROVIDER: MayflyAutocompleteProvider = {
 
 function selectionKey(selected: EditorFeatureSession | undefined): string {
   return selected === undefined ? '' : `${selected.ref.host}\0${selected.ref.sessionId}\0${String(selected.generation)}`
-}
-
-class ImagePreview implements MayflyFocusable {
-  focused = false
-  constructor(private readonly image: MayflyComponent, private readonly close: () => void) {}
-  handleInput(data: string): void {
-    if (data === '\x1b' || data === '\x03' || data === 'q' || data === 'Q') this.close()
-  }
-  render(width: number): string[] { return this.image.render(width) }
-  invalidate(): void { this.image.invalidate() }
 }
 
 /**
@@ -78,7 +63,8 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
   let routeKey = selectionKey(options.session())
   let offCommands: (() => void) | undefined
   let offPreset: (() => void) | undefined
-  let preview: { hide(): void } | undefined
+  let preview: { dispose(): void } | undefined
+  let previewSerial = 0
   let pasteRunning = false
   let externalRunning = false
   let lastInterruptAt = 0
@@ -135,7 +121,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
   const closePreview = (): void => {
     const active = preview
     preview = undefined
-    active?.hide()
+    active?.dispose()
     if (!disposed && active !== undefined) focusEditor()
   }
 
@@ -240,14 +226,46 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
     const image = attachments.image(token.text)
     if (image === undefined) return
     closePreview()
-    const component = options.components.createImage({
-      data: image.data,
-      mediaType: image.mediaType,
-      filename: image.name,
-      maxHeightCells: Math.max(4, Math.min(40, options.screen.rows - 6)),
+    const overlays = options.ctx.get('mayflyOverlays')
+    const images = options.ctx.get('mayflyUiImages')
+    if (overlays === undefined || images === undefined) return
+    const attachmentId = `editor-preview/${String(++previewSerial)}`
+    const offImage = images.provide(async (id) => id === attachmentId
+      ? { data: image.data, mediaType: image.mediaType, ...image.name === undefined ? {} : { name: image.name } }
+      : undefined)
+    const maxRows = Math.max(4, Math.min(40, options.screen.rows - 6))
+    const label = image.name ?? token.text
+    const view = uiPanel({
+      title: label,
+      escapeLabel: 'close',
+      body: ui.image({ attachmentId, alt: label, maxRows }),
+      footer: ui.actions({ id: 'image-preview-actions', items: [{ id: 'close', key: 'q', label: t('Close'), hidden: true, dismiss: true }] }),
     })
-    const handle = options.screen.showOverlay(new ImagePreview(component, closePreview), remotePanelOverlayOptions(options.screen, { maxHeight: '90%' }))
-    preview = handle
+    const handle = overlays.open(
+      {
+        id: 'mayfly.image-preview',
+        presentation: 'editor',
+        capturing: true,
+        dismissible: true,
+        scope: { kind: 'app', targetId: 'image-preview' },
+        onEvent: {
+          action: (event) => {
+            if (event.kind === 'dismiss' || (event.kind === 'activate' && event.actionId === 'close')) {
+              closePreview()
+              return { kind: 'completed', dismiss: true }
+            }
+            return { kind: 'completed' }
+          },
+        },
+      },
+      view,
+    )
+    preview = {
+      dispose() {
+        handle.dispose()
+        offImage()
+      },
+    }
   }
 
   const editDraft = async (): Promise<void> => {
@@ -377,6 +395,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
       }
       await panel.show(signal)
     },
+    pasteImage,
     updateQueue(itemId: MessageId, action: QueueAction): Promise<boolean> {
       detectSelection()
       return submit.updateQueue(itemId, action)
@@ -489,7 +508,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
       processes.dispose()
       panel.close()
       skills.dispose()
-      preview?.hide()
+      preview?.dispose()
       preview = undefined
       autocomplete.dispose()
       submit.dispose()
@@ -570,24 +589,51 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
     detectSelection()
     if (options.startupKey?.(data, editor.getText()) === true) return true
     const running = options.session()?.session.getSnapshot().running === true
-    if (options.keymap.matches(data, 'mayfly.interaction.backspace') && editor.tokenBackspace()) return true
+    if (options.keymap.matches(data, ACTION_BACKSPACE)) {
+      if (editor.tokenBackspace()) return true
+      if (mode === 'bash' && editor.getText().length === 0) {
+        setMode('prompt')
+        return true
+      }
+      return false
+    }
     if (options.keymap.matches(data, 'mayfly.image.paste')) {
       void pasteImage()
       return true
     }
-    if (options.keymap.matches(data, 'ui.accept') && editor.isShowingAutocomplete()) {
-      const view = editor.completion()
-      const item = view?.kind === 'files' ? view.items[view.index] : undefined
-      if (item !== undefined && item.label.endsWith('/')) {
-        editor.handleInput?.('\t')
-        if (item.value.endsWith('"') || item.value.endsWith("'")) editor.handleInput?.('\x1b[C')
-        editor.insertText(' ')
-        autocomplete.acceptDirectory(item.value)
-        editor.refreshAutocomplete()
+    if (options.keymap.matches(data, ACTION_SUBMIT)) {
+      if (editor.isShowingAutocomplete()) {
+        const view = editor.completion()
+        const item = view?.kind === 'files' ? view.items[view.index] : undefined
+        if (item !== undefined && item.label.endsWith('/')) {
+          editor.handleInput?.('\t')
+          if (item.value.endsWith('"') || item.value.endsWith("'")) editor.handleInput?.('\x1b[C')
+          editor.insertText(' ')
+          autocomplete.acceptDirectory(item.value)
+          editor.refreshAutocomplete()
+          return true
+        }
+        return false
+      }
+      const raw = editor.getText()
+      if (raw.endsWith('\\') && editor.caretOffset() === raw.length) {
+        editor.handleInput?.('\x7f')
+        editor.insertText('\n')
         return true
       }
+      if (running && mode === 'prompt' && raw.trim().length > 0 && parseEditorCommand(raw.trim()) === undefined) {
+        return submit.steer()
+      }
+      return false
     }
-    if (options.keymap.matches(data, 'ui.external')) {
+    if (options.keymap.matches(data, ACTION_QUEUE)) {
+      const raw = editor.getText()
+      if (!editor.isShowingAutocomplete() && running && mode === 'prompt' && raw.trim().length > 0 && parseEditorCommand(raw.trim()) === undefined) {
+        return submit.queue()
+      }
+      return false
+    }
+    if (options.keymap.matches(data, ACTION_EXTERNAL_EDITOR)) {
       const view = editor.isShowingAutocomplete() ? editor.completion() : undefined
       const row = view?.kind === 'files' ? view.items[view.index] : undefined
       if (row !== undefined && !row.label.endsWith('/')) {
@@ -606,7 +652,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
       void editDraft()
       return true
     }
-    if (options.keymap.matches(data, 'ui.cancel')) {
+    if (options.keymap.matches(data, ACTION_CANCEL)) {
       if (editor.isShowingAutocomplete()) return false
       if (running) {
         void submit.cancel()
@@ -616,9 +662,14 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
         setMode('prompt')
         return true
       }
-      return submit.clearDraft() || previousKey?.(data) === true
+      if (submit.clearDraft()) return true
+      if (options.session()?.access === 'readonly' && options.local.returnPrimary !== undefined) {
+        options.local.returnPrimary()
+        return true
+      }
+      return previousKey?.(data) === true
     }
-    if (options.keymap.matches(data, 'mayfly.interaction.interrupt')) {
+    if (options.keymap.matches(data, ACTION_INTERRUPT)) {
       if (submit.clearDraft()) return true
       if (running) {
         void submit.cancel()
@@ -633,10 +684,6 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
       lastInterruptAt = now
       options.notice.set(t('press Ctrl+C again to exit'))
       return true
-    }
-    if (options.keymap.matches(data, 'mayfly.interaction.steer')) {
-      if (editor.getText().trim().length === 0) return previousKey?.(data) ?? false
-      return submit.steer()
     }
     return previousKey?.(data) ?? false
   }

@@ -260,26 +260,26 @@ describe('views lane through the direct pane renderer', () => {
     }
   })
 
-  it('enters the first view on F6 ahead of the interactive panes, walks on to them, and returns to the prompt', async () => {
+  it('enters the first view when cycling surfaces ahead of the interactive panes, walks on to them, and returns to the prompt', async () => {
     const f = await fixture()
     try {
       f.register({ id: 'agents', placement: 'views', title: 'Agents', summary: item('Agents'), render: actions('a', 'Open') })
       f.register({ id: 'pane', placement: 'bottom', render: actions('p', 'Pane action') })
       await flush(8)
       const lane = f.runtime.surfaces.views
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(lane.isEntered).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('@views')
       expect(f.runtime.focused()).toBe(lane.component)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(lane.isEntered).toBe(false)
       expect(f.runtime.surfaces.focusedId).toBe('pane')
-      f.keymap.invoke('mayfly.surface.previous')
+      expect(f.root.mayflyScreen.cycleSurface(-1)).toBe(true)
       expect(lane.isEntered).toBe(true)
-      f.keymap.invoke('mayfly.surface.previous')
+      expect(f.root.mayflyScreen.cycleSurface(-1)).toBe(true)
       expect(lane.isEntered).toBe(false)
       expect(f.runtime.focused()).toBe(f.runtime.editor)
-      f.keymap.invoke('mayfly.surface.previous')
+      expect(f.root.mayflyScreen.cycleSurface(-1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('pane')
     } finally {
       await f.dispose()

@@ -93,7 +93,7 @@ function fakeScreen(options: { queued?: { id: string, text: string, lane: 'turn'
     const node = slot.published.at(-1) as MayflyUiNode
     return (node.kind === 'stack' ? node.children[0]!.node : node) as MayflyListNode
   }
-  return { controller, slot, lines, focusMode, press, type, accept, abandon, listOf, last: () => slot.focusRows.at(-1) }
+  return { controller, screen, slot, lines, focusMode, press, type, accept, abandon, listOf, last: () => slot.focusRows.at(-1) }
 }
 
 describe('opening and typing a search', () => {
@@ -103,7 +103,10 @@ describe('opening and typing a search', () => {
     expect(s.lines).toHaveLength(1)
     expect(s.lines[0]!.options.prefix).toBe('/')
     expect(s.slot.spotlit.at(-1)).toBe(true)
-    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
+    expect(s.slot.keys.at(-1)).toEqual({
+      'shift+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp,
+      '[': STREAM.prevTurn, ']': STREAM.nextTurn, g: STREAM.top, 'shift+g': STREAM.bottom, q: STREAM.leave,
+    })
     expect(s.focusMode.at(-1)).toBe('search')
     expect(s.lines[0]!.status.at(-1)).toBe('Type a regular expression · Enter to select · Esc to cancel')
   })
@@ -303,7 +306,10 @@ describe('ending a search', () => {
     s.abandon()
     expect(s.lines[0]!.disposed).toBe(true)
     expect(s.slot.spotlit.at(-1)).toBe(false)
-    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
+    expect(s.slot.keys.at(-1)).toEqual({
+      'shift+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp,
+      '[': STREAM.prevTurn, ']': STREAM.nextTurn, g: STREAM.top, 'shift+g': STREAM.bottom, q: STREAM.leave,
+    })
     expect(s.slot.focusRows).toHaveLength(before)
     expect(s.focusMode.at(-1)).toBe('conversation')
     expect(s.listOf().highlight).toBeUndefined()
@@ -428,19 +434,29 @@ describe('the keys of a queued message under the cursor', () => {
 
   it('binds queued keys only on queued rows, keeps undo after cancel until focus or view changes, and honors keymap rebinds', () => {
     const s = rig()
-    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
+    expect(s.slot.keys.at(-1)).toEqual({
+      'shift+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp,
+      '[': STREAM.prevTurn, ']': STREAM.nextTurn, g: STREAM.top, 'shift+g': STREAM.bottom, q: STREAM.leave,
+    })
     s.slot.onFocusChange!(true)
     s.slot.onMove!('queued.m1')
-    expect(s.slot.keys.at(-1)).toMatchObject({ e: STREAM.queuedEdit, s: STREAM.queuedSteer, d: STREAM.queuedCancel, u: STREAM.queuedUndo })
+    expect(s.slot.keys.at(-1)).toMatchObject({ e: STREAM.queuedEdit, s: STREAM.queuedSteer, x: STREAM.queuedCancel, u: STREAM.queuedUndo })
     s.slot.onMove!('queued.m2')
     expect(s.slot.keys.at(-1)?.['s']).toBeUndefined()
-    expect(s.slot.keys.at(-1)).toMatchObject({ e: STREAM.queuedEdit, d: STREAM.queuedCancel, u: STREAM.queuedUndo })
+    expect(s.slot.keys.at(-1)).toMatchObject({ e: STREAM.queuedEdit, x: STREAM.queuedCancel, u: STREAM.queuedUndo })
     s.slot.cursor = 'queued.m2'
     s.press(STREAM.queuedCancel)
     s.slot.onMove!('user:1')
-    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp, u: STREAM.queuedUndo })
+    expect(s.slot.keys.at(-1)).toEqual({
+      'shift+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp,
+      '[': STREAM.prevTurn, ']': STREAM.nextTurn, g: STREAM.top, 'shift+g': STREAM.bottom, q: STREAM.leave,
+      u: STREAM.queuedUndo,
+    })
     s.slot.onFocusChange!(false)
-    expect(s.slot.keys.at(-1)).toEqual({ 'ctrl+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp })
+    expect(s.slot.keys.at(-1)).toEqual({
+      'shift+c': STREAM.copyRaw, '/': STREAM.findDown, '?': STREAM.findUp,
+      '[': STREAM.prevTurn, ']': STREAM.nextTurn, g: STREAM.top, 'shift+g': STREAM.bottom, q: STREAM.leave,
+    })
     s.slot.onFocusChange!(true)
     s.slot.cursor = 'queued.m1'
     s.slot.onMove!('queued.m1')
@@ -492,5 +508,40 @@ describe('the keys of a queued message under the cursor', () => {
     expect(keysPublished.at(-1)?.['ctrl+e']).toBe(STREAM.queuedEdit)
     controller.dispose()
     expect(listeners.size).toBe(0)
+  })
+})
+
+describe('turn jumps, top/bottom, and leaving the stream', () => {
+  it('jumps between turns with [ and ], jumps to top/bottom with g/G, and leaves with q', () => {
+    const s = fakeScreen({ queued: [{ id: 'm1', text: 'queued follow-up', lane: 'turn' }] })
+    const initialPublished = s.slot.published.length
+    // From a queued row, [ jumps to the last turn; [ again jumps to the first turn; ] steps forward.
+    s.slot.cursor = 'queued.m1'
+    s.press(STREAM.prevTurn)
+    expect(s.slot.published.length).toBeGreaterThan(initialPublished)
+    const afterLast = s.listOf().items.filter(item => item.id.startsWith('user:'))
+    expect(afterLast.length).toBeGreaterThanOrEqual(2)
+    s.slot.cursor = afterLast.at(-1)!.id
+    s.press(STREAM.prevTurn)
+    s.slot.cursor = afterLast[0]!.id
+    s.press(STREAM.nextTurn)
+    // g jumps to top, G jumps to bottom and follows content.
+    s.press(STREAM.top)
+    s.press(STREAM.bottom)
+    expect(s.screen.followContent).toHaveBeenCalled()
+    // q leaves the stream when no search is open, and ends an active search instead of leaving.
+    s.press(STREAM.leave)
+    expect(s.slot.released).toBe(1)
+    s.press(STREAM.findDown)
+    s.type('needle')
+    s.accept()
+    s.press(STREAM.leave)
+    expect(s.slot.released).toBe(1)
+    expect(s.lines.at(-1)!.disposed).toBe(true)
+    // Empty view ignores turn/top jumps gracefully.
+    s.controller.setView('empty', modelOf([]))
+    s.controller.show('empty')
+    s.press(STREAM.prevTurn)
+    s.press(STREAM.top)
   })
 })

@@ -6,8 +6,9 @@
  * reports the pattern, the accept, and the abandon.
  * @module
  */
-import { Input, matchesKey, type KeyId } from '@earendil-works/pi-tui'
-import { ACTION_CANCEL } from './key-actions.ts'
+import { Input } from '@earendil-works/pi-tui'
+import { ACTION_CANCEL, ACTION_INTERRUPT, ACTION_SUBMIT } from './key-actions.ts'
+import { matchesKeyAction, matchesKeyId } from './key-matching.ts'
 import type { MayflyFocusable, MayflyKeymap, MayflySemanticColors } from './types.ts'
 import { truncateToWidth } from './width.ts'
 
@@ -92,16 +93,16 @@ export class SearchLine implements MayflyFocusable {
   handleInput(data: string): void {
     if (!this.editable) return
     const keymap = this.host.keymap()
-    if (keymap?.matches(data, ACTION_CANCEL) === true || matchesKey(data, 'escape' as KeyId) || matchesKey(data, 'ctrl+c' as KeyId)) {
+    if (matchesKeyAction(keymap, data, ACTION_CANCEL) || matchesKeyAction(keymap, data, ACTION_INTERRUPT)) {
       this.options.onAbandon()
       return
     }
-    if (matchesKey(data, 'enter' as KeyId)) {
+    if (matchesKeyAction(keymap, data, ACTION_SUBMIT)) {
       this.options.onAccept()
       return
     }
     const before = this.input.getValue()
-    if (before === '' && matchesKey(data, 'backspace' as KeyId)) {
+    if (before === '' && matchesKeyId(data, 'backspace')) {
       this.options.onAbandon()
       return
     }

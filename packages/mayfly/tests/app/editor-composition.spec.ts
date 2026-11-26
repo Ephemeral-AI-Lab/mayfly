@@ -12,7 +12,7 @@ import { translate } from './editor-feature-fixture.ts'
 
 const captured = vi.hoisted(() => ({
   options: undefined as EditorFeatureOptions | undefined,
-  controller: { selectionChanged: vi.fn(), hostReconnected: vi.fn(), dispose: vi.fn(), openSkills: vi.fn(async () => {}) },
+  controller: { selectionChanged: vi.fn(), hostReconnected: vi.fn(), dispose: vi.fn(), openSkills: vi.fn(async () => {}), pasteImage: vi.fn(async () => {}) },
 }))
 vi.mock('../../src/app/editor/index.ts', () => ({ attachEditorFeatures: vi.fn((options: EditorFeatureOptions) => { captured.options = options; return captured.controller }) }))
 import { mountEditorComposition } from '../../src/app/editor-composition.ts'
@@ -48,13 +48,14 @@ async function fixture(injected = false, contributed = false, source?: RemoteFea
   const commands = { list: vi.fn(() => [command]), resolve: vi.fn((name: string) => name === command.name ? command : undefined), execute: vi.fn(async () => true) }
   const notice = { set: vi.fn() }
   const focusEditor = vi.fn(), startupKey = vi.fn(() => false), exit = vi.fn()
+  const sideBack = vi.fn(() => true), sideClose = vi.fn(() => true)
   const extensionRuntime = {} as NonNullable<EditorFeatureOptions['extensionRuntime']>
   const handle = mountEditorComposition({ ctx, app: app as never, editor: {} as never, screen: {} as never, components: {} as never, colors: {} as never, keymap: {} as never, notice, localCwd: '/frontend/workspace', exit,
-    ...injected ? { selection: () => selection, subscribeSelection: (listener: () => void) => { side.add(listener); return () => side.delete(listener) }, focusEditor, startupKey, extensionRuntime } : {},
+    ...injected ? { selection: () => selection, subscribeSelection: (listener: () => void) => { side.add(listener); return () => side.delete(listener) }, focusEditor, startupKey, extensionRuntime, sideBack, sideClose } : {},
     ...contributed ? { featureCommands: source ?? commands } : {},
   })
   cleanups.push(async () => { handle.dispose(); await ctx.fiber.dispose() })
-  return { ctx, options: captured.options!, handle, app, client, ref, binding, session, native, upload, openWorkspacePath, topology, states, side, commands, notice, focusEditor, startupKey, exit,
+  return { ctx, options: captured.options!, handle, app, client, ref, binding, session, native, upload, openWorkspacePath, topology, states, side, commands, notice, focusEditor, startupKey, exit, sideBack, sideClose,
     clearRef: () => { currentRef = undefined }, clearBinding: () => { reference = undefined }, restore: () => { currentRef = ref; reference = { binding }; available = client },
     available: (value: HostClient | undefined) => { available = value }, attached: (value: HostClient[]) => { attached = value },
     select: (value: typeof selection) => { selection = value }, generation: () => { generation += 1 }, setStatus: (next: HostConnectionState['status']) => { status = next }, extensionRuntime,
@@ -155,6 +156,15 @@ describe('Remote editor composition', () => {
     await expect(f.options.local.execute(invocation('plan'))).resolves.toEqual({ kind: 'success' })
     await expect(f.options.local.execute(invocation('skills'))).resolves.toEqual({ kind: 'success' })
     expect(captured.controller.openSkills).toHaveBeenCalledOnce()
+    await expect(f.options.local.execute(invocation('paste'))).resolves.toEqual({ kind: 'success' })
+    expect(captured.controller.pasteImage).toHaveBeenCalledOnce()
+    await expect(f.options.local.execute(invocation('back'))).resolves.toEqual({ kind: 'error', text: 'no other conversation is open' })
+    await expect(f.options.local.execute(invocation('close'))).resolves.toEqual({ kind: 'error', text: 'no side conversation is open' })
+    const wired = await fixture(true)
+    await expect(wired.options.local.execute(invocation('back'))).resolves.toEqual({ kind: 'success' })
+    await expect(wired.options.local.execute(invocation('close'))).resolves.toEqual({ kind: 'success' })
+    expect(wired.sideBack).toHaveBeenCalledOnce()
+    expect(wired.sideClose).toHaveBeenCalledOnce()
     const command = invocation('local-fixture')
     await expect(f.options.local.execute(command)).resolves.toEqual({ kind: 'success' })
     expect(f.commands.execute).toHaveBeenCalledWith('local-fixture', ' untouched', command.signal)

@@ -90,7 +90,7 @@ describe('reference descendant command and presentation', () => {
     expect(JSON.stringify(node)).not.toContain('btw')
     expect(JSON.stringify(node)).toContain('"tree":true')
     expect(JSON.stringify(node)).toContain('"filterMode":"slash"')
-    expect(JSON.stringify(node)).toContain('"key":"x"')
+    expect(JSON.stringify(node)).toContain('"semantic":"delete"')
     expect(JSON.stringify(node)).toContain('Stop selected subagent?')
     expect(JSON.stringify(node)).toContain('Its live Agent shuts down; the stored conversation stays browsable.')
     expect(JSON.stringify(node)).not.toContain('agents-open')

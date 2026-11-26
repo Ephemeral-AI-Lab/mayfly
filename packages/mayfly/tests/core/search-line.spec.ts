@@ -155,7 +155,7 @@ describe('SearchLine focus, colors, and keymap', () => {
     const options = { prefix: '/', onChange: vi.fn(), onAccept: vi.fn(), onAbandon: vi.fn() } satisfies MayflySearchLineOptions
     const host = {
       colors: () => undefined,
-      keymap: () => ({ matches: (data: string, action: string) => data === 'q' && action === ACTION_CANCEL }),
+      keymap: () => ({ matches: (data: string, action: string) => data === 'q' && action === ACTION_CANCEL, getKeys: () => ['q'] }),
       requestRender: vi.fn(),
     }
     const search = new SearchLine(options, host as never)

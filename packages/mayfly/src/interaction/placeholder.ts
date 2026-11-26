@@ -58,7 +58,7 @@ export function placeholderLadder(state: PlaceholderState, hintsOff: boolean, t:
   if (hintsOff) return []
   switch (state.kind) {
     case 'main': return state.running
-      ? [t('Type a follow-up to queue it · @ files · # skills'), t('Type a follow-up to queue it')]
+      ? [t('Enter steers · Tab queues · @ files · # skills'), t('Enter steers · Tab queues')]
       : [
           t('Ask anything · / commands · @ files · # skills · ! shell'),
           t('Ask anything · / commands · @ files · # skills'),

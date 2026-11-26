@@ -94,8 +94,6 @@ runtime imports and composition payload.
   composition retires each connection subscription independently; queued
   callbacks from a detached subscription or disposed composition cannot call
   the current editor controller, including after the same Client reattaches.
-  F7 warnings have their own Fiber-owned notification producer: input and
-  same-Host Session changes preserve them; Host changes and unload retire them.
   Browser cleanup owns the mount before overlay publication. An already aborted
   caller opens no panel; synchronous close during registration or an immediate
   locale snapshot leaves no later observer and runs close feedback once.
@@ -233,7 +231,7 @@ runtime imports and composition payload.
   archive actions. Listing and detail reads never retain a Session. Child
   conversations use the operations composition's shared presented-view slot;
   readonly native access metadata and BTW history floors accompany bindings.
-  Only displayed and F7 counterpart views retain native bindings. Listed child
+  Only displayed and `/back` counterpart views retain native bindings. Listed child
   and BTW descriptors reacquire through this same owner when displayed again.
   Retained subagent bindings derive live access from passive native
   `session.list` whole summaries: the official Client display catalog omits
@@ -261,9 +259,8 @@ runtime imports and composition payload.
   current provider when ids repeat. Only the exact `/effort default` argument
   restores provider-default provenance; effort ids and labels otherwise use
   the native case-insensitive matching. Direct model/effort success uses info
-  feedback; picker and Alt+M success uses success feedback. Failed picker writes
-  remain inline action failures, while direct failures use error and failed
-  Alt+M commits use warning.
+  feedback; picker success uses success feedback. Failed picker writes
+  remain inline action failures, while direct failures use error.
   A prompt already closed during mounting must acquire no later ACK observer.
   Retrying profile setup after successful sign-in reuses that exact authorization
   owner and never starts another native authorization attempt.
@@ -500,7 +497,7 @@ a scroll it cannot take asks for a frame, so a lazy document's estimate never le
 last rows out of reach. That holds only while every layer between the document and the
 scroll (the flowing list's painter, a column stack, the surface frame) reports the live
 length and passes `prepare` on: none may slice at a length it read once or keep a height
-it measured before the rows painted. Follow-tail is `Ctrl+↓`'s second press: the first goes to that rule. The
+it measured before the rows painted. Follow-tail is `End`'s second press on an empty prompt: the first goes to that rule. The
 conversation stream (`TranscriptView`, published by `transcript/transcript-model.ts`
 from `transcript/stream-facts.ts`) is the first consumer.
 
@@ -528,8 +525,8 @@ A `mayflyPanes` pane with `placement: 'views'` is a view of the status row, kept
 by `core/views-lane.ts` (`SurfaceManager.views`), not by a pane lane: it has no
 rows of its own, its summary joins the status row through the footer, and an entered
 panel opens under the status row (which stays, with a `━` line under the active item as its second line). A view's slot lives with its `PaneComponent`. Entry keys
-are the named actions `ui.focus-next`, `ui.left`/`ui.right`, and `ui.cancel`;
-`F6` walks the views before the interactive panes. Mayfly's own views register
+are the named actions `ui.down` (empty prompt), `ui.left`/`ui.right`, `ui.tab-prev`/`ui.tab-next`, and `ui.cancel`;
+`screen.cycleSurface` walks the views before the interactive panes. Mayfly's own views register
 through the public pane service, never through core.
 
 ## Shared presentation models
@@ -565,13 +562,13 @@ native Session state, or perform Workspace writes.
 
 `mayflyKeymap` owns every dispatched key as a named action (`ui.save`,
 `ui.search`, `ui.copy`, `ui.delete`, `ui.refresh`, `ui.external`, `ui.cancel`,
-`ui.focus-next`, and the rest of `core/key-actions.ts`) with a scope: `global`,
+`mayfly.focus.stream`, and the rest of `core/key-actions.ts`) with a scope: `global`,
 `editor`, `surface`, or `stream`. A `global` action claims its key in every
 scope; within overlapping scopes a key belongs to one action, and a conflict is
 refused with the owner's name (`KEY_CONFLICT`). `bind`/`reset`/`resetAll` change
 a key for the session (a rebound-away key is dead, not an alias; `Esc` and `Enter`
-stay fixed), `list` offers registered and seen component actions for rebinding,
-and `preferPlain` puts the plain second default first where Alt is not delivered (or the `preferPlainKeys` setting says so).
+stay fixed), and `list` offers registered and seen component actions for rebinding.
+Shipped defaults are prefix-less with zero `Alt+` and zero `F1`–`F12` bindings.
 Component actions (`<owner>.<action>`) appear in nodes and in the hint row under
 the same rule. Printable accelerators never pre-empt a control that takes text,
 and `core/ui-key-grammar.ts` derives the hint row from the same state. A new

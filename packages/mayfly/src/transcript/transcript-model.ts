@@ -9,7 +9,12 @@
 
 import type { MayflyUiEvent, MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { latestTurnOf, queuedIdOf, STREAM, streamTarget, TranscriptStream, type StreamRow, type TranscriptViewFacts } from '../components/transcript-view.ts'
-import { ACTION_FILTER, ACTION_INTERRUPT, ACTION_MOVE_DOWN, ACTION_MOVE_UP } from '../core/key-actions.ts'
+import {
+  ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_STREAM_BOTTOM, ACTION_STREAM_COPY_RAW, ACTION_STREAM_FIND_DOWN,
+  ACTION_STREAM_FIND_UP, ACTION_STREAM_LEAVE, ACTION_STREAM_MATCH_AGAIN, ACTION_STREAM_MATCH_BACK,
+  ACTION_STREAM_NEXT_TURN, ACTION_STREAM_PREV_TURN, ACTION_STREAM_QUEUED_CANCEL, ACTION_STREAM_QUEUED_EDIT,
+  ACTION_STREAM_QUEUED_STEER, ACTION_STREAM_QUEUED_UNDO, ACTION_STREAM_TOP,
+} from '../core/key-actions.ts'
 import type { MayflyNodeSlot } from '../core/node-slot.ts'
 import type { MayflySearchLine } from '../core/search-line.ts'
 import type { MayflyScreenService } from '../core/screen.ts'
@@ -207,6 +212,8 @@ export class TranscriptController {
   private canUndoCancel = false
   /** The cursor row last seen while the stream held focus: only a real move asks the content to reveal it. */
   private lastCursor: string | undefined
+  /** The most recently published stream facts, used by turn and edge jump actions. */
+  private lastFacts: TranscriptViewFacts | undefined
   /** The focused cursor moved out of view: the next content layout scrolls the least that shows it. */
   private pendingReveal = false
 
@@ -281,6 +288,7 @@ export class TranscriptController {
     if (key !== undefined) this.views.get(key)?.fresh.reset()
     this.pendingReveal = false
     this.lastCursor = undefined
+    this.lastFacts = undefined
     this.publish()
     // A different conversation opens at its newest content.
     if (switched) this.screen?.followContent()
@@ -650,6 +658,7 @@ export class TranscriptController {
     this.publishedModel = model
     this.syncSearch(model)
     if (view === undefined || model === null) {
+      this.lastFacts = undefined
       this.setStreaming(false)
       this.stopTick()
       slot.set(null)
@@ -673,6 +682,7 @@ export class TranscriptController {
     // Rows that arrive while the view is scrolled away from the tail are the ones the reader has not seen: a rule marks the first.
     const boundary = view.fresh.observe(messageRowIds(built), this.screen?.contentTail()?.away === true)
     const facts = boundary === undefined ? built : view.fresh.insert(built, boundary, this.options.t('New messages'))
+    this.lastFacts = facts
     slot.track(STREAM.list, view.fresh.rowId)
     slot.setMarked(view.fresh.pending)
     slot.setTurns(latestTurnOf(facts))
@@ -798,22 +808,27 @@ export class TranscriptController {
     const bind = (id: string, fallback: readonly string[], action: string): void => {
       for (const key of keymap === undefined ? fallback : keymap.resolve(id, fallback)) keys[key] = action
     }
-    bind(ACTION_INTERRUPT, ['ctrl+c'], STREAM.copyRaw)
-    bind(ACTION_FILTER, ['/'], STREAM.findDown)
-    bind('mayfly.stream.find-up', ['?'], STREAM.findUp)
+    bind(ACTION_STREAM_COPY_RAW, ['shift+c'], STREAM.copyRaw)
+    bind(ACTION_STREAM_FIND_DOWN, ['/'], STREAM.findDown)
+    bind(ACTION_STREAM_FIND_UP, ['?'], STREAM.findUp)
+    bind(ACTION_STREAM_PREV_TURN, ['['], STREAM.prevTurn)
+    bind(ACTION_STREAM_NEXT_TURN, [']'], STREAM.nextTurn)
+    bind(ACTION_STREAM_TOP, ['g'], STREAM.top)
+    bind(ACTION_STREAM_BOTTOM, ['shift+g'], STREAM.bottom)
+    bind(ACTION_STREAM_LEAVE, ['q'], STREAM.leave)
     if (this.search === undefined && (this.row === 'queued' || this.row === 'steering')) {
-      bind('mayfly.stream.queued-edit', ['e'], STREAM.queuedEdit)
-      if (this.row === 'queued') bind('mayfly.stream.queued-steer', ['s'], STREAM.queuedSteer)
-      bind('mayfly.stream.queued-cancel', ['d'], STREAM.queuedCancel)
-      bind('mayfly.stream.queued-undo', ['u'], STREAM.queuedUndo)
+      bind(ACTION_STREAM_QUEUED_EDIT, ['e'], STREAM.queuedEdit)
+      if (this.row === 'queued') bind(ACTION_STREAM_QUEUED_STEER, ['s'], STREAM.queuedSteer)
+      bind(ACTION_STREAM_QUEUED_CANCEL, ['x'], STREAM.queuedCancel)
+      bind(ACTION_STREAM_QUEUED_UNDO, ['u'], STREAM.queuedUndo)
     } else if (this.search === undefined && this.canUndoCancel) {
-      bind('mayfly.stream.queued-undo', ['u'], STREAM.queuedUndo)
+      bind(ACTION_STREAM_QUEUED_UNDO, ['u'], STREAM.queuedUndo)
     }
     if (this.search?.phase === 'select') {
       bind(ACTION_MOVE_UP, ['up'], STREAM.matchPrev)
       bind(ACTION_MOVE_DOWN, ['down'], STREAM.matchNext)
-      bind('mayfly.stream.match-again', ['n'], STREAM.matchAgain)
-      bind('mayfly.stream.match-back', ['shift+n'], STREAM.matchBack)
+      bind(ACTION_STREAM_MATCH_AGAIN, ['n'], STREAM.matchAgain)
+      bind(ACTION_STREAM_MATCH_BACK, ['shift+n'], STREAM.matchBack)
     }
     return keys
   }
@@ -889,7 +904,7 @@ export class TranscriptController {
     else if (event.kind === 'activate' && event.controlId === 'keys') this.onKey(event.actionId)
   }
 
-  /** The keys the stream answers itself: the searches, and while one is accepted the walk over its matches. */
+  /** The keys the stream answers itself: searches, turn jumps, top/bottom, leave, and queued row actions. */
   private onKey(actionId: string): void {
     if (actionId === STREAM.queuedEdit || actionId === STREAM.queuedSteer || actionId === STREAM.queuedCancel || actionId === STREAM.queuedUndo) this.queuedKey(actionId)
     else if (actionId === STREAM.findDown) this.beginSearch(true)
@@ -898,6 +913,46 @@ export class TranscriptController {
     else if (actionId === STREAM.matchNext) this.searchStep(1)
     else if (actionId === STREAM.matchAgain) this.searchRepeat(true)
     else if (actionId === STREAM.matchBack) this.searchRepeat(false)
+    else if (actionId === STREAM.prevTurn) this.jumpTurn(-1)
+    else if (actionId === STREAM.nextTurn) this.jumpTurn(1)
+    else if (actionId === STREAM.top) this.jumpEdge('top')
+    else if (actionId === STREAM.bottom) this.jumpEdge('bottom')
+    else if (actionId === STREAM.leave) { if (this.search === undefined) this.slot?.release(); else this.endSearch() }
+  }
+
+  /** Jump the stream cursor to the previous or next turn's opening row. */
+  private jumpTurn(delta: -1 | 1): void {
+    const view = this.activeView()
+    const turns = this.lastFacts?.turns
+    if (view === undefined || turns === undefined || turns.length === 0) return
+    const cursor = this.slot?.cursor(STREAM.list)
+    const owner = cursor === undefined ? undefined : view.facts.locate(cursor)
+    const currentIndex = owner === undefined
+      ? (cursor !== undefined && queuedIdOf(cursor) !== undefined ? turns.length : turns.length - 1)
+      : turns.findIndex(turn => turn.number === owner.turn)
+    const targetIndex = Math.max(0, Math.min(turns.length - 1, currentIndex + delta))
+    const target = turns[targetIndex]
+    if (target === undefined || target.rows.length === 0) return
+    this.cursorIds = target.rows.map(row => row.id)
+    this.cursorRev += 1
+    this.publish()
+  }
+
+  /** Jump the stream cursor to the first or last row of the conversation. */
+  private jumpEdge(edge: 'top' | 'bottom'): void {
+    const turns = this.lastFacts?.turns
+    if (edge === 'bottom') {
+      this.cursorIds = undefined
+      this.cursorRev += 1
+      this.publish()
+      this.screen?.followContent()
+      return
+    }
+    const first = turns?.find(turn => turn.rows.length > 0)?.rows.map(row => row.id)
+    if (first === undefined) return
+    this.cursorIds = first
+    this.cursorRev += 1
+    this.publish()
   }
 
   /** `e`, `s`, `d` on a queued message under the cursor, and `u` (which needs no row) for the one cancelled last. */
@@ -1015,6 +1070,7 @@ export class TranscriptController {
     this.canUndoCancel = false
     this.pendingReveal = false
     this.lastCursor = undefined
+    this.lastFacts = undefined
     this.offKeymap?.()
     this.offKeymap = undefined
     this.offLayout?.()

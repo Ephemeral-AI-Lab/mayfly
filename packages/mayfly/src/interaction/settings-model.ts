@@ -22,7 +22,7 @@ const LABELS: Readonly<Record<string, string>> = {
   'llm-deepseek.thinking': 'DeepSeek thinking', 'web-search-deepseek.maxUses': 'Web search max uses',
   'web-search-deepseek.maxTokens': 'Web search max tokens', 'permission.defaultPreset': 'Default permission preset',
   'agent-preset-registry.default': 'Default agent preset', 'agent-preset-registry.selectedDefault': 'Default agent preset',
-  'mayfly.keybindings': 'Key bindings', 'mayfly.preferPlainKeys': 'Prefer keys without Alt',
+  'mayfly.keybindings': 'Key bindings',
   'mayfly.prices': 'Token prices', 'mayfly.usdCnyRate': 'CNY per USD', 'mayfly.lowBalanceCny': 'Low balance (CNY)', 'mayfly.lowBalanceUsd': 'Low balance (USD)',
 }
 
@@ -135,7 +135,7 @@ export function settingsProjection(descriptor: SettingsDescriptor, writable: boo
     ...readonly,
     ui.actions({ id: 'settings-actions', items: [
       { id: 'save', label: t('Save'), hintLabel: t('save'), semantic: 'save', hidden: true, intent: 'primary', submit: [{ pagePath, formId: 'settings-form' }], disabled: !writable || bindings.size === 0 },
-      { id: 'refresh', label: t('Refresh'), hintLabel: t('refresh'), key: 'ctrl+r', hidden: true },
+      { id: 'refresh', label: t('Refresh'), hintLabel: t('refresh'), semantic: 'refresh', hidden: true },
     ] }),
   ]) }
 }

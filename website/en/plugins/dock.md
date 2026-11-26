@@ -38,7 +38,7 @@ entry never costs two dock rows.
 
 A `views` pane has no lane of its own: it declares a `summary` that joins the status row and updates it with
 `setSummary()` (`null` takes the view out of the row). `set(node)` publishes the panel that opens under the row while the
-view is entered with `Alt+↓`, `F5`, or `F6`. `size` and `narrow` do not apply.
+view is entered with `↓` on an empty prompt. `size` and `narrow` do not apply.
 
 ## Overlay
 

@@ -8,7 +8,7 @@ Remote TUI machine.
 | Configuration | UI entry | Owner |
 | --- | --- | --- |
 | Providers and credentials | `/provider`, `/provider add` | Native Host provider/credentials controllers |
-| Model and reasoning effort | `/model`, `/effort`, `Alt+M` | Native Host catalogs, defaults, and Session Controller |
+| Model and reasoning effort | `/model`, `/effort` | Native Host catalogs, defaults, and Session Controller |
 | Agent preset | `/preset` | Native Host preset registry |
 | Sandbox and approval | `/permissions`, native `/permission` | Native Host permission services |
 | Locale and persistent theme default | `/settings` | Host settings; TUI applies presentation locally |
@@ -24,8 +24,7 @@ a blank secret field does not contain the saved value.
 `/model` and `/effort` open their pickers without arguments and request native
 writes with arguments. Sessionless selections update Host defaults for the
 first Session. Native `@deepseek-ai/dsh-agent` owns the Session's
-`modelSelection` projection; writes go through Session Controller. `Alt+M`
-cycles within the current provider while preserving the draft.
+`modelSelection` projection; writes go through Session Controller.
 
 Host public APIs own provider setup, configurable catalogs, model metadata,
 and validation. Follow the [Harness reference](https://deepseek-harness.github.io/deepseek-harness/reference/)

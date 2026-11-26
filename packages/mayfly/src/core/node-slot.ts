@@ -6,12 +6,12 @@
  *
  * @module @ephemeral-ai/mayfly/core/node-slot
  */
-import { matchesKey, type KeyId } from '@earendil-works/pi-tui'
 import { freezeWire, type MayflyTranslate, type MayflyUiEvent, type MayflyUiEventContext, type MayflyUiEventEndpoint, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { compileMayflyUiSurfaceNode, MayflyUiSurfaceRuntime, type MayflyCompiledUi, type MayflyUiViewport } from './ui-compiler.ts'
 import type { MayflyContentCache } from './ui-content-cache.ts'
 import type { MayflyUiImageSource } from './ui-images.ts'
-import { ACTION_CANCEL, ACTION_FOCUS_NEXT } from './key-actions.ts'
+import { ACTION_CANCEL, ACTION_FOCUS_STREAM } from './key-actions.ts'
+import { matchesKeyId } from './key-matching.ts'
 import type { UiAnimationClock } from './ui-loader-animation.ts'
 import type { UiInteractionService } from './ui-interaction-state.ts'
 import type { UiSurfaceModel, UiSurfaceSnapshot } from './ui-interaction-surface.ts'
@@ -295,9 +295,9 @@ class NodeSlotSurface implements MayflyFocusable {
   handleInput(data: string): void {
     const attachment = this.attachment
     if (attachment === undefined) return
-    // Leaving is the owner's call once no inner Escape step remains; `Alt+↓` steps straight back down the focus levels.
+    // Leaving is the owner's call once no inner Escape step remains; `Ctrl+X` toggles straight back to the prompt.
     if (this.leave !== undefined) {
-      if (attachment.keymap.matches(data, ACTION_FOCUS_NEXT)) {
+      if (attachment.keymap.matches(data, ACTION_FOCUS_STREAM)) {
         this.leave()
         return
       }
@@ -307,7 +307,7 @@ class NodeSlotSurface implements MayflyFocusable {
       }
     }
     for (const [key, actionId] of Object.entries(this.keys)) {
-      if (matchesKey(data, key as KeyId)) {
+      if (matchesKeyId(data, key)) {
         this.onKey(actionId)
         return
       }

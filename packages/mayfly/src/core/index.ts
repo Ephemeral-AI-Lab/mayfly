@@ -183,7 +183,7 @@ export async function apply(ctx: Context): Promise<void> {
   // declaration — which a self-provided service cannot carry. Registration
   // is still effect-bound, so unloading reverts it.
   const keymap = new MayflyKeymapService(ctx)
-  // A rebind or the plain-key preference changes hints on screen: repaint them at once.
+  // A rebind changes hints on screen: repaint them at once.
   ctx.effect(() => keymap.subscribe(() => runtime.requestRender()))
   ctx.plugin(MayflyTerminalInfoService, { background: runtime.background, kittyKeyboard: runtime.kittyKeyboard })
   ctx.plugin(MayflyScreenService, runtime)
@@ -192,8 +192,6 @@ export async function apply(ctx: Context): Promise<void> {
     inject: ['mayflyScreen'],
     apply(owner: Context) {
       owner.effect(() => runtime.tui.addInputListener((data) => {
-        // The first F2-F5 press, wherever focus is, tells the keymap the host may not deliver Alt.
-        keymap.notePlainKey(data)
         return owner.mayflyScreen.capturesInput === true || !keymap.dispatch(data, owner.mayflyScreen.activeScope) ? undefined : { consume: true }
       }))
     },

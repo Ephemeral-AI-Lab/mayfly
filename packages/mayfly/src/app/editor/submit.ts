@@ -107,14 +107,31 @@ export class EditorSubmit {
     this.begin(line, 'queue', submitted, historyText, prepared?.captured)
   }
 
-  /** Ctrl+Enter path; unlike Enter it bypasses the native funnel but uses the same transforms and request identity. */
+  /** Running-turn Enter path (Option B): sends draft as an immediate steer with the same request identity. */
   steer(): boolean {
     const value = this.options.editor.getExpandedText().trim()
     if (value.length === 0) return false
     const submitted = this.options.editor.captureDraft?.() ?? emptyDraft(value)
+    const historyText = submitted.raw.trim()
+    this.options.editor.addToHistory(historyText, submitted.pastes)
+    this.stashHistory()
     this.options.editor.setText('')
     this.options.draft.clearDraft()
-    this.begin(value, 'steer', submitted)
+    this.begin(value, 'steer', submitted, historyText)
+    return true
+  }
+
+  /** Running-turn Tab path (Option B): queues draft for the next turn without interrupting the running step. */
+  queue(): boolean {
+    const value = this.options.editor.getExpandedText().trim()
+    if (value.length === 0) return false
+    const submitted = this.options.editor.captureDraft?.() ?? emptyDraft(value)
+    const historyText = submitted.raw.trim()
+    this.options.editor.addToHistory(historyText, submitted.pastes)
+    this.stashHistory()
+    this.options.editor.setText('')
+    this.options.draft.clearDraft()
+    this.begin(value, 'queue', submitted, historyText)
     return true
   }
 

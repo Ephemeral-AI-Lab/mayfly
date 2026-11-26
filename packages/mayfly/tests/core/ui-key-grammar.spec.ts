@@ -2,7 +2,7 @@
  * @module @ephemeral-ai/mayfly/tests/core/ui-key-grammar
  */
 import { describe, expect, it } from 'vitest'
-import { ACTION_END, ACTION_FOCUS_NEXT, ACTION_FOCUS_PREV, ACTION_HOME, ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_NEXT_TAB, ACTION_PREV_TAB, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT, ACTION_SUBMIT, printableKey } from '../../src/core/key-actions.ts'
+import { ACTION_END, ACTION_HOME, ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_NEXT_CONTROL, ACTION_NEXT_TAB, ACTION_PREV_TAB, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT, ACTION_SHIFT_TAB, ACTION_SUBMIT, printableKey } from '../../src/core/key-actions.ts'
 import { grammarHints, keyGrammar, type GrammarControl, type GrammarState } from '../../src/core/ui-key-grammar.ts'
 
 function state(overrides: Partial<GrammarState>): GrammarState {
@@ -90,11 +90,11 @@ describe('tabs, rails, and the ← ladder in the grammar', () => {
     expect(grammarHints(keyGrammar(rail)).map(hint => [hint.id, hint.label, hint.actions])).toEqual([
       ['navigate', 'labels', [ACTION_MOVE_UP, ACTION_MOVE_DOWN]], ['activate', 'open', [ACTION_SEGMENT_RIGHT]],
     ])
-    // Plain arrows move a focused strip; the hint keeps naming Alt+←/→, which also work from the page.
+    // Plain arrows move a focused strip; the hint names [/], which also work from the page outside text editing.
     const strip = state({ tabs: true, control: { kind: 'tab' }, siblings: 3 })
     expect(intents(strip, ACTION_SEGMENT_LEFT)).toEqual(['tab-switch'])
     expect(intents(strip, ACTION_SEGMENT_RIGHT)).toEqual(['tab-switch'])
-    expect(grammarHints(keyGrammar(strip)).find(hint => hint.id === 'tabs')).toMatchObject({ compact: 'Alt+←→' })
+    expect(grammarHints(keyGrammar(strip)).find(hint => hint.id === 'tabs')).toMatchObject({ actions: [ACTION_PREV_TAB, ACTION_NEXT_TAB] })
   })
 
   it('walks a wizard with the plain arrows only from a row that has no use for them', () => {
@@ -103,11 +103,12 @@ describe('tabs, rails, and the ← ladder in the grammar', () => {
     expect(intents({ tabs: true, wizard: true, control: row }, ACTION_SEGMENT_RIGHT)).toEqual(['tab-switch'])
     expect(hinted(row)).toMatchObject({ label: 'tabs', actions: [ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT] })
     expect(hinted(row, { tabsLabel: 'question' })).toMatchObject({ label: 'question' })
-    // A search names only what ends it; the keys stay.
+    // A search names only what ends it; printable tab switches stay off while searching.
     expect(hinted(row, { list: { filterable: true, searching: true, query: true, pasting: false } })).toBeUndefined()
-    for (const own of [{ ...row, segment: 'thinking' }, { ...row, tree: true }, { ...row, expandable: true }, { ...row, input: { atStart: false, atEnd: true } }]) {
+    for (const own of [{ ...row, segment: 'thinking' }, { ...row, tree: true }, { ...row, expandable: true }]) {
       expect(hinted(own)?.actions).toEqual([ACTION_PREV_TAB, ACTION_NEXT_TAB])
     }
+    expect(hinted({ ...row, input: { atStart: false, atEnd: true } })).toBeUndefined()
     expect(intents({ tabs: true, control: row }, ACTION_SEGMENT_RIGHT)).toEqual(['navigate'])
   })
 
@@ -125,15 +126,15 @@ describe('tabs, rails, and the ← ladder in the grammar', () => {
     expect(first({ atStart: false, atEnd: true }, ACTION_SEGMENT_RIGHT)).toBe('swallow')
   })
 
-  it('words the tab switch with the strip\'s hint word, and binds the focus levels everywhere outside editing', () => {
+  it('words the tab switch with the strip\'s hint word, and binds Tab/Shift+Tab focus levels outside editing', () => {
     expect(grammarHints(keyGrammar(state({ tabs: true, control: { kind: 'empty-list' } }))).find(hint => hint.id === 'tabs')).toMatchObject({ label: 'tabs' })
     expect(grammarHints(keyGrammar(state({ tabs: true, tabsLabel: 'views', control: { kind: 'empty-list' } }))).find(hint => hint.id === 'tabs')).toMatchObject({ label: 'views' })
     for (const control of [{ kind: 'scroll' }, { kind: 'toggle' }, { kind: 'empty-list' }, { kind: 'tab' }] as const) {
-      expect(intents({ control }, ACTION_FOCUS_PREV)).toEqual(['focus-level'])
-      expect(intents({ control }, ACTION_FOCUS_NEXT)).toEqual(['focus-level'])
+      expect(intents({ control }, ACTION_SHIFT_TAB)).toEqual(['focus-level'])
+      expect(intents({ control }, ACTION_NEXT_CONTROL)).toEqual(['focus-level'])
     }
-    expect(intents({ control: { kind: 'text', field: 'input', editing: true, enterSubmits: false } }, ACTION_FOCUS_NEXT)).toEqual([])
-    expect(intents({ control: select(false, { picker: true }) }, ACTION_FOCUS_NEXT)).toEqual([])
+    expect(intents({ control: { kind: 'text', field: 'input', editing: true, enterSubmits: false } }, ACTION_NEXT_CONTROL)).toEqual(['group'])
+    expect(intents({ control: select(false, { picker: true }) }, ACTION_NEXT_CONTROL)).toEqual(['group'])
   })
 
   it('hints ← labels only where an unused ← would reach the rail', () => {
@@ -208,7 +209,10 @@ describe('tabs, rails, and the ← ladder in the grammar', () => {
     }))
     const editingKeys = editing.flatMap(binding => binding.match.kind === 'key' ? [binding.match.key] : [])
     expect(editingKeys).toEqual(['ctrl+r', 'alt+x'])
-    expect(grammarHints(editing).map(hint => hint.id)).toContain('save')
+    // Printable ui.save (`s`) does not steal typing while editing text, and fires on non-text controls.
+    expect(grammarHints(editing).map(hint => hint.id)).not.toContain('save')
+    const selectSave = keyGrammar(state({ save: true, control: select(false) }))
+    expect(grammarHints(selectSave).map(hint => hint.id)).toContain('save')
 
     const emptySelect = keyGrammar(state({ control: { kind: 'select', multiple: false, picker: false, adjustable: false, empty: true } }))
     expect(emptySelect.some(binding => binding.intent.kind === 'picker-open')).toBe(false)

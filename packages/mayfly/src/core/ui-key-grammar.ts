@@ -7,9 +7,10 @@
  */
 
 import {
-  ACTION_CANCEL, ACTION_CLEAR_SEARCH, ACTION_END, ACTION_EXPAND, ACTION_FILTER, ACTION_FOCUS_NEXT, ACTION_FOCUS_PREV, ACTION_HOME, ACTION_INTERRUPT, ACTION_MOVE_DOWN,
+  ACTION_CANCEL, ACTION_CLEAR_SEARCH, ACTION_END, ACTION_EXPAND, ACTION_FILTER, ACTION_HOME, ACTION_INTERRUPT, ACTION_MOVE_DOWN,
   ACTION_MOVE_UP, ACTION_NEWLINE, ACTION_NEXT_CONTROL, ACTION_NEXT_TAB, ACTION_PAGE_DOWN, ACTION_PAGE_UP,
-  ACTION_PREV_TAB, ACTION_RESET_FIELD, ACTION_SAVE, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT, ACTION_SHIFT_TAB, ACTION_SUBMIT, ACTION_TOGGLE, DEFAULT_ACTION_KEYS, displayKey, printableKey,
+  ACTION_PREV_TAB, ACTION_RESET_FIELD, ACTION_SAVE, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT, ACTION_SHIFT_TAB,
+  ACTION_SUBMIT, ACTION_TOGGLE, ACTION_TREE_COLLAPSE_ALL, ACTION_TREE_EXPAND_ALL, DEFAULT_ACTION_KEYS, displayKey, printableKey,
 } from './key-actions.ts'
 
 /** The layer one Escape press leaves, innermost first. */
@@ -217,20 +218,20 @@ function accelerators(bindings: GrammarBinding[], state: GrammarState, printable
   }
 }
 
-function groupMoves(bindings: GrammarBinding[]): void {
+function groupMoves(bindings: GrammarBinding[], skipNext = false): void {
   /* Tab and Shift+Tab leave a field that is being edited, committing its text or picker; the hint row does not name them. */
-  push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'group', delta: 1 })
+  if (!skipNext) push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'group', delta: 1 })
   push(bindings, action(ACTION_SHIFT_TAB), { kind: 'group', delta: -1 })
 }
 
-/** `←`/`→` switching tabs, as `Alt+←/→` do; with `hinted`, the hint names the plain pair. */
+/** `←`/`→` switching tabs, as `[`/`]` do; with `hinted`, the hint names the plain pair. */
 function arrowTabs(bindings: GrammarBinding[], state: GrammarState, hinted: boolean): void {
   const hint = hinted ? { id: 'tabs', label: state.tabsLabel ?? 'tabs', priority: PRIORITY.accelerator + 1, actions: [ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT] } : undefined
   push(bindings, action(ACTION_SEGMENT_LEFT), { kind: 'tab-switch', delta: -1 }, hint)
   push(bindings, action(ACTION_SEGMENT_RIGHT), { kind: 'tab-switch', delta: 1 })
 }
 
-/** A wizard's option row with no text of its own: the plain arrows walk the steps, so the hint names them instead of `Alt`. */
+/** A wizard's option row with no text of its own: the plain arrows walk the steps, so the hint names them. */
 function arrowsWalkSteps(state: GrammarState): boolean {
   const control = state.control
   if (control.kind !== 'row' || state.wizard !== true || control.segment !== undefined || control.tree || control.expandable === true) return false
@@ -239,15 +240,20 @@ function arrowsWalkSteps(state: GrammarState): boolean {
 
 function tabSwitches(bindings: GrammarBinding[], state: GrammarState, hinted: boolean): void {
   if (!state.tabs) return
-  const hint = hinted ? { id: 'tabs', label: state.tabsLabel ?? 'tabs', priority: PRIORITY.accelerator + 1, actions: [ACTION_PREV_TAB, ACTION_NEXT_TAB], compact: 'Alt+←→' } : undefined
+  const hint = hinted ? { id: 'tabs', label: state.tabsLabel ?? 'tabs', priority: PRIORITY.accelerator + 1, actions: [ACTION_PREV_TAB, ACTION_NEXT_TAB] } : undefined
   push(bindings, action(ACTION_PREV_TAB), { kind: 'tab-switch', delta: -1 }, hint)
   push(bindings, action(ACTION_NEXT_TAB), { kind: 'tab-switch', delta: 1 })
 }
 
-/** Focus levels: `ui.focus-prev`/`ui.focus-next` move between controls whenever no text is being edited (spec 3.5). */
+/** Focus levels: `Tab`/`Shift+Tab` move between control groups whenever no text is being edited. */
 function focusLevels(bindings: GrammarBinding[]): void {
-  push(bindings, action(ACTION_FOCUS_PREV), { kind: 'focus-level', delta: -1 })
-  push(bindings, action(ACTION_FOCUS_NEXT), { kind: 'focus-level', delta: 1 })
+  push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'focus-level', delta: 1 })
+  push(bindings, action(ACTION_SHIFT_TAB), { kind: 'focus-level', delta: -1 })
+}
+
+function hasClaimedKey(state: GrammarState, key: string): boolean {
+  const target = key.toLowerCase()
+  return state.keyed.some(entry => entry.key.toLowerCase() === target)
 }
 
 /**
@@ -274,10 +280,14 @@ function navigation(bindings: GrammarBinding[], state: GrammarState, directions:
   }
 }
 
-function listMovement(bindings: GrammarBinding[], label: string, hinted: boolean): void {
+function listMovement(bindings: GrammarBinding[], state: GrammarState, label: string, hinted: boolean, vimKeys: boolean): void {
   for (const [index, [id, movement]] of MOVEMENTS.entries()) {
     push(bindings, action(id), { kind: 'list-move', movement },
       index === 0 && hinted ? { id: 'navigate', label, priority: PRIORITY.navigate, actions: [ACTION_MOVE_UP, ACTION_MOVE_DOWN] } : undefined)
+  }
+  if (vimKeys) {
+    if (!hasClaimedKey(state, 'k')) push(bindings, { kind: 'key', key: 'k' }, { kind: 'list-move', movement: 'up' })
+    if (!hasClaimedKey(state, 'j')) push(bindings, { kind: 'key', key: 'j' }, { kind: 'list-move', movement: 'down' })
   }
 }
 
@@ -286,9 +296,11 @@ const MOVEMENTS: readonly (readonly [string, ListMovement])[] = [
   [ACTION_PAGE_DOWN, 'page-down'], [ACTION_HOME, 'home'], [ACTION_END, 'end'],
 ]
 
-function scrollKeys(bindings: GrammarBinding[]): void {
+function scrollKeys(bindings: GrammarBinding[], state?: GrammarState): void {
   const hint = { id: 'navigate', label: 'scroll', priority: PRIORITY.navigate, actions: [ACTION_MOVE_UP, ACTION_MOVE_DOWN] }
   for (const [index, [id, movement]] of MOVEMENTS.entries()) push(bindings, action(id), { kind: 'scroll', movement }, index === 0 ? hint : undefined)
+  if (state === undefined || !hasClaimedKey(state, 'k')) push(bindings, { kind: 'key', key: 'k' }, { kind: 'scroll', movement: 'up' })
+  if (state === undefined || !hasClaimedKey(state, 'j')) push(bindings, { kind: 'key', key: 'j' }, { kind: 'scroll', movement: 'down' })
 }
 
 /** Core text-editing chords reserved for the field's own editor while editing. */
@@ -307,15 +319,17 @@ function textEditingAccelerators(bindings: GrammarBinding[], state: GrammarState
 }
 
 function formSave(bindings: GrammarBinding[], state: GrammarState): void {
-  if (state.save === true) push(bindings, action(ACTION_SAVE), { kind: 'form-save' }, { id: 'save', label: 'save', priority: PRIORITY.accelerator, actions: [ACTION_SAVE] })
+  const saveKey = DEFAULT_ACTION_KEYS[ACTION_SAVE]![0]!
+  if (state.save === true && !hasClaimedKey(state, saveKey)) {
+    push(bindings, action(ACTION_SAVE), { kind: 'form-save' }, { id: 'save', label: 'save', priority: PRIORITY.accelerator, actions: [ACTION_SAVE] })
+  }
 }
 
 function textEditing(bindings: GrammarBinding[], state: GrammarState, control: Extract<GrammarControl, { readonly kind: 'text' }>): void {
-  formSave(bindings, state)
   textEditingAccelerators(bindings, state)
   // A suggestion that matches takes Tab; the group move is hinted only when Tab has nothing to complete.
   if (control.completes === true) push(bindings, action(ACTION_NEXT_CONTROL), { kind: 'complete' }, { id: 'complete', label: 'complete', priority: PRIORITY.adjust, actions: [ACTION_NEXT_CONTROL] })
-  groupMoves(bindings)
+  groupMoves(bindings, control.completes === true)
   const textarea = control.field === 'textarea'
   push(bindings, action(ACTION_NEWLINE), textarea ? { kind: 'text-newline' } : { kind: 'swallow' },
     textarea ? { id: 'newline', label: 'newline', priority: PRIORITY.adjust, actions: [ACTION_NEWLINE] } : undefined)
@@ -369,9 +383,9 @@ function listText(bindings: GrammarBinding[], state: GrammarState): void {
     list.searching ? undefined : { id: 'search', keys: 'Type', label: 'filter', priority: PRIORITY.filter })
 }
 
-function rowMovement(bindings: GrammarBinding[], state: GrammarState, control: Extract<GrammarControl, { readonly kind: 'row' }>): void {
+function rowMovement(bindings: GrammarBinding[], state: GrammarState, control: Extract<GrammarControl, { readonly kind: 'row' }>, textTyping: boolean): void {
   // While a search is typing, arrows still move the cursor, but the hint names only what ends or clears the search.
-  listMovement(bindings, control.label ?? 'options', state.list?.searching !== true && control.segment === undefined)
+  listMovement(bindings, state, control.label ?? 'options', state.list?.searching !== true && control.segment === undefined, !textTyping)
   // The ladder (spec 4.5): a row uses `←` only when it changes something; the first `←` it does not use goes to the rail.
   const stuck = control.stuckLeft === true
   if (control.segment !== undefined) {
@@ -379,7 +393,10 @@ function rowMovement(bindings: GrammarBinding[], state: GrammarState, control: E
     if (!stuck) push(bindings, action(ACTION_SEGMENT_LEFT), { kind: 'segment', delta: -1 }, adjust)
     push(bindings, action(ACTION_SEGMENT_RIGHT), { kind: 'segment', delta: 1 }, stuck ? adjust : undefined)
     if (stuck) railLeft(bindings, state)
-    if (control.unpin === true) push(bindings, action(ACTION_RESET_FIELD), { kind: 'unpin' }, { id: 'reset', label: 'use default', priority: PRIORITY.accelerator, actions: [ACTION_RESET_FIELD] })
+    if (control.unpin === true) {
+      push(bindings, action(ACTION_RESET_FIELD), { kind: 'unpin' }, { id: 'reset', label: 'use default', priority: PRIORITY.accelerator, actions: [ACTION_RESET_FIELD] })
+      if (state.list?.searching !== true && control.input === undefined) push(bindings, { kind: 'backspace' }, { kind: 'unpin' })
+    }
   } else if (control.tree || control.expandable === true) {
     const branch = control.multiple || control.expandable === true ? { id: 'branch', label: 'branch', priority: PRIORITY.adjust, actions: [ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT] } : undefined
     if (!stuck) push(bindings, action(ACTION_SEGMENT_LEFT), { kind: 'branch', expand: false }, branch)
@@ -393,9 +410,9 @@ function rowMovement(bindings: GrammarBinding[], state: GrammarState, control: E
     if (!railLeft(bindings, state)) push(bindings, action(ACTION_SEGMENT_LEFT), { kind: 'navigate', direction: 'left' })
     push(bindings, action(ACTION_SEGMENT_RIGHT), { kind: 'navigate', direction: 'right' })
   }
-  if (control.tree && control.segment === undefined && state.list?.searching !== true) {
-    push(bindings, { kind: 'key', key: '*' }, { kind: 'branch-all', expand: true })
-    push(bindings, { kind: 'key', key: '-' }, { kind: 'branch-all', expand: false })
+  if (control.tree && control.segment === undefined && !textTyping) {
+    push(bindings, action(ACTION_TREE_EXPAND_ALL), { kind: 'branch-all', expand: true })
+    push(bindings, action(ACTION_TREE_COLLAPSE_ALL), { kind: 'branch-all', expand: false })
   }
 }
 
@@ -406,7 +423,7 @@ function rowMovement(bindings: GrammarBinding[], state: GrammarState, control: E
  */
 function rowInputBindings(bindings: GrammarBinding[], caret: { readonly atStart: boolean, readonly atEnd: boolean }): void {
   const edit: GrammarIntent = { kind: 'row-input' }
-  push(bindings, { kind: 'key', key: 'ctrl+u' }, edit)
+  push(bindings, action(ACTION_CLEAR_SEARCH), edit)
   push(bindings, { kind: 'backspace' }, edit)
   push(bindings, { kind: 'text', space: true }, edit, { id: 'type', keys: 'Type', label: 'your answer', priority: PRIORITY.adjust })
   push(bindings, action(ACTION_NEWLINE), { kind: 'swallow' })
@@ -455,7 +472,6 @@ function promptBindings(bindings: GrammarBinding[], state: GrammarState, control
     push(bindings, action(ACTION_MOVE_UP), op('recall-older'), { id: 'navigate', label: control.recallLabel ?? 'history', priority: PRIORITY.navigate + 2, actions: [ACTION_MOVE_UP, ACTION_MOVE_DOWN] })
     push(bindings, action(ACTION_MOVE_DOWN), op('recall-newer'))
   }
-  tabSwitches(bindings, state, false)
   groupMoves(bindings)
   type()
   return bindings
@@ -491,31 +507,34 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
   if (control.kind === 'text' && control.editing) { textEditing(bindings, state, control); return bindings }
   if (control.kind === 'select' && control.picker) { picker(bindings, state, control); return bindings }
 
+  const rowInput = control.kind === 'row' && control.input !== undefined
   /* A row typed in place takes its text before digits, accelerators, and the filter see a key. */
-  if (control.kind === 'row' && control.input !== undefined) rowInputBindings(bindings, control.input)
+  if (rowInput) rowInputBindings(bindings, control.input)
   const list = state.list
   if (list?.pasting === true) push(bindings, { kind: 'any' }, { kind: 'search-type' })
   if (list?.filterable === true) {
-    if (list.query || list.searching) push(bindings, action(ACTION_CLEAR_SEARCH), { kind: 'search-clear' }, { id: 'clear', label: 'clear', priority: PRIORITY.secondary, actions: [ACTION_CLEAR_SEARCH] })
+    if (!rowInput && (list.query || list.searching)) push(bindings, action(ACTION_CLEAR_SEARCH), { kind: 'search-clear' }, { id: 'clear', label: 'clear', priority: PRIORITY.secondary, actions: [ACTION_CLEAR_SEARCH] })
     // A slash list names its key: bare letters are free, so `/` is how a search starts.
     if (!list.searching) push(bindings, action(ACTION_FILTER), { kind: 'search-start' }, list.filterMode === 'slash' ? { id: 'search', label: 'filter', priority: PRIORITY.primary, actions: [ACTION_FILTER] } : undefined)
   }
   if (control.kind === 'scroll' && control.fixed !== true) push(bindings, action(ACTION_EXPAND), { kind: 'expand' }, { id: 'expand', label: 'expand', priority: PRIORITY.adjust, actions: [ACTION_EXPAND] })
-  // Printable accelerators never pre-empt a control that consumes typed text.
+  // Printable bindings never pre-empt a control that consumes typed text.
   // A type-to-filter list reads every printable key as text; a slash list does only once its search is open.
-  accelerators(bindings, state, control.kind !== 'text' && !(list?.filterable === true && (list.filterMode !== 'slash' || list.searching)))
+  const textTyping = control.kind === 'text' || rowInput || (list?.filterable === true && (list.filterMode !== 'slash' || list.searching))
+  accelerators(bindings, state, !textTyping)
   if (list?.numbered !== undefined && !list.searching && list.numbered.count > 0) {
     push(bindings, { kind: 'digit' }, { kind: 'numbered' }, { id: 'numbered', keys: list.numbered.count === 1 ? '1' : `1-${String(list.numbered.count)}`, label: list.numbered.accept ? 'choose' : 'focus', priority: PRIORITY.numbered })
   }
   // A search in progress hints only what ends or clears it.
   const onRail = control.kind === 'tab' && control.vertical === true
-  tabSwitches(bindings, state, !onRail && !arrowsWalkSteps(state) && state.railBack !== true && list?.searching !== true)
-  /* Outside editing, arrows leave a control at its edge, Alt+↑/↓ hop between groups and Esc goes home: Tab has nothing left to add. */
-  focusLevels(bindings)
+  if (!textTyping) tabSwitches(bindings, state, !onRail && !arrowsWalkSteps(state) && state.railBack !== true && list?.searching !== true)
+  /* Outside editing, Tab/Shift+Tab hop between control groups cleanly without colliding with terminal chords. */
+  if (!rowInput) focusLevels(bindings)
   if (list?.searching === true) push(bindings, { kind: 'backspace' }, { kind: 'search-type' })
-  // A declared Delete accelerator keeps its key; otherwise Delete resets a changed field.
+  // A declared Delete accelerator keeps its key; otherwise Delete (and Backspace on non-text controls) resets a changed field.
   if (state.reset !== undefined && (control.kind === 'text' || control.kind === 'select' || control.kind === 'toggle') && !state.keyed.some(keyed => keyed.key.toLowerCase() === 'delete')) {
     push(bindings, action(ACTION_RESET_FIELD), { kind: 'field-reset' }, { id: 'reset', label: state.reset === 'inherit' ? 'use inherited' : 'reset', priority: PRIORITY.accelerator, actions: [ACTION_RESET_FIELD] })
+    if (control.kind !== 'text') push(bindings, { kind: 'backspace' }, { kind: 'field-reset' })
   }
 
   switch (control.kind) {
@@ -524,12 +543,12 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
       push(bindings, { kind: 'any' }, { kind: 'swallow' })
       return bindings
     case 'scroll':
-      scrollKeys(bindings)
+      scrollKeys(bindings, state)
       railLeft(bindings, state)
       break
     case 'row':
       // Movement first, so the hint row reads `←/→ branch` before `Space toggle`, as the kit orders them.
-      rowMovement(bindings, state, control)
+      rowMovement(bindings, state, control, textTyping)
       rowBindings(bindings, state, control)
       listText(bindings, state)
       break
@@ -544,7 +563,10 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
         push(bindings, action(ACTION_END), { kind: 'slider-edge', end: 'end' })
       }
       if (stuck || !control.adjustable) railLeft(bindings, state)
-      if (control.unpin === true) push(bindings, action(ACTION_RESET_FIELD), { kind: 'slider-unpin' }, { id: 'reset', label: 'use default', priority: PRIORITY.adjust - 1, actions: [ACTION_RESET_FIELD] })
+      if (control.unpin === true) {
+        push(bindings, action(ACTION_RESET_FIELD), { kind: 'slider-unpin' }, { id: 'reset', label: 'use default', priority: PRIORITY.adjust - 1, actions: [ACTION_RESET_FIELD] })
+        push(bindings, { kind: 'backspace' }, { kind: 'slider-unpin' })
+      }
       push(bindings, action(ACTION_SUBMIT), { kind: 'slider-accept' }, { id: 'activate', label: 'confirm', priority: PRIORITY.primary, actions: [ACTION_SUBMIT] })
       break
     }
@@ -554,7 +576,6 @@ export function keyGrammar(state: GrammarState): readonly GrammarBinding[] {
       listText(bindings, state)
       break
     case 'text':
-      formSave(bindings, state)
       push(bindings, action(ACTION_SUBMIT), control.enterSubmits ? { kind: 'enter-submits' } : { kind: 'text-begin' },
         { id: 'activate', label: control.enterSubmits ? 'submit' : 'edit', priority: PRIORITY.primary, actions: [ACTION_SUBMIT] })
       push(bindings, { kind: 'text', space: true }, { kind: 'text-begin' })
@@ -665,25 +686,25 @@ export function grammarHints(
  * reference is checked against it, so all three describe the same behavior.
  */
 export const SHARED_KEY_REFERENCE: readonly { readonly keys: string, readonly action: string }[] = Object.freeze([
-  { keys: '↑/↓', action: 'Move between rows and fields; scroll documents' },
+  { keys: '↑/↓ or j/k', action: 'Move between rows and fields; scroll documents (j/k outside text and type-filter)' },
   { keys: '←/→', action: 'Cycle a select value, adjust a row setting, open or close a tree branch, move along a tab strip, or change step from a wizard\'s option row' },
-  { keys: 'Alt+←/→ or F2/F3', action: 'Switch tabs from anywhere on the surface; wizards validate the step being left' },
-  { keys: 'Alt+↑/↓ or F4/F5', action: 'Move between controls from anywhere outside text editing and open pickers' },
+  { keys: '[ / ]', action: 'Switch tabs from anywhere outside text editing or filtering; wizards validate the step being left' },
+  { keys: 'Tab/Shift+Tab', action: 'Move between control groups, or commit an active text field or picker and advance' },
   { keys: '←', action: 'Used by the focused control when it changes something; otherwise it moves focus to the surface\'s rail of labels, where it does nothing' },
   { keys: 'Enter or → on a rail', action: 'Enter the page beside the rail; ↑/↓ on the rail change the page at once' },
-  { keys: 'Alt+↓ or F5, F6', action: 'From an empty prompt, enter the views of the status bar (F6 enters them first, then the interactive panes); ←/→ switch views and Esc returns to the prompt' },
-  { keys: 'PgUp/PgDn, Home/End', action: 'Page or jump in lists and documents' },
+  { keys: '↓ (empty prompt)', action: 'Enter the views of the status bar (or the first interactive pane); ←/→ or [/] switch views and Esc returns to the prompt' },
+  { keys: 'Ctrl+X', action: 'Toggle conversation browse mode from the prompt; Esc or q returns to the prompt' },
+  { keys: 'PgUp/PgDn, Home/End', action: 'Page or jump in lists and documents; End on an empty prompt jumps to new messages then bottom' },
   { keys: 'Enter', action: 'Choose, run, open a picker, apply it, or start editing a field' },
   { keys: 'Type or Backspace', action: 'Start editing a focused field, even where Enter submits; in a text row, ←/→ and Home/End move the caret' },
   { keys: 'Space', action: 'Toggle a checkbox or multi-select row, open a multiselect, or fold a tree branch' },
-  { keys: 'Tab/Shift+Tab', action: 'Commit a text field or picker and move to the next or previous control (while editing a field)' },
   { keys: 'Esc', action: 'Leave the innermost layer: picker, editing, search, back, return to the first control, then close' },
   { keys: 'Ctrl+C', action: 'Close the surface, asking first when there are unsaved changes' },
   { keys: 'Type or /', action: 'Filter a filterable list; Ctrl+U clears the filter' },
   { keys: '1-9', action: 'Pick a numbered row' },
-  { keys: 'Ctrl+E', action: 'Expand focused scrollable content to full screen' },
-  { keys: 'Delete', action: 'Return a changed field to its inherited or default value' },
-  { keys: 'Alt+Enter or Ctrl+J', action: 'Insert a newline in a multi-line field' },
-  { keys: 'Enter, Ctrl+Enter, Alt+Enter, ↑/↓, Backspace', action: 'In a prompt: send, send as a steer, insert a newline, walk the history of an empty prompt, or select and then remove the last token' },
-  { keys: 'Ctrl+S, c, x, r, Ctrl+G, Ctrl+F', action: 'Save, copy, delete, refresh, open in $EDITOR, or search, wherever a panel offers that meaning' },
+  { keys: 'z', action: 'Expand focused scrollable content to full screen (z or Esc collapses)' },
+  { keys: 'Delete or Backspace', action: 'Return a changed non-text field or pinned row to its inherited or default value' },
+  { keys: 'Shift+Enter or \\+Enter', action: 'Insert a newline in a multi-line field or the prompt' },
+  { keys: 'Enter, Tab, ↑/↓, Backspace', action: 'In the prompt: send (or steer while running), queue while running / accept completion, walk history, or remove tokens and exit bash mode' },
+  { keys: 's, c, x, r, Ctrl+G, f', action: 'Save, copy, delete, refresh, open in $EDITOR, or search, wherever a panel offers that meaning' },
 ])

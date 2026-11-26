@@ -155,7 +155,7 @@ export function tabFacts(env: FactsEnv, all: readonly MarketRow[], tab: MarketTa
       const key = groupKey(row, mode)
       return rowFacts(env, row, key === undefined ? undefined : groupHeading(env, key, mode, counts.get(key)!))
     }),
-    emptyDescription: tab === 'installed' ? t('Switch to Browse with Alt+→ to add one.') : undefined,
+    emptyDescription: tab === 'installed' ? t('Switch to Browse with ] to add one.') : undefined,
     emptyTitle: tab === 'installed' ? t('no plugins installed') : tab === 'updates' ? t('everything is up to date') : t('no plugins available'),
     focus,
   }

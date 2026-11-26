@@ -61,7 +61,7 @@ async function fixture(rows = 30) {
   const offScroll = vi.fn()
   const screen = {
     rows, mountDockSlot: vi.fn(() => slot), requestRender: vi.fn(),
-    enterViews: vi.fn(() => false), focusConversation: vi.fn(() => false),
+    enterViews: vi.fn(() => false), cycleSurface: vi.fn(() => false), focusConversation: vi.fn(() => false),
     setContentScrollHandler: vi.fn(() => offScroll), scrollContent: vi.fn(() => false), followContent: vi.fn(),
   } as unknown as MayflyScreenService
   ctx.provide('mayflyScreen', screen)
@@ -208,7 +208,7 @@ describe('mountRemoteEditor', () => {
     facts = { running: true }
     handle.refresh()
     dock.render(100)
-    expect(editor.setPlaceholder).toHaveBeenLastCalledWith(['Type a follow-up to queue it · @ files · # skills', 'Type a follow-up to queue it'])
+    expect(editor.setPlaceholder).toHaveBeenLastCalledWith(['Enter steers · Tab queues · @ files · # skills', 'Enter steers · Tab queues'])
     facts = { view: { kind: 'btw', access: 'interactive', label: 'Side question' } }
     handle.refresh()
     dock.render(100)
@@ -308,30 +308,34 @@ describe('mountRemoteEditor', () => {
     expect(screen.requestRender).toHaveBeenCalledTimes(renders)
   })
 
-  it.each(['\x1b[1;3A', '\x1bOS'])('routes previous focus through the registered action with a retained draft: %j', async key => {
+  it('routes Ctrl+X to conversation focus with a retained draft', async () => {
     const { ctx, editor, screen, components } = await fixture()
     mountRemoteEditor(ctx, screen, components, colors, { submit: vi.fn(), onError: vi.fn(), cancel: vi.fn(), exit: vi.fn() })
     editor.getText = vi.fn(() => 'retain this draft')
     vi.mocked(screen.focusConversation).mockReturnValue(true)
-    expect(editor.onKey?.(key)).toBe(true)
+    expect(editor.onKey?.('\x18')).toBe(true)
     expect(screen.focusConversation).toHaveBeenCalledOnce()
     expect(editor.setText).not.toHaveBeenCalled()
     expect(screen.enterViews).not.toHaveBeenCalled()
   })
 
-  it.each(['\x1b[1;3B', '\x1b[15~'])('routes next focus only from an empty prompt without autocomplete: %j', async key => {
+  it('routes ↓ to views only from an empty prompt without autocomplete or history recall', async () => {
     const { ctx, editor, screen, components } = await fixture()
     mountRemoteEditor(ctx, screen, components, colors, { submit: vi.fn(), onError: vi.fn(), cancel: vi.fn(), exit: vi.fn() })
     vi.mocked(screen.enterViews).mockReturnValue(true)
     editor.getText = vi.fn(() => 'draft')
-    expect(editor.onKey?.(key)).toBe(false)
+    expect(editor.onKey?.('\x1b[B')).toBe(false)
     expect(screen.enterViews).not.toHaveBeenCalled()
     editor.getText = vi.fn(() => '')
     vi.mocked(editor.isShowingAutocomplete).mockReturnValue(true)
-    expect(editor.onKey?.(key)).toBe(false)
+    expect(editor.onKey?.('\x1b[B')).toBe(false)
     expect(screen.enterViews).not.toHaveBeenCalled()
     vi.mocked(editor.isShowingAutocomplete).mockReturnValue(false)
-    expect(editor.onKey?.(key)).toBe(true)
+    editor.getHistoryPosition = () => ({ index: 1, total: 2 })
+    expect(editor.onKey?.('\x1b[B')).toBe(false)
+    expect(screen.enterViews).not.toHaveBeenCalled()
+    editor.getHistoryPosition = () => undefined
+    expect(editor.onKey?.('\x1b[B')).toBe(true)
     expect(screen.enterViews).toHaveBeenCalledOnce()
   })
 
@@ -339,27 +343,30 @@ describe('mountRemoteEditor', () => {
     const { ctx, editor, screen, components } = await fixture()
     mountRemoteEditor(ctx, screen, components, colors, { submit: vi.fn(), onError: vi.fn(), cancel: vi.fn(), exit: vi.fn() })
     vi.mocked(editor.isShowingAutocomplete).mockReturnValue(true)
-    expect(editor.onKey?.('\x1b[1;3A')).toBe(false)
+    expect(editor.onKey?.('\x18')).toBe(false)
     expect(screen.focusConversation).not.toHaveBeenCalled()
     vi.mocked(editor.isShowingAutocomplete).mockReturnValue(false)
-    expect(editor.onKey?.('\x1b[1;3A')).toBe(false)
-    expect(editor.onKey?.('\x1b[1;3B')).toBe(false)
+    expect(editor.onKey?.('\x18')).toBe(false)
+    expect(editor.onKey?.('\x1b[B')).toBe(false)
     expect(screen.focusConversation).toHaveBeenCalledOnce()
     expect(screen.enterViews).toHaveBeenCalledOnce()
   })
 
   it('honors live native key rebinding instead of claiming the default raw bytes', async () => {
     const { ctx, editor, screen, components } = await fixture()
-    mountRemoteEditor(ctx, screen, components, colors, { submit: vi.fn(), onError: vi.fn(), cancel: vi.fn(), exit: vi.fn() })
-    ctx.mayflyKeymap.bind('ui.focus-prev', 'ctrl+f4')
-    ctx.mayflyKeymap.bind('ui.focus-next', 'ctrl+f5')
+    const actions = { submit: vi.fn(), onError: vi.fn(), cancel: vi.fn(), exit: vi.fn() }
+    mountRemoteEditor(ctx, screen, components, colors, actions)
+    ctx.mayflyKeymap.bind('mayfly.focus.stream', 'ctrl+y')
+    ctx.mayflyKeymap.bind('mayfly.interaction.interrupt', 'ctrl+k')
     vi.mocked(screen.focusConversation).mockReturnValue(true)
-    vi.mocked(screen.enterViews).mockReturnValue(true)
-    for (const key of ['\x1b[1;3A', '\x1bOS', '\x1b[1;3B', '\x1b[15~']) expect(editor.onKey?.(key)).toBe(false)
-    expect(editor.onKey?.('\x1b[1;5S')).toBe(true)
-    expect(editor.onKey?.('\x1b[15;5~')).toBe(true)
+    expect(editor.onKey?.('\x18')).toBe(false)
+    expect(editor.onKey?.('\x19')).toBe(true)
     expect(screen.focusConversation).toHaveBeenCalledOnce()
-    expect(screen.enterViews).toHaveBeenCalledOnce()
+    // Rebinding interrupt away from Ctrl+C does not fall through to raw exit.
+    expect(editor.onKey?.('\x03')).toBe(false)
+    expect(actions.exit).not.toHaveBeenCalled()
+    expect(editor.onKey?.('\x0b')).toBe(true)
+    expect(actions.exit).toHaveBeenCalledOnce()
   })
 
   it('opens native key help only from an empty prompt outside shell and autocomplete', async () => {
@@ -401,19 +408,17 @@ describe('mountRemoteEditor', () => {
     editor.getText = vi.fn(() => 'draft')
     const newMessages = vi.fn()
     ctx.on('mayfly/request-new-messages', newMessages)
-    expect(scroll('\x1b[1;5B')).toBe(true)
-    expect(newMessages).toHaveBeenCalledOnce()
     expect(scroll('\x1b[F')).toBe(false)
-    expect(screen.followContent).not.toHaveBeenCalled()
+    expect(newMessages).not.toHaveBeenCalled()
     editor.getText = vi.fn(() => '')
     expect(scroll('\x1b[F')).toBe(true)
-    expect(screen.followContent).toHaveBeenCalledOnce()
+    expect(newMessages).toHaveBeenCalledOnce()
     expect(scroll('x')).toBe(false)
     expect(editor.setText).not.toHaveBeenCalled()
     handle.dispose()
     expect(offScroll).toHaveBeenCalledOnce()
     expect(scroll('\x1b[<64;2;3M')).toBe(false)
-    expect(scroll('\x1b[1;5B')).toBe(false)
+    expect(scroll('\x1b[F')).toBe(false)
     expect(newMessages).toHaveBeenCalledOnce()
   })
 

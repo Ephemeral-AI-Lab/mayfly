@@ -246,6 +246,18 @@ export class UiPromptEditor {
 
   newline(): void { this.editor.insertText('\n') }
 
+  /** Replace a trailing `\` with a newline (`\`+`Enter` universal fallback). */
+  backslashNewline(): boolean {
+    const text = this.editor.getExpandedText()
+    if (!text.endsWith('\\')) return false
+    const next = `${text.slice(0, -1)}\n`
+    const listener = this.change
+    this.change = undefined
+    try { this.editor.setText(next) } finally { this.change = listener }
+    this.change?.(next)
+    return true
+  }
+
   invalidate(): void { this.editor.invalidate() }
 
   set focused(value: boolean) { this.editor.focused = value }

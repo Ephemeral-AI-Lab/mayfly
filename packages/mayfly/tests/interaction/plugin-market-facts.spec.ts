@@ -174,7 +174,7 @@ describe('tabFacts', () => {
         { glyph: '✗', tone: 'danger', text: 'removed' },
         { glyph: '?', tone: 'muted', text: 'custom' },
       ],
-      emptyDescription: 'Switch to Browse with Alt+→ to add one.',
+      emptyDescription: 'Switch to Browse with ] to add one.',
       emptyTitle: 'no plugins installed',
     })
     expect(tab.rows.find(item => item.id === 'i')?.group).toBe('Tools · 4')

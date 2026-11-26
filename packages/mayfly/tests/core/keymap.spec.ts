@@ -415,34 +415,6 @@ describe('MayflyKeymapService', () => {
       expect(changes).toHaveBeenCalledTimes(2)
     })
 
-    it('leads with the plain key once a setting or the first F2-F5 press asks for it', async () => {
-      const keymap = await keymapWithDefaults()
-      const changes = vi.fn()
-      keymap.subscribe(changes)
-      expect(keymap.getKeys('ui.tab-next')).toEqual(['alt+right', 'f3'])
-      keymap.notePlainKey('\x1b[1;3C')
-      expect(keymap.preferPlain).toBe(false)
-      keymap.setPreferPlain(false)
-      keymap.setPreferPlain(true)
-      expect(keymap.getKeys('ui.tab-next')).toEqual(['f3', 'alt+right'])
-      expect(keymap.list().find(action => action.id === 'ui.tab-next')?.keys).toEqual(['f3', 'alt+right'])
-      keymap.notePlainKey('\x1bOQ')
-      keymap.setPreferPlain(false)
-      expect(keymap.preferPlain).toBe(true)
-      expect(changes).toHaveBeenCalledOnce()
-      keymap.notePlainKey('\x1b[15~')
-      expect(changes).toHaveBeenCalledOnce()
-      keymap.setPreferPlain(true)
-      expect(changes).toHaveBeenCalledOnce()
-    })
-
-    it('learns plain keys for the session from F2 alone', async () => {
-      const keymap = await keymapWithDefaults()
-      keymap.notePlainKey('\x1bOQ')
-      expect(keymap.preferPlain).toBe(true)
-      expect(keymap.getKeys('ui.tab-next')).toEqual(['f3', 'alt+right'])
-    })
-
     it('enforces scope when supplied to dispatch while keeping unscoped dispatch global', async () => {
       const ctx = new Context()
       await ctx.plugin(MayflyKeymapService)

@@ -10,7 +10,7 @@ service，并使用 renderer-neutral `MayflyStatusNode`；节点可以是 shed �
 | Entry | Priority | 内容 |
 | --- | --- | --- |
 | basic | 0 | 当前 `provider/model`；显式选择 thinking effort 时追加 ` Effort`（如 `deepseek/step-5-preview Max`），provider default 不加后缀；行拥挤时先丢弃 provider，再丢弃 thinking 级别 |
-| conversation-view、focus | 1 | 打开的会话多于一个时，用标签标出当前会话（` main `、` btw `、` subagent `），`F7`/`F8` 的提示在通知栏；焦点不在输入框时，用标签标出焦点位置（` conversation `、` view `、` search `） |
+| conversation-view、focus | 1 | 打开的会话多于一个时，用标签标出当前会话（` main `、` btw `、` subagent `），`/back` / `/close` 的提示在通知栏；焦点不在输入框时，用标签标出焦点位置（` conversation `、` view `、` search `） |
 | mode | 2 | plan/yolo 状态，两者同时开启时同时显示 |
 | context | 6（right） | 最近一步的 cache 命中率与 context 占用，如 两条进度条，`cache ▰▰▰▰▱ 82%  ctx ▰▰▰▰▱▱▱▱▱▱ 45%`（context 条超过 70% 变为警告色，超过 90% 变为危险色；cache 条低于 60% 变为警告色，低于 30% 变为危险色）；provider 未报告 cache 时省略 `cache` 段；拥挤时先丢弃 cache 条，再把 context 条缩成 `ctx 45%`，最后丢弃整个读数 |
 | cwd | 7 | 当前工作目录；拥挤时丢弃层级，只留最后一段 |
@@ -24,7 +24,7 @@ service，并使用 renderer-neutral `MayflyStatusNode`；节点可以是 shed �
 事实在前，条目在后（agents、jobs、workflow、goal、todo，排在目录和 git 之后）。
 
 行拥挤时，会先按固定顺序收起细节，再考虑丢弃条目：条目的计时、provider、thinking 级别、git 信息、目录层级、cache 数字、context
-meter，最后是 model。条目是 view：行里是简短摘要（`<标记> <名称> <n/m> <计时>`），按 `Alt+↓` 后条目下方出现一条粗线，详情面板在
+meter，最后是 model。条目是 view：行里是简短摘要（`<标记> <名称> <n/m> <计时>`），空提示符按 `↓` 后条目下方出现一条粗线，详情面板在
 状态栏下方。没有内容的条目不出现，所以状态栏是一行。
 
 goal 的标记就是它的状态：`●` 进行中且已启动续跑，`○` 进行中但未启动（会话恢复或分叉后只有恢复才能继续它：`/goal resume` 或面板里的 `r`），`⏸` 已暂停，`✕` 受阻；完成后 `✓ goal 8/8 12m` 保留几秒。goal 面板显示目标内容和受阻目标的代码与原因，对应 `/goal` 子命令用单个字母操作，提示行里会列出（`r` 继续、`p` 暂停、`e` 修改——会把 `/goal edit …` 放进输入框，`c` 清除——需先确认），受阻时还会在通知里提示。每一次目标变更和每一轮自主续跑都是会话里的一行（`✓ Goal complete · 2 rounds · 1m 59s`、`── goal round 3 ──`）。

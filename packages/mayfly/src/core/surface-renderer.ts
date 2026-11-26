@@ -11,7 +11,6 @@ import {
 } from '@ephemeral-ai/mayfly-ui'
 import { renderLayoutFrame } from '@earendil-works/pi-tui/dist/layout.js'
 import { getLayoutNode, LAYOUT_NODE, type LayoutNode } from '@earendil-works/pi-tui/dist/layout-node.js'
-import { matchesKey, type KeyId } from '@earendil-works/pi-tui'
 import { interpolateLocaleMessage, type MayflyTranslate } from '../frontend/locale.ts'
 import type { MayflyTerminalRuntime } from './terminal.ts'
 import type { SurfaceLaneEntry, SurfaceRegistration } from './surface-manager.ts'
@@ -22,7 +21,7 @@ import { VIEWS_FOCUS_ID, type ViewHint, type ViewRegistration } from './views-la
 import { MayflyUiSurfaceRuntime, compileMayflyUiNode, compileMayflyUiSurfaceNode, type MayflyCompiledUi, type MayflyUiViewport } from './ui-compiler.ts'
 import { renderOverflowRow } from './ui-patterns.ts'
 import { OverlayArm, type OverlayArmHint } from './overlay-arm.ts'
-import { ACTION_FOLLOW_TAIL, ACTION_PAGE_DOWN, ACTION_PAGE_UP, displayKey } from './key-actions.ts'
+import { ACTION_END, ACTION_PAGE_DOWN, ACTION_PAGE_UP, ACTION_SCROLL_LINE_DOWN, ACTION_SCROLL_LINE_UP, displayKey } from './key-actions.ts'
 import { matchesKeyAction } from './key-matching.ts'
 import type { MayflyComponents, MayflyFocusable, MayflyFocusIdentity, MayflyKeymap, MayflyOverlayHandle, MayflySemanticColors } from './types.ts'
 import type { UiSurfaceModel } from './ui-interaction-surface.ts'
@@ -451,7 +450,7 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
     const surfaceRuntime = new MayflyUiSurfaceRuntime(interaction, () => { record.component.invalidate(); runtime.requestRender() }, clock, images, () => { runtime.requestRender() }, content)
     const arm = entry.definition.armMs === undefined || entry.definition.armMs === 0
       ? undefined
-      : new OverlayArm(entry.definition.armMs, () => { record.component.invalidate(); runtime.requestRender() })
+      : new OverlayArm(entry.definition.armMs, () => { record.component.invalidate(); runtime.requestRender() }, ctx.mayflyKeymap)
     const compiled = compile(interaction.decisionNode ?? interaction.node, 'overlay', {
       components,
       colors: ctx.mayflyTheme.colors,
@@ -474,8 +473,8 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
           const page = Math.max(1, runtime.rows - 4)
           if (matchesKeyAction(ctx.mayflyKeymap, data, ACTION_PAGE_UP)) return runtime.scrollContent('up', page)
           if (matchesKeyAction(ctx.mayflyKeymap, data, ACTION_PAGE_DOWN)) return runtime.scrollContent('down', page)
-          if (matchesKey(data, 'shift+up' as KeyId)) return runtime.scrollContent('up', 3)
-          if (matchesKey(data, 'shift+down' as KeyId)) return runtime.scrollContent('down', 3)
+          if (matchesKeyAction(ctx.mayflyKeymap, data, ACTION_SCROLL_LINE_UP)) return runtime.scrollContent('up', 3)
+          if (matchesKeyAction(ctx.mayflyKeymap, data, ACTION_SCROLL_LINE_DOWN)) return runtime.scrollContent('down', 3)
           return false
         }
       : undefined
@@ -644,8 +643,8 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
     pending = snapshot
     if (!scheduled) { scheduled = true; queueMicrotask(drain) }
   }
-  const navigate = (direction: -1 | 1): void => {
-    if (runtime.hasCapturingOverlay()) return
+  const navigate = (direction: -1 | 1): boolean => {
+    if (runtime.hasCapturingOverlay()) return false
     const layout = currentLayout()
     // SurfaceManager owns globally unique ids, each in exactly one lane.
     const entries = [layout.header, layout.left, layout.right, layout.bottom].flatMap(lane =>
@@ -653,12 +652,12 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
         return focusTarget(entry) === null ? [] : [{ lane, entry }]
       }),
     )
-    // The views come first: F6 enters them, then walks the interactive panes.
+    // The views come first, followed by interactive panes.
     const stops = [
       ...(runtime.surfaces.views.enterable ? [{ id: VIEWS_FOCUS_ID, go: () => { runtime.surfaces.views.enter() } }] : []),
       ...entries.map(({ lane, entry }) => ({ id: entry.id, go: () => { runtime.surfaces.activate(lane.placement, entry.id); runtime.setFocus(focusTarget(entry)!) } })),
     ]
-    if (stops.length === 0) return
+    if (stops.length === 0) return false
     const currentId = runtime.surfaces.focusedId ?? navigationId
     const current = stops.findIndex(item => item.id === currentId)
     const next = current < 0 ? (direction > 0 ? 0 : stops.length - 1) : current + direction
@@ -666,17 +665,15 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
       /* reaching the boundary after a focused surface always has an id. */
       if (runtime.surfaces.focusedId !== undefined) runtime.releaseSurfaceFocus(runtime.surfaces.focusedId)
       navigationId = undefined
-      return
+      return true
     }
     const selected = stops[next]!
     navigationId = selected.id
     ctx.mayflyScreen.abandonSearch()
     selected.go()
+    return true
   }
-  ctx.effect(() => ctx.mayflyKeymap.register([
-    { id: 'mayfly.surface.next', keys: 'f6', description: 'Focus the next Mayfly surface', handler: () => navigate(1) },
-    { id: 'mayfly.surface.previous', keys: 'shift+f6', description: 'Focus the previous Mayfly surface', handler: () => navigate(-1) },
-  ]))
+  ctx.effect(() => ctx.mayflyScreen.setSurfaceCycleHandler?.(navigate) ?? (() => {}))
   // On the alternate screen the stream is scrolled by the screen: a view scrolled away from the tail has a chip in the
   // notification pane. It counts the turns of the agent loop that began below the view, and with none it is the way back
   // to the bottom. The pane draws it; this announces its words whenever they change.
@@ -687,15 +684,15 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
     let seen = 0
     let announced: string | undefined
     const key = (): string => {
-      const keys = ctx.mayflyKeymap.getKeys?.(ACTION_FOLLOW_TAIL) ?? []
-      return keys.length === 0 ? 'Ctrl+↓' : keys.map(displayKey).join('/')
+      const keys = ctx.mayflyKeymap.getKeys?.(ACTION_END) ?? []
+      return keys.length === 0 ? 'End' : keys.map(displayKey).join('/')
     }
     const label = (): string | undefined => {
       const tail = runtime.contentTail()
       const latest = ctx.mayflyScreen.contentTurns()
       if (tail === undefined || !tail.away) { seen = latest; return undefined }
       const turns = Math.max(0, latest - seen)
-      // A marker for the messages that arrived while the view was away takes the key first: it is where Ctrl+↓ goes.
+      // A marker for the messages that arrived while the view was away takes the key first: it is where End goes.
       if (ctx.mayflyScreen.contentMarked()) return translate('New messages · {key}', { key: key() })
       return turns === 0 ? translate('Back to bottom · {key}', { key: key() }) : translate(turns === 1 ? '{count} new turn · {key}' : '{count} new turns · {key}', { count: turns, key: key() })
     }

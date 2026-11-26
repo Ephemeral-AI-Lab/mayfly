@@ -72,9 +72,6 @@ const ACTION_ID = /^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+$/u
 /** The keys a binding must keep: Escape always cancels and Enter always accepts. */
 const FIXED_KEYS: Readonly<Record<string, string>> = { [ACTION_CANCEL]: 'escape', [ACTION_SUBMIT]: 'enter' }
 
-/** The plain second defaults of the Alt keys; the first press of one tells the keymap the host may not deliver Alt. */
-const PLAIN_ALT_ALTERNATIVES: readonly string[] = ['f2', 'f3', 'f4', 'f5']
-
 /** Two scopes overlap when they are equal or either is global. */
 function overlaps(left: MayflyKeyScope, right: MayflyKeyScope): boolean {
   return left === right || left === 'global' || right === 'global'
@@ -91,11 +88,6 @@ function normalizeKeys(keys: string | readonly string[]): string[] {
   return [...new Set(list)]
 }
 
-/** Keys that carry Alt sort after the others while the host prefers plain keys. */
-function plainFirst(keys: readonly string[]): string[] {
-  return keys.toSorted((left, right) => Number(left.includes('alt+')) - Number(right.includes('alt+')))
-}
-
 /**
  * The `mayflyKeymap` service. Unregistered automatically when the plugin's
  * fiber unloads.
@@ -109,17 +101,12 @@ export class MayflyKeymapService extends Service implements MayflyKeymap {
   /** The effective keys `matches` resolved, by action; a change or a newly seen action drops them. */
   private readonly effective = new Map<string, readonly string[]>()
   private changes = 0
-  private plainForSession = false
-  private plainForGood = false
 
   /**
-   * Counts every committed change to what a key means (registrations, bindings, and the plain-key preference), so a
+   * Counts every committed change to what a key means (registrations and bindings), so a
    * cache of anything derived from the keymap can tell it is stale.
    */
   get revision(): number { return this.changes }
-
-  /** Whether hint rows show an action's key without Alt first: set by a setting, or for the session by the first F2-F5 press. */
-  get preferPlain(): boolean { return this.plainForGood || this.plainForSession }
 
   /**
    * Create and register the service.
@@ -226,7 +213,7 @@ export class MayflyKeymapService extends Service implements MayflyKeymap {
   /**
    * Resolve the key ids an action answers now: its override, else its registered or seen defaults.
    * @param action - the action id.
-   * @returns the effective key ids, plain keys first while `preferPlain` holds; empty for unknown actions.
+   * @returns the effective key ids; empty for unknown actions.
    */
   getKeys(action: string): string[] {
     return this.resolve(action, this.seen.get(action)?.keys ?? [])
@@ -237,11 +224,11 @@ export class MayflyKeymapService extends Service implements MayflyKeymap {
    * the declared default.
    * @param action - the action id.
    * @param fallback - the default the declaring node gives.
-   * @returns the effective key ids, plain keys first while `preferPlain` holds.
+   * @returns the effective key ids.
    */
   resolve(action: string, fallback: readonly string[]): string[] {
     const keys = this.overrides.get(action)?.keys ?? this.actions.get(action)?.keys ?? fallback
-    return this.preferPlain ? plainFirst(keys) : [...keys]
+    return [...keys]
   }
 
   /**
@@ -308,29 +295,6 @@ export class MayflyKeymapService extends Service implements MayflyKeymap {
   }
 
   /**
-   * Set or clear the plain-key preference for good (the `preferPlainKeys` setting).
-   * @param value - whether hints lead with the key that has no Alt.
-   */
-  setPreferPlain(value: boolean): void {
-    if (this.plainForGood === value) return
-    const before = this.preferPlain
-    this.plainForGood = value
-    if (this.preferPlain !== before) this.changed()
-  }
-
-  /**
-   * Watch the input for the first plain alternative of an Alt key (`F2`-`F5`): a user who reaches for one is on a
-   * host that may not deliver Alt, so hints lead with the plain key for the rest of the session.
-   * @param data - one decoded input sequence.
-   */
-  notePlainKey(data: string): void {
-    if (this.plainForSession || !PLAIN_ALT_ALTERNATIVES.some(key => matchesKeyId(data, key))) return
-    const before = this.preferPlain
-    this.plainForSession = true
-    if (this.preferPlain !== before) this.changed()
-  }
-
-  /**
    * Listen for a change in what keys mean, so painted hints can follow a rebind at once.
    * @param listener - called after each committed change.
    * @returns a disposer; safe to call twice.
@@ -347,9 +311,9 @@ export class MayflyKeymapService extends Service implements MayflyKeymap {
    * @returns the actions with their labels, scopes, owners, default keys, effective keys, and whether they are rebound.
    */
   list(): readonly MayflyKeyBinding[] {
-    // The maps and the preference are read once: a snapshot is a few dozen entries, and the editor shell takes one
+    // The maps are read once: a snapshot is a few dozen entries, and the editor shell takes one
     // whenever an extension declares an action.
-    const { actions, seen: seenActions, overrides, preferPlain } = this
+    const { actions, seen: seenActions, overrides } = this
     const ids = [...new Set([...actions.keys(), ...seenActions.keys(), ...overrides.keys()])]
     return ids.map(id => {
       const registered = actions.get(id)
@@ -359,7 +323,7 @@ export class MayflyKeymapService extends Service implements MayflyKeymap {
       const keys = override?.keys ?? defaults
       return {
         id,
-        keys: preferPlain ? plainFirst(keys) : [...keys],
+        keys: [...keys],
         scope: registered?.scope ?? 'surface',
         label: registered?.description ?? seen?.label ?? override?.label ?? id,
         owner: actionOwner(id),

@@ -264,7 +264,7 @@ export class RemoteProvidersController extends RemoteFeatureController {
       if (!operation.valid()) { operation.dispose(); return }
       const view = () => panel({ title: this.context.t('Providers'), escapeLabel: 'close', body: ui.stack.column([
         ui.list({ id: 'providers', role: 'browse', selectedIds: [], filterable: true, filterMode: 'slash', items, empty: ui.empty({ title: this.context.t('No configured providers') }) }),
-        ui.actions({ id: 'provider-list-actions', items: [{ id: 'add', label: this.context.t('Add provider'), hintLabel: this.context.t('add'), key: 'ctrl+a', hidden: true }] }),
+        ui.actions({ id: 'provider-list-actions', items: [{ id: 'add', label: this.context.t('Add provider'), hintLabel: this.context.t('add'), key: 'a', hidden: true }] }),
       ]) })
       const refresh = async () => {
         const sequence = ++generation

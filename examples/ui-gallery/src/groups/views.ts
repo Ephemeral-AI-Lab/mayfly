@@ -1,7 +1,7 @@
 /**
  * Views lane (roadmap slice 1.10b): a pane with `placement: 'views'` is a view of the status row. It declares a
  * `summary` (a status node) that joins the row, and its node is the panel shown under the row (which stays as it is,
- * with the view's item marked) while the view is entered (`Alt+↓`, `F5` or `F6`; `←/→` switch views; `Esc` returns to the prompt). The view
+ * with the view's item marked) while the view is entered (`↓` on an empty prompt; `←/→` or `[/]` switch views; `Esc` returns to the prompt). The view
  * updates the row with `setSummary` and takes itself out with `setSummary(null)`.
  *
  * @module @mayfly-example/ui-gallery/groups/views

@@ -4,7 +4,7 @@ import type { ImageAttachmentLimits, ImageAttachmentRef } from '@deepseek-ai/dsh
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/client'
 import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import { MayflyComponentsService, type MayflyComponentsDeps } from '../../src/core/components.ts'
-import type { MayflyComponent, MayflyFocusable, MayflyKeymap, MayflyScreen, MayflySemanticColors } from '../../src/core/types.ts'
+import type { MayflyComponent, MayflyKeymap, MayflyScreen, MayflySemanticColors } from '../../src/core/types.ts'
 import * as Provider from '@ephemeral-ai/mayfly-ui/provider'
 import * as Frontend from '../../src/frontend/index.ts'
 import { Editor } from '../../src/components/editor.ts'
@@ -519,6 +519,8 @@ describe('mounted editor routes and ownership', () => {
     const f = await fixture()
     f.editor.handleInput?.('!')
     expect(f.editor.getText()).toBe('')
+    expect(f.key('mayfly.interaction.backspace')).toBe(true)
+    f.editor.handleInput?.('!')
     expect(f.key('ui.cancel')).toBe(true)
     f.editor.handleInput?.('!')
     f.editor.onSubmit?.('  ')
@@ -535,24 +537,43 @@ describe('mounted editor routes and ownership', () => {
     expect(f.key('mayfly.interaction.interrupt')).toBe(true)
     await flush()
     expect(f.host.cancel).toHaveBeenCalledOnce()
+    // Option B: while running, Enter steers and Tab queues; backslash+Enter inserts newline.
+    f.editor.setText('line\\')
+    expect(f.key('ui.accept')).toBe(true)
+    expect(f.editor.getText()).toBe('line\n')
+    f.editor.setText('steer this prompt')
+    expect(f.key('ui.accept')).toBe(true)
+    await flush()
+    expect(f.host.prompt).toHaveBeenLastCalledWith(expect.any(Array), 'steer', expect.any(AbortSignal), expect.any(String))
+    f.editor.setText('queue this prompt')
+    expect(f.key('mayfly.interaction.queue')).toBe(true)
+    await flush()
+    expect(f.host.prompt).toHaveBeenLastCalledWith(expect.any(Array), 'queue', expect.any(AbortSignal), expect.any(String))
     f.running(false)
+    expect(f.key('ui.accept')).toBe(false)
     vi.spyOn(Date, 'now').mockReturnValue(100_000)
     f.key('mayfly.interaction.interrupt')
     expect(f.notice.set).toHaveBeenLastCalledWith('press Ctrl+C again to exit')
     f.key('mayfly.interaction.interrupt')
     expect(f.local.exit).toHaveBeenCalledOnce()
-    expect(f.key('mayfly.interaction.steer')).toBe(false)
-    f.editor.setText('steer this prompt')
-    expect(f.key('mayfly.interaction.steer')).toBe(true)
-    await flush()
-    expect(f.host.prompt).toHaveBeenCalledWith(expect.any(Array), 'steer', expect.any(AbortSignal), expect.any(String))
+    expect(f.key('mayfly.interaction.queue')).toBe(false)
     f.previous.key.mockReturnValueOnce(true)
     expect(f.key('unclaimed')).toBe(true)
     f.previous.key.mockReturnValueOnce(true)
     expect(f.key('ui.cancel')).toBe(true)
+    // Readonly side view returns to primary on empty-prompt Esc.
+    const returnPrimary = vi.fn()
+    const readonlySession = { ...f.options.session()!, access: 'readonly' as const }
+    const readonlyFixture = await fixture({ session: () => readonlySession, local: { ...f.local, returnPrimary } })
+    readonlyFixture.editor.setText('keep')
+    expect(readonlyFixture.key('ui.cancel')).toBe(true)
+    expect(readonlyFixture.editor.getText()).toBe('')
+    expect(returnPrimary).not.toHaveBeenCalled()
+    expect(readonlyFixture.key('ui.cancel')).toBe(true)
+    expect(returnPrimary).toHaveBeenCalledOnce()
   })
 
-  it('runs local paste, previews the owned image and restores focus on every close key', async () => {
+  it('runs local paste, previews the owned image through mayflyOverlays and restores focus on dismiss', async () => {
     const f = await fixture({ focusEditor: vi.fn() })
     const pending = deferred<unknown>()
     native.paste.mockReturnValueOnce(pending.promise)
@@ -566,25 +587,35 @@ describe('mounted editor routes and ownership', () => {
     expect(f.notice.set).toHaveBeenLastCalledWith('pasted 1 image')
     f.editor.setText(`${marker} @src`)
     vi.spyOn(f.editor, 'activeToken').mockReturnValue({ kind: 'image', text: marker } as EditorToken)
-    for (const close of ['\x1b', '\x03', 'q', 'Q']) {
-      f.key('ui.external')
-      const view = vi.mocked(f.screen.showOverlay).mock.calls.at(-1)![0] as MayflyFocusable
-      view.render(40)
-      view.invalidate()
-      view.handleInput?.('unclaimed')
-      view.handleInput?.(close)
-    }
-    expect(f.hide).toHaveBeenCalledTimes(4)
-    expect(f.options.focusEditor).toHaveBeenCalledTimes(4)
+    f.key('ui.external')
+    const entry = f.ctx.mayflyOverlays.list().find(candidate => candidate.id === 'mayfly.image-preview')
+    expect(entry).toBeDefined()
+    const attachmentId = /"attachmentId":"([^"]+)"/u.exec(JSON.stringify(entry!.node))?.[1]
+    expect(attachmentId).toBeDefined()
+    f.ctx.mayflyUiImages.read(attachmentId!, () => {})
+    f.ctx.mayflyUiImages.read('other-id', () => {})
+    await flush()
+    expect(f.ctx.mayflyUiImages.read(attachmentId!, () => {})).toMatchObject({ state: 'ready', image: { mediaType: 'image/png' } })
+    expect(f.ctx.mayflyUiImages.read('other-id', () => {})).toMatchObject({ state: 'missing' })
+    await entry!.events.prepare({ kind: 'activate', pagePath: [], controlId: 'image-preview-actions', actionId: 'noop' }, { surfaceId: 'mayfly.image-preview', revision: entry!.revision, report: () => {}, signal: new AbortController().signal, operationId: 'op-0', source: [] })
+    expect(f.ctx.mayflyOverlays.list().some(candidate => candidate.id === 'mayfly.image-preview')).toBe(true)
+    await entry!.events.prepare({ kind: 'dismiss', pagePath: [] }, { surfaceId: 'mayfly.image-preview', revision: entry!.revision, report: () => {}, signal: new AbortController().signal, operationId: 'op-1', source: [] })
+    expect(f.ctx.mayflyOverlays.list().some(candidate => candidate.id === 'mayfly.image-preview')).toBe(false)
+    expect(f.options.focusEditor).toHaveBeenCalledOnce()
+    f.key('ui.external')
+    const second = f.ctx.mayflyOverlays.list().find(candidate => candidate.id === 'mayfly.image-preview')!
+    await second.events.prepare({ kind: 'activate', pagePath: [], controlId: 'image-preview-actions', actionId: 'close' }, { surfaceId: 'mayfly.image-preview', revision: second.revision, report: () => {}, signal: new AbortController().signal, operationId: 'op-2', source: [] })
+    expect(f.ctx.mayflyOverlays.list().some(candidate => candidate.id === 'mayfly.image-preview')).toBe(false)
+    expect(f.options.focusEditor).toHaveBeenCalledTimes(2)
     vi.mocked(f.editor.activeToken).mockReturnValue({ kind: 'image', text: '[image #99 missing]' } as EditorToken)
     f.key('ui.external')
-    expect(f.screen.showOverlay).toHaveBeenCalledTimes(4)
+    expect(f.ctx.mayflyOverlays.list().some(candidate => candidate.id === 'mayfly.image-preview')).toBe(false)
     vi.mocked(f.editor.activeToken).mockReturnValue({ kind: 'image', text: marker } as EditorToken)
     f.key('ui.external')
     f.key('ui.external')
-    expect(f.hide).toHaveBeenCalledTimes(5)
+    expect(f.ctx.mayflyOverlays.list().filter(candidate => candidate.id === 'mayfly.image-preview')).toHaveLength(1)
     f.controller.hostReconnected()
-    expect(f.hide).toHaveBeenCalledTimes(6)
+    expect(f.ctx.mayflyOverlays.list().some(candidate => candidate.id === 'mayfly.image-preview')).toBe(false)
   })
 
   it('reports batch paste and fallback provenance, refusals, and stale paste results', async () => {

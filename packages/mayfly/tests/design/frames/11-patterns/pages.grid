@@ -60,7 +60,7 @@ grid 80x10 cursor none
 |  Balance:  ⚠ ¥ 6.20 low balance
 |  Checked:  2 min ago · r refresh
 |
-|  Enter open · Alt+←/→ tabs · Esc close
+|  Enter open · [/] tabs · Esc close
 styles
 0: 0-79 fg:primary
 1: 2-7 fg:primary b
@@ -68,4 +68,4 @@ styles
 5: 2-10 fg:muted; 12-19 fg:text
 6: 2-10 fg:muted; 12-19 fg:warning; 20-31 fg:muted
 7: 2-10 fg:muted; 12-32 fg:muted
-9: 2-6 fg:text; 8-14 fg:textMuted; 15-21 fg:text; 23-29 fg:textMuted; 30-32 fg:text; 34-38 fg:textMuted
+9: 2-6 fg:text; 8-14 fg:textMuted; 15-17 fg:text; 19-25 fg:textMuted; 26-28 fg:text; 30-34 fg:textMuted

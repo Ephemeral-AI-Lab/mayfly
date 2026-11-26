@@ -44,7 +44,7 @@ export function jobDetailsNode(job: JobView, t: MayflyTranslate): MayflyUiNode {
     ]),
     ui.actions({ id: 'job-actions', items: [
       { id: 'read', label: t('Read output'), hintLabel: t('output'), key: 'o', hidden: true },
-      { id: 'stop', label: t('Stop job'), hintLabel: t('stop'), key: 'x', hidden: true, intent: 'danger', disabled: job.status !== 'running', ...job.status === 'running' ? {} : { disabledReason: t(job.status) }, confirm: t('Stop {job}?', { job: job.label }) },
+      { id: 'stop', label: t('Stop job'), hintLabel: t('stop'), semantic: 'delete', hidden: true, intent: 'danger', disabled: job.status !== 'running', ...job.status === 'running' ? {} : { disabledReason: t(job.status) }, confirm: t('Stop {job}?', { job: job.label }) },
     ] }),
   ]) })
 }

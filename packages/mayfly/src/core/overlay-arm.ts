@@ -1,7 +1,9 @@
 /** The arm delay of an overlay that opens unprompted: for `armMs` after it first takes focus, every key but `Esc` is swallowed.
  * @module @ephemeral-ai/mayfly/core/overlay-arm
  */
-import { matchesKey, type KeyId } from '@earendil-works/pi-tui'
+import { ACTION_CANCEL } from './key-actions.ts'
+import { matchesKeyAction } from './key-matching.ts'
+import type { MayflyKeymap } from './types.ts'
 
 /** A hint the compiler paints in the surface's hint row while the overlay is armed. */
 export interface OverlayArmHint {
@@ -25,7 +27,7 @@ export class OverlayArm {
   private started = false
   private elapsed = false
 
-  constructor(private readonly ms: number, private readonly onElapsed: () => void) {}
+  constructor(private readonly ms: number, private readonly onElapsed: () => void, private readonly keymap?: MayflyKeymap) {}
 
   /** True until the window has run its full length; a disposed arm stays armed so late keys still grant nothing. */
   get armed(): boolean { return !this.elapsed }
@@ -45,7 +47,7 @@ export class OverlayArm {
   }
 
   /** True when the key must not reach the surface: anything but `Esc` while armed. */
-  swallows(data: string): boolean { return this.armed && !matchesKey(data, 'escape' as KeyId) }
+  swallows(data: string): boolean { return this.armed && !matchesKeyAction(this.keymap, data, ACTION_CANCEL) }
 
   /** The hint row names the arm state until the window closes. */
   hints(): readonly OverlayArmHint[] { return this.armed ? ARMED_HINT : [] }

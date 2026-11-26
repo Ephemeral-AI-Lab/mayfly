@@ -47,7 +47,6 @@ export class RemotePreferencesController extends RemoteFeatureController {
         this.context.ctx.emit('mayfly/settings-source-ready', resolved)
       }
       const keymap = this.context.ctx.get('mayflyKeymap')
-      keymap?.setPreferPlain(resolved.preferPlainKeys)
       keymap?.applyOverrides(resolved.keybindings)
       const language = remoteProperty(mayfly.value, 'language')
       const theme = remoteProperty(mayfly.value, 'theme')

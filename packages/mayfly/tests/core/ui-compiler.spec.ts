@@ -589,7 +589,7 @@ describe('compileMayflyUiNode', () => {
     runtime.dispose()
   })
 
-  it('expands a focused scroll view with Ctrl+E and restores the surface on collapse', () => {
+  it('expands a focused scroll view with z and restores the surface on collapse', () => {
     const runtime = new MayflyUiSurfaceRuntime()
     const f = fixture({ getViewport: () => ({ columns: 20, rows: 5 }) })
     const surface = compiledSurface(ui.stack.column([
@@ -599,7 +599,7 @@ describe('compileMayflyUiNode', () => {
     const focus = surface.focusTarget!
     focus.focused = true
 
-    focus.handleInput?.('\x05')
+    focus.handleInput?.('z')
     const expanded = surface.component.render(20)
     expect(expanded).toHaveLength(5)
     expect(expanded.join('\n')).toContain('line-0')
@@ -630,10 +630,10 @@ describe('compileMayflyUiNode', () => {
     const collapsed = surface.component.render(20)
     expect(collapsed.join('\n')).toContain('line-0')
 
-    focus.handleInput?.('\x05')
+    focus.handleInput?.('z')
     expect(surface.surfaceRuntime.state.expandedKey).not.toBeUndefined()
     expect(surface.component.render(20).join('\n')).toContain('line-2')
-    focus.handleInput?.('\x05')
+    focus.handleInput?.('z')
     expect(surface.surfaceRuntime.state.expandedKey).toBeUndefined()
   })
 
@@ -644,14 +644,14 @@ describe('compileMayflyUiNode', () => {
     const actionsNode = ui.actions({ id: 'a', items: [{ id: 'run', label: 'Run' }] })
     const surface = compiledSurface(scrollNode, f.options, runtime)
     surface.focusTarget!.focused = true
-    surface.focusTarget!.handleInput?.('\x05')
+    surface.focusTarget!.handleInput?.('z')
     expect(runtime.state.expandedKey).not.toBeUndefined()
 
     const rendered = compiledSurface(actionsNode, f.options, runtime)
     rendered.component.render(20)
     expect(runtime.state.expandedKey).toBeUndefined()
 
-    compiledSurface(scrollNode, f.options, runtime).focusTarget!.handleInput?.('\x05')
+    compiledSurface(scrollNode, f.options, runtime).focusTarget!.handleInput?.('z')
     expect(runtime.state.expandedKey).not.toBeUndefined()
     compiledSurface(actionsNode, f.options, runtime).focusTarget!.handleInput?.('x')
     expect(runtime.state.expandedKey).toBeUndefined()
@@ -663,7 +663,7 @@ describe('compileMayflyUiNode', () => {
     const focus = surface.focusTarget!
     focus.focused = true
 
-    focus.handleInput?.('\x05')
+    focus.handleInput?.('z')
     const rows = surface.component.render(20)
     expect(rows).toHaveLength(5)
     expect(rows.join('\n')).toContain('line-0')
@@ -672,7 +672,7 @@ describe('compileMayflyUiNode', () => {
     expect(surface.component.render(20).join('\n')).toContain('line-0')
   })
 
-  it('ignores Ctrl+E outside a focused scroll control', () => {
+  it('ignores z outside a focused scroll control', () => {
     const runtime = new MayflyUiSurfaceRuntime()
     const f = fixture({ getViewport: () => ({ columns: 20, rows: 5 }) })
     const surface = compiledSurface(ui.stack.column([
@@ -683,7 +683,7 @@ describe('compileMayflyUiNode', () => {
     focus.focused = true
 
     const before = surface.component.render(20)
-    focus.handleInput?.('\x05')
+    focus.handleInput?.('z')
     expect(surface.component.render(20)).toEqual(before)
   })
 
@@ -856,8 +856,8 @@ describe('compileMayflyUiNode', () => {
     const { options, events } = fixture()
     const focus = compiled(ui.tabs({ id: 'tabs', activeId: 'a', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }), options).focusTarget!
     focus.focused = true
-    // Alt+→ moves the roving index; plain → stays with the page.
-    focus.handleInput?.('\x1b[1;3C')
+    // ] switches the tab immediately; focus stays on the moved tab across unfocused/refocused frames.
+    focus.handleInput?.(']')
     focus.focused = false
     expect(focus.render(20).join('')).toContain('\x1b[7m')
     focus.focused = true
@@ -888,7 +888,7 @@ describe('compileMayflyUiNode', () => {
     stale.focused = true
     first.value.component.render(80)
     stale.handleInput?.('\r')
-    stale.handleInput?.('\x1b[1;3D')
+    stale.handleInput?.('[')
 
     const reordered = compileMayflyUiSurfaceNode(ui.stack.column([
       ui.surface({ child: ui.stack.column([
@@ -911,7 +911,7 @@ describe('compileMayflyUiNode', () => {
     // The active tab is an inverse chip, independent of focus; focus itself is restored by identity.
     expect(rows).toContain('\x1b[7m')
     expect(target.captureFocusIdentity?.()).toMatchObject({ controlId: 'metric-view', itemId: 'tokens' })
-    target.handleInput?.('\x1b[1;3D')
+    target.handleInput?.('[')
     expect(f.events).toEqual([
       { kind: 'tab-change', pagePath: [], controlId: 'metric-view', tabId: 'tokens' },
       { kind: 'tab-change', pagePath: [], controlId: 'metric-view', tabId: 'cost' },
@@ -935,7 +935,7 @@ describe('compileMayflyUiNode', () => {
     if (!first.ok) throw new Error(first.message)
     const firstFocus = first.value.focusTarget!
     firstFocus.focused = true
-    firstFocus.handleInput?.('\x1b[1;3C')
+    firstFocus.handleInput?.(']')
     expect(f.events.at(-1)).toEqual({ kind: 'tab-change', pagePath: [], controlId: 'modes', tabId: 'b' })
 
     f.viewport.columns = 40
@@ -967,7 +967,7 @@ describe('compileMayflyUiNode', () => {
     expect(f.events.at(-1)).toEqual({ kind: 'activate', pagePath: [], controlId: 'fallback', actionId: 'fallback' })
   })
 
-  it('switches tabs with alt+arrows from content and lands inside the new tab', async () => {
+  it('switches tabs with [/] from content and lands inside the new tab', async () => {
     const events: MayflyUiEvent[] = []
     const model = new UiSurfaceModel('spec', {
       id: 'spec', revision: 0, source: [], scope: { kind: 'app', targetId: 'spec' },
@@ -993,51 +993,51 @@ describe('compileMayflyUiNode', () => {
     const focus = result.value.focusTarget!
     focus.focused = true
     focus.render(80)
-    focus.handleInput?.('\x1b[1;3B')
+    focus.handleInput?.('\t')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'first', itemId: 'a' })
-    focus.handleInput?.('\x1b[1;3C')
+    focus.handleInput?.(']')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('two')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'second', itemId: 'b' })
     expect(result.value.component.render(80).join('\n')).toContain('Beta')
     await vi.waitFor(() => expect(events).toContainEqual({ kind: 'tab-change', pagePath: [], controlId: 'pages', tabId: 'two' }))
-    focus.handleInput?.('\x1b[1;3D')
+    focus.handleInput?.('[')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('one')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'first', itemId: 'a' })
-    focus.handleInput?.('\x1b[1;3A')
+    focus.handleInput?.('\x1b[Z')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'pages', itemId: 'one' })
-    focus.handleInput?.('\x1b[1;3C')
+    focus.handleInput?.(']')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('two')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'pages', itemId: 'two' })
-    focus.handleInput?.('\x1b[1;3B')
+    focus.handleInput?.('\t')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'second', itemId: 'b' })
-    focus.handleInput?.('\x1b[1;3C')
+    focus.handleInput?.(']')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('three')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'go' })
-    focus.handleInput?.('\x1b[1;3C')
+    focus.handleInput?.(']')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('three')
-    focus.handleInput?.('\x1b[1;3D')
+    focus.handleInput?.('[')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('two')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'second', itemId: 'b' })
-    focus.handleInput?.('\x1b[1;3A')
+    focus.handleInput?.('\x1b[Z')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'pages', itemId: 'two' })
-    focus.handleInput?.('\x1b[1;3B')
-    focus.handleInput?.('\x1b[1;3B')
+    focus.handleInput?.('\t')
+    focus.handleInput?.('\t')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'effort' })
     focus.handleInput?.('\r')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'effort', editing: true })
     expect(result.value.component.render(80).join('\n')).toContain('● Low')
-    focus.handleInput?.('\x1b[1;3C')
+    focus.handleInput?.(']')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('two')
     focus.handleInput?.('\x1b')
     focus.handleInput?.('\x1b[B')
     focus.handleInput?.('x')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'text', editing: true })
-    focus.handleInput?.('\x1b[1;3D')
+    focus.handleInput?.('[')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('two')
     focus.handleInput?.('\x1b')
-    focus.handleInput?.('\x1b[1;3B')
+    focus.handleInput?.('\t')
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'go' })
-    focus.handleInput?.('\x1b[1;3C')
+    focus.handleInput?.(']')
     expect(model.activeTab({ pagePath: [], controlId: 'pages' })).toBe('three')
     model.dispose()
   })
@@ -1827,7 +1827,7 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
 
   it('derives every navigation and activation hint from the active control state', () => {
     expect(focusedHint(ui.tabs({ id: 'tabs', activeId: 'a', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }), [], { onUnhandledEscape: () => {} }))
-      .toBe('  Enter open · Alt+←/→ tabs · Esc close')
+      .toBe('  Enter open · [/] tabs · Esc close')
     expect(focusedHint(ui.list({ id: 'list', role: 'browse', selectedIds: [], items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] })))
       .toBe('  ↑/↓ options · Enter open')
     expect(focusedHint(ui.list({ id: 'pick', role: 'choose', selectedIds: [], items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] })))
@@ -1846,7 +1846,7 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     expect(focusedHint(ui.form({ id: 'form', fields: [{ kind: 'toggle', id: 'enabled', label: 'Enabled', value: false }] })))
       .toBe('  Enter toggle')
     expect(focusedHint(ui.form({ id: 'form', fields: [{ kind: 'input', id: 'name', label: 'Name', value: '' }], submitActionId: 'Save' })))
-      .toBe('  Enter submit · Ctrl+S save')
+      .toBe('  Enter submit')
     expect(focusedHint(ui.actions({ id: 'commands', items: [{ id: 'run', label: 'Run' }] })))
       .toBe('  Enter run')
 
@@ -1854,24 +1854,24 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
       ui.actions({ id: 'commands', items: [{ id: 'run', label: 'Run' }, { id: 'stop', label: 'Stop' }] }),
       ui.tabs({ id: 'tabs', activeId: 'a', items: [{ id: 'a', label: 'A' }] }),
     ])
-    expect(focusedHint(groups)).toBe('  ←/→ actions · Enter run · Alt+←/→ tabs')
+    expect(focusedHint(groups)).toBe('  ←/→ actions · Enter run · [/] tabs')
 
     const scrollGroups = ui.stack.column([
       ui.scroll(ui.text('abcdefgh')),
       ui.actions({ id: 'commands', items: [{ id: 'run', label: 'Run' }] }),
     ])
     expect(focusedHint(scrollGroups, [], { onUnhandledEscape: () => {} }))
-      .toBe('  ↑/↓ scroll · Ctrl+E expand · Esc close')
+      .toBe('  ↑/↓ scroll · z expand · Esc close')
     expect(focusedHint(scrollGroups, []))
-      .toBe('  ↑/↓ scroll · Ctrl+E expand')
-    expect(focusedHint(scrollGroups, ['\x05'], { onUnhandledEscape: () => {} }))
-      .toBe('  ↑/↓ scroll · Ctrl+E collapse · Esc collapse')
+      .toBe('  ↑/↓ scroll · z expand')
+    expect(focusedHint(scrollGroups, ['z'], { onUnhandledEscape: () => {} }))
+      .toBe('  ↑/↓ scroll · z collapse · Esc collapse')
   })
 
-  it('draws a fixed-length scroll panel: no Ctrl+E in its hints, and the count of the rows below on its last row', () => {
+  it('draws a fixed-length scroll panel: no z in its hints, and the count of the rows below on its last row', () => {
     const panel = ui.scroll(ui.stack.column(Array.from({ length: 10 }, (_, index) => ui.text(`row-${String(index)}`))), { id: 'panel', height: 4, expandable: false, more: true })
     expect(focusedHint(panel, [], { onUnhandledEscape: () => {} })).toBe('  ↑/↓ scroll · Esc close')
-    expect(focusedHint(panel, ['\x05'], { onUnhandledEscape: () => {} })).toBe('  ↑/↓ scroll · Esc close')
+    expect(focusedHint(panel, ['z'], { onUnhandledEscape: () => {} })).toBe('  ↑/↓ scroll · Esc close')
     const result = compiled(panel, fixture({ screenMode: 'alternate', getViewport: () => ({ columns: 30, rows: 12 }) }).options)
     const rows = (result.component as Component).render(30).map(stripTerminalSequences).map(row => row.trimEnd())
     // The panel draws its scrollbar beside the rows once they pass its length.
@@ -1904,14 +1904,14 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     const focus = result.focusTarget!
     focus.focused = true
 
-    expect(focus.render(120).at(-1)).toBe('  Enter open · Alt+←/→ tabs')
+    expect(focus.render(120).at(-1)).toBe('  Enter open · [/] tabs')
     focus.handleInput?.(' ')
     expect(f.events).toEqual([])
     focus.handleInput?.('\r')
     expect(f.events).toEqual([])
 
     // Off the strip, `Esc` returns to it first, and that outranks the tab switch in a four-fragment row.
-    expect(focus.render(120).at(-1)).toBe('  ↑/↓ options · Space toggle · Enter choose · Alt+←/→ tabs · Esc back')
+    expect(focus.render(120).at(-1)).toBe('  ↑/↓ options · Space toggle · Enter choose · [/] tabs · Esc back')
     focus.handleInput?.('\r')
     expect(f.events).toEqual([{ kind: 'selection-accept', pagePath: [], controlId: 'list', selectedIds: [] }])
     focus.handleInput?.(' ')
@@ -2007,7 +2007,7 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     model.dispose()
   })
 
-  it('keeps Enter out of enterSubmits on a textarea while Ctrl+S submits and Alt+Enter inserts newlines', async () => {
+  it('keeps Enter out of enterSubmits on a textarea while Shift+Enter and \\+Enter insert newlines and Send submits', async () => {
     const events: MayflyUiEvent[] = []
     const model = new UiSurfaceModel('spec', {
       id: 'spec', revision: 0, source: [], scope: { kind: 'app', targetId: 'spec' },
@@ -2027,16 +2027,17 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     focus.focused = true
     focus.render(60)
     focus.handleInput?.('a')
-    focus.handleInput?.('\x1b\r')
-    focus.handleInput?.('b')
+    focus.handleInput?.('\x1b[13;2u')
+    focus.handleInput?.('b\\')
+    focus.handleInput?.('\r')
+    focus.handleInput?.('c')
     focus.handleInput?.('\r')
     expect(events).toEqual([])
     expect(focus.captureFocusIdentity?.()).toMatchObject({ controlId: 'send' })
-    focus.handleInput?.('\x1b[A')
-    focus.handleInput?.('\x13')
+    focus.handleInput?.('\r')
     await vi.waitFor(() => expect(events.some(event => event.kind === 'submit')).toBe(true))
     const submit = events.find((event): event is Extract<MayflyUiEvent, { readonly kind: 'submit' }> => event.kind === 'submit')!
-    expect(submit.submission.forms[0]?.fields.find(field => field.id === 'value')?.value).toBe('a\nb')
+    expect(submit.submission.forms[0]?.fields.find(field => field.id === 'value')?.value).toBe('a\nb\nc')
     model.dispose()
   })
 
@@ -2083,13 +2084,13 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
       ui.actions({ id: 'commands', items: [{ id: 'save', label: 'Save' }] }),
     ])
     expect(focusedHint(textareaGroups, ['\r']))
-      .toBe('  Enter next · Alt+Enter newline · Esc done')
+      .toBe('  Enter next · Shift+Enter newline · Esc done')
 
     const submittingTextarea = ui.form({ id: 'form', enterSubmits: 'send', fields: [{ kind: 'textarea', id: 'notes', label: 'Notes', value: '' }] })
-    expect(focusedHint(submittingTextarea, ['a'])).toBe('  Enter next · Ctrl+S save · Alt+Enter newline · Esc done')
+    expect(focusedHint(submittingTextarea, ['a'])).toBe('  Enter next · Shift+Enter newline · Esc done')
 
     const submittingInput = ui.form({ id: 'form', enterSubmits: 'send', fields: [{ kind: 'input', id: 'name', label: 'Name', value: '' }] })
-    expect(focusedHint(submittingInput, ['a'])).toBe('  Enter submit · Ctrl+S save · Esc done')
+    expect(focusedHint(submittingInput, ['a'])).toBe('  Enter submit · Esc done')
 
     const select = ui.form({ id: 'form', fields: [{ kind: 'select', id: 'theme', label: 'Theme', value: 'dark', options: [
       { id: 'dark', label: 'Dark' },
@@ -2216,12 +2217,12 @@ describe('compileMayflyUiSurfaceNode contextual hints', () => {
     ])
     const widths = compiledSurface(wideTree, fixture({ onUnhandledEscape: () => {} }).options)
     widths.focusTarget!.focused = true
-    expect(widths.component.render(80).at(-1)).toBe('  ←/→ actions · Enter run · Alt+←/→ tabs · Esc close')
-    expect(widths.component.render(40).at(-1)).toBe('  Enter run · Alt+←/→ tabs · Esc close')
+    expect(widths.component.render(80).at(-1)).toBe('  ←/→ actions · Enter run · [/] tabs · Esc close')
+    expect(widths.component.render(40).at(-1)).toBe('  Enter run · [/] tabs · Esc close')
     // Labels outrank completeness: the row sheds its least important part before any part loses its label, and the bare keys come last.
     expect(widths.component.render(30).at(-1)).toBe('  Enter run · Esc close')
     expect(widths.component.render(24).at(-1)).toBe('  Enter run · Esc close')
-    expect(widths.component.render(22).at(-1)).toBe('  Enter · Alt+←→ · Esc')
+    expect(widths.component.render(22).at(-1)).toBe('  Enter · [/] · Esc')
     expect(widths.component.render(18).at(-1)).toBe('  Enter · Esc')
     expect(widths.component.render(8).at(-1)).toBe('  Esc')
     expect(widths.component.render(6).join('\n')).not.toContain('Ent')
@@ -3325,7 +3326,7 @@ describe('focus group traversal and autofocus claims', () => {
     compiledSurface(ui.text('gone'), f.options, runtime).component.render(40)
     const scroll = compiledSurface(ui.scroll(ui.stack.column(Array.from({ length: 10 }, (_, index) => ui.text(`line-${String(index)}`)))), f.options, runtime)
     scroll.focusTarget!.focused = true
-    scroll.focusTarget!.handleInput?.('\x05')
+    scroll.focusTarget!.handleInput?.('z')
     expect(runtime.state.expandedKey).not.toBeUndefined()
     scroll.focusTarget!.handleInput?.('\x1b')
     expect(runtime.state.expandedKey).toBeUndefined()

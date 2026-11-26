@@ -11,8 +11,8 @@ When a tool call needs authorization, a panel titled `Approve {tool}?` opens wit
 ```
 
 - **Reject is focused first**, so an accidental Enter never grants access. `←` / `→` or `Tab` move between choices and `Enter` runs one; there are no digit shortcuts on this gate.
-- **Session-level remember** — *Allow {tool} for this session* records the tool for this Agent; later requests for the same Agent and tool pass without a panel. The allowance survives switching the displayed view (for example with `F7`) and ends when that Agent is disposed.
-- **Reject with feedback** opens a reason field on a second page; `Enter` sends, `Alt+Enter` adds a line, `Esc` ends editing and a second `Esc` returns to the choices. Sending steers the agent with a user message (`User rejected …: <reason>`), so it sees why; an empty reason is a plain Reject.
+- **Session-level remember** — *Allow {tool} for this session* records the tool for this Agent; later requests for the same Agent and tool pass without a panel. The allowance survives switching the displayed view (for example with `/back`) and ends when that Agent is disposed.
+- **Reject with feedback** opens a reason field on a second page; `Enter` sends, `Shift+Enter` (or `\`+`Enter`) adds a line, `Esc` ends editing and a second `Esc` returns to the choices. Sending steers the agent with a user message (`User rejected …: <reason>`), so it sees why; an empty reason is a plain Reject.
 - **Escape rejects**; an aborted request settles as cancelled.
 - **FIFO serialization** — concurrent approval requests queue; one panel shows at a time.
 
@@ -22,9 +22,9 @@ Requests from other agents (not the one displayed) don't open a panel — they p
 
 `ctx.userQuestions` requests (clarifying questions and the like) open one panel with a page per question:
 
-- a tab per question (its header, or `Q{n}`) shows progress; answered steps carry `✓`. `←` / `→` on the tab strip or an option row (or an empty **Other**) and `Alt+←` / `Alt+→` anywhere switch questions, and moving forward validates the current one, like **Next**;
+- a tab per question (its header, or `Q{n}`) shows progress; answered steps carry `✓`. `←` / `→` on the tab strip or an option row (or an empty **Other**) and `[` / `]` outside text entry switch questions, and moving forward validates the current one, like **Next**;
 - options are numbered: `1`–`9` or ↑↓ + `Enter` choose, and a single choice advances to the next question (the last one submits). Single-choice questions end with **No selection**; multi-choice toggles with `Space` and confirms with `Enter`;
-- every question has an **Other** field (the only field when there are no options): typing starts an answer, `Enter` advances or submits, `Alt+Enter` adds a line;
+- every question has an **Other** field (the only field when there are no options): typing starts an answer, `Enter` advances or submits, `Shift+Enter` (or `\`+`Enter`) adds a line;
 - **Back** and **Next** buttons sit under each question; **Submit answers** and **Cancel** sit under the panel;
 - `Esc` ends editing first; leaving with unsaved answers asks the shared *Discard unsaved changes?* decision, and discarding rejects the request. An aborted signal closes and rejects it too.
 
@@ -41,7 +41,7 @@ When an action cannot run for the selected row — a one-shot or cold subagent, 
 Provider onboarding, provider and settings editing, and similar panels use one form model:
 
 - each field is a compact `label: value` row; the focused row carries `→`, and wrapped values continue under it;
-- **Up / Down** always move between fields; typing or **Enter** starts editing text, and **Enter** confirms and advances (`Alt+Enter` adds a line in multi-line fields);
+- **Up / Down** always move between fields; typing or **Enter** starts editing text, and **Enter** confirms and advances (`Shift+Enter` or `\`+`Enter` adds a line in multi-line fields);
 - a select changes directly with **Left / Right** (disabled options are skipped) or opens its list with **Enter**; a multiselect opens with **Enter** or **Space**; **Tab** applies an open list or text edit and moves to the next group;
 - settings that inherit a value show `(inherited)` or `(override)` after the value; changing the value overrides it, and **Delete** on an overriding field returns it to the inherited value;
 - **Escape** ends editing first; leaving a form with unsaved changes asks before discarding them;

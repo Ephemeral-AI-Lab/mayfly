@@ -282,11 +282,10 @@ describe('Host settings to Frontend readonly presentation bridge', () => {
   })
   it('applies the selected Host source, key preferences, locale, and live theme without writes', async () => {
     const test = fixture()
-    test.setSettings({ writable: true, hasDocument: true, namespaces: [namespace('mayfly', { schema: schemaJson(Schema.object({ theme: Schema.string() })), value: { language: 'zh', theme: 'tide', quietHints: 'off', glyphs: 'ascii', preferPlainKeys: true, keybindings: { 'ui.copy': { keys: ['ctrl+k'] } } } })] })
+    test.setSettings({ writable: true, hasDocument: true, namespaces: [namespace('mayfly', { schema: schemaJson(Schema.object({ theme: Schema.string() })), value: { language: 'zh', theme: 'tide', quietHints: 'off', glyphs: 'ascii', keybindings: { 'ui.copy': { keys: ['ctrl+k'] } } } })] })
     await test.controller.applyHostPreferences(test.client)
     expect(test.interactionState.settingsSource()).toMatchObject({ language: 'zh', theme: 'tide', quietHints: 'off', glyphs: 'ascii' })
     expect(test.ctx.emit).toHaveBeenCalledWith('mayfly/settings-source-ready', test.interactionState.settingsSource())
-    expect(test.keymap.setPreferPlain).toHaveBeenCalledWith(true)
     expect(test.keymap.applyOverrides).toHaveBeenCalledWith({ 'ui.copy': { keys: ['ctrl+k'] } })
     expect(test.presentation.applyTheme).toHaveBeenCalledWith('tide')
     expect(test.presentation.setLocale).toHaveBeenCalledWith('zh')

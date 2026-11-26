@@ -116,6 +116,8 @@ export interface EditorLocalAdapter {
   editorCommand?(): string | undefined
   /** Optional local clipboard backend preference. */
   clipboardBackend?(): 'auto' | 'wayland' | 'x11'
+  /** Return from a side conversation to the primary conversation (e.g. Esc on an empty readonly side view). */
+  returnPrimary?(): void
 }
 
 /** Official binary HTTP upload transport supplied by the foundation's Client assembly. */
@@ -179,6 +181,8 @@ export interface EditorFeatureController {
   refreshSkills(): Promise<void>
   /** Open the skill list/detail panel for the exact selected Session. */
   openSkills(signal?: AbortSignal): Promise<void>
+  /** Paste an image from the local clipboard into the prompt. */
+  pasteImage(): Promise<void>
   /** Apply one official pending-queue mutation without replaying failures. */
   updateQueue(itemId: MessageId, action: QueueAction): Promise<boolean>
   /** Restore one removed queue draft without submitting it. */

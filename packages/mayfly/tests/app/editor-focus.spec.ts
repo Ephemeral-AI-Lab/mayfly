@@ -186,9 +186,9 @@ describe('standalone editor and core transcript focus', () => {
     for (let index = 0; index < 6; index++) await f.send('\x1b[D')
     const before = f.editor.renderContent(Math.max(width, 20))
     for (const [up, down] of [
-      ['\x1b[1;3A', '\x1b[1;3B'],
-      ['\x1bOS', '\x1b[15~'],
-      ['\x1b[1;3A', '\x1b'],
+      ['\x18', '\x18'],
+      ['\x18', 'q'],
+      ['\x18', '\x1b'],
     ] as const) {
       await f.send(up)
       expect(f.focused()).not.toBe(f.prompt)
@@ -208,7 +208,7 @@ describe('standalone editor and core transcript focus', () => {
 
   it.each([20, 80, 160])('enters actual transcript search and returns through the native focus owner at width %i', async width => {
     const f = await fixture(width)
-    await f.send('\x1b[1;3A')
+    await f.send('\x18')
     await f.send('/')
     expect(f.focused()).not.toBe(f.prompt)
     await f.send('needle')
@@ -228,7 +228,7 @@ describe('standalone editor and core transcript focus', () => {
     const before = f.editor.renderContent(80)
     f.transcript.setView('child', createTranscriptModel('child', [ui.text('child conversation')], false))
     for (const view of ['child', 'main', 'child', 'main']) {
-      await f.send('\x1b[1;3A')
+      await f.send('\x18')
       await f.send('/')
       await f.send('needle')
       f.transcript.show(view)
@@ -257,9 +257,9 @@ describe('standalone editor and core transcript focus', () => {
     await f.send('\x1b')
     expect(f.editor.focused).toBe(true)
     expect(f.editor.renderContent(80)).toEqual(before)
-    await f.send('\x1bOS')
+    await f.send('\x18')
     expect(f.modes.at(-1)).toBe('conversation')
-    await f.send('\x1b[15~')
+    await f.send('q')
     expect(f.editor.renderContent(80)).toEqual(before)
     await f.send('!')
     expect(f.editor.getText()).toBe('before! after')

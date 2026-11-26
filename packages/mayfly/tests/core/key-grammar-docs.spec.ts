@@ -29,14 +29,18 @@ describe('shared panel key reference', () => {
     expect(await sharedKeyRows('reference/keys.md')).toEqual(SHARED_KEY_REFERENCE.map(row => `| \`${zh[row.keys] ?? row.keys}\` | ${zh[row.action]!} |`))
   })
 
-  it('documents the F6 order, views first and then the interactive panes, in both languages and in the shared table', async () => {
-    const row = SHARED_KEY_REFERENCE.find(candidate => candidate.keys.includes('F6'))!
-    expect(row.action).toContain('F6 enters them first, then the interactive panes')
-    expect(row.keys).toContain('Alt+↓')
-    for (const [path, views, panes] of [['en/reference/keys.md', 'the views of the status bar', 'then the interactive panes'], ['reference/keys.md', '状态栏视图', '再按布局顺序进入可交互的 pane']] as const) {
-      const f6 = (await readFile(resolve(website, path), 'utf8')).split('\n').find(line => line.startsWith('| `F6`'))!
-      expect(f6, path).toContain(views)
-      expect(f6, path).toContain(panes)
+  it('documents empty-prompt ↓ views entry and Ctrl+X stream browse in both languages and in the shared table', async () => {
+    const viewsRow = SHARED_KEY_REFERENCE.find(candidate => candidate.keys.includes('empty prompt'))!
+    expect(viewsRow.action).toContain('views of the status bar')
+    const streamRow = SHARED_KEY_REFERENCE.find(candidate => candidate.keys === 'Ctrl+X')!
+    expect(streamRow.action).toContain('conversation browse mode')
+    for (const [path, views, stream] of [
+      ['en/reference/keys.md', 'Enter status views', 'Conversation browse mode'],
+      ['reference/keys.md', '进入状态视图', '对话流浏览模式'],
+    ] as const) {
+      const page = await readFile(resolve(website, path), 'utf8')
+      expect(page, path).toContain(views)
+      expect(page, path).toContain(stream)
     }
   })
 })

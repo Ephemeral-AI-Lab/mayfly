@@ -685,7 +685,7 @@ describe('MayflyScreenService search line', () => {
     expect(heard.onAccept).toHaveBeenCalledOnce()
 
     // A bound renderer lends its colors and keymap.
-    const compiler = slotCompiler(ctx, { colors: DIM_COLORS, keymap: { matches: (data: string) => data === 'Q' } as unknown as MayflyKeymap })
+    const compiler = slotCompiler(ctx, { colors: DIM_COLORS, keymap: { matches: (data: string) => data === 'Q', getKeys: () => ['Q'] } as unknown as MayflyKeymap })
     ctx.mayflyScreen.bindNodeSlots(compiler)
     expect(line.render(40)[1]).toContain('\x1b[2m')
     line.handleInput?.('Q')
@@ -760,6 +760,20 @@ describe('MayflyScreenService search line', () => {
     await ctx.fiber.dispose()
     expect(second.disposed).toBe(true)
     expect(runtime.removed).toEqual([runtime.dockAdded[0]!.component, runtime.dockAdded[1]!.component])
+  })
+
+  it('installs and clears the surface cycle handler cleanly', async () => {
+    const runtime = recordingRuntime()
+    const ctx = new Context()
+    await ctx.plugin(MayflyScreenService, runtime)
+    expect(ctx.mayflyScreen.cycleSurface(1)).toBe(false)
+    const handler = vi.fn(() => true)
+    const release = ctx.mayflyScreen.setSurfaceCycleHandler(handler)
+    expect(ctx.mayflyScreen.cycleSurface(1)).toBe(true)
+    expect(handler).toHaveBeenCalledWith(1)
+    release()
+    expect(ctx.mayflyScreen.cycleSurface(-1)).toBe(false)
+    await ctx.fiber.dispose()
   })
 })
 

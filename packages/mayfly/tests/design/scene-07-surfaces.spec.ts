@@ -1,6 +1,6 @@
 /**
  * Scene 7, Surfaces and scroll (roadmap slice 1.3): the four chromes, a scroll region that follows its tail with a
- * scrollbar, `Ctrl+E` to expand it, and a header badge, driven through the scene's walks with the real compiler and
+ * scrollbar, `z` to expand it, and a header badge, driven through the scene's walks with the real compiler and
  * compared with their grid goldens.
  */
 import { afterEach, describe, expect, it } from 'vitest'
@@ -60,7 +60,7 @@ function overlay(initial: MayflyUiNode, width = WIDTH) {
 }
 
 
-const PAGE2 = 'a scroll region: follow end (a line arrives every 1.5 s), a scrollbar, Ctrl+E expands, Esc collapses · page 2/3'
+const PAGE2 = 'a scroll region: follow end (a line arrives every 1.5 s), a scrollbar, z expands, Esc collapses · page 2/3'
 
 /** The scene's frame: its wrapped caption, a blank row, then the surface. */
 const frame = (title: string, surface: readonly string[]): string[] => [...paint(caption(title), 96), '', ...surface]
@@ -110,9 +110,9 @@ describe('scene 7 Surfaces and scroll', () => {
     await play('end')
   })
 
-  it('the expand walk: Ctrl+E grows the viewport to fourteen rows and names the collapse keys', async () => {
+  it('the expand walk: z grows the viewport to fourteen rows and names the collapse keys', async () => {
     const shown = await play('expand')
-    expect(plainText(shown.at(-1)!.at(-1)!)).toContain('Ctrl+E collapse · Esc collapse')
+    expect(plainText(shown.at(-1)!.at(-1)!)).toContain('z collapse · Esc collapse')
   })
 
   it('the scroll walk: up from the tail scrolls one row per press (Δ24)', async () => {

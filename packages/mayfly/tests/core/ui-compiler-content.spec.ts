@@ -18,7 +18,7 @@ function components(presentation: Partial<MayflyPresentation> = {}): MayflyCompo
   return Object.assign(Object.create(base) as MayflyComponents, base, { presentation: { glyphs: 'unicode', monochrome: false, reducedMotion: false, ...presentation } })
 }
 
-const KEYS = { up: '\x1b[A', down: '\x1b[B', pageUp: '\x1b[5~', pageDown: '\x1b[6~', home: '\x1b[H', end: '\x1b[F', ctrlE: '\x05', esc: '\x1b' }
+const KEYS = { up: '\x1b[A', down: '\x1b[B', pageUp: '\x1b[5~', pageDown: '\x1b[6~', home: '\x1b[H', end: '\x1b[F', expand: 'z', esc: '\x1b' }
 
 const disposers: (() => void)[] = []
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); vi.useRealTimers() })
@@ -167,10 +167,10 @@ describe('the scroll region', () => {
     expect(surface.render().join('\n')).not.toContain('new')
   })
 
-  it('expands with Ctrl+E to expandedHeight and collapses with Escape', () => {
+  it('expands with z to expandedHeight and collapses with Escape', () => {
     const surface = mount(region(10, { expandedHeight: 8 }))
     expect(surface.render()).toHaveLength(4 + 1)
-    surface.press(KEYS.ctrlE)
+    surface.press(KEYS.expand)
     expect(surface.render().length).toBe(8 + 1)
     surface.press(KEYS.esc)
     expect(surface.render()).toHaveLength(4 + 1)
@@ -408,7 +408,7 @@ describe('smaller seams', () => {
     let open = false
     const surface = mount(ui.surface({ chrome: 'overlay', hint: 'completions', child: ui.scroll(lines(40)) }), { escape: () => {}, completionsOpen: () => open, rows: 12 })
     surface.render()
-    surface.press(KEYS.ctrlE)
+    surface.press(KEYS.expand)
     expect(surface.render().join('\n')).not.toContain('collapse')
     open = true
     expect(surface.render().join('\n')).toContain('collapse')

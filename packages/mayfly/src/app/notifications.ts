@@ -23,13 +23,13 @@ export interface RemoteNotificationPresentation {
   readonly sessionId?: string | undefined
   readonly running?: boolean | undefined
   readonly quietHints?: 'full' | 'off' | undefined
-  /** Translated F7/F8 hints when another conversation is retained. */
+  /** Translated /back and /close hints when another conversation is retained. */
   readonly toggle?: string | undefined
 }
 
 const HINTS = [
-  'Alt+↑ conversation · Alt+↓ view', 'Ctrl+Enter steer · Esc interrupt',
-  'Ctrl+C clear · Ctrl+G editor', 'Shift+Tab plan · Alt+M model',
+  'Ctrl+X conversation · ↓ views', 'Enter steer · Tab queue · Esc interrupt',
+  'Ctrl+C clear · Ctrl+G editor', 'Shift+Tab plan · ? help',
 ] as const
 const RANK: Readonly<Record<MayflyFeedbackRecord['severity'], number>> = { info: 0, success: 1, warning: 2, error: 3 }
 type RemoteFocusMode = Parameters<Events['mayfly/focus-mode-changed']>[0]
@@ -48,17 +48,17 @@ function visibleNotice(records: readonly MayflyFeedbackRecord[], sessionId: stri
 function modeKeys(mode: RemoteFocusMode, row: RemoteFocusRow, t: MayflyTranslate): readonly NotificationKeyPart[] | undefined {
   if (mode === 'conversation' && (row === 'queued' || row === 'steering')) return [
     { text: t('e edit'), priority: 1 }, ...row === 'steering' ? [] : [{ text: t('s send now'), priority: 3 }],
-    { text: t('d cancel'), priority: 2 }, { text: t('Enter expand'), priority: 4 },
-    { text: t('c copy'), priority: 6 }, { text: t('↑/↓ select'), priority: 5 }, { text: t('Esc back'), priority: 0 },
+    { text: t('x cancel'), priority: 2 }, { text: t('Enter expand'), priority: 4 },
+    { text: t('c copy'), priority: 6 }, { text: t('↑/↓ select'), priority: 5 }, { text: t('Esc/q back'), priority: 0 },
   ]
   if (mode === 'conversation') return [
-    { text: t('↑/↓ select'), priority: 1 }, { text: t('Enter expand'), priority: 2 }, { text: t('c copy'), priority: 4 },
+    { text: t('↑/↓ select'), priority: 1 }, { text: t('[/] turn'), priority: 3 }, { text: t('Enter expand'), priority: 2 }, { text: t('c copy'), priority: 4 },
     { text: t('/ ? search'), priority: 3 }, { text: t('Ctrl+G editor'), priority: 5 },
-    { text: t('Ctrl+C JSON'), priority: 6 }, { text: t('Esc back'), priority: 0 },
+    { text: t('Shift+C JSON'), priority: 6 }, { text: t('Esc/q back'), priority: 0 },
   ]
   if (mode === 'search-select') return [
     { text: t('↑/↓ or n/N match'), priority: 1 }, { text: t('Enter expand'), priority: 2 }, { text: t('c copy'), priority: 4 },
-    { text: t('/ ? new search'), priority: 3 }, { text: t('Ctrl+C JSON'), priority: 5 }, { text: t('Esc end search'), priority: 0 },
+    { text: t('/ ? new search'), priority: 3 }, { text: t('Shift+C JSON'), priority: 5 }, { text: t('Esc end search'), priority: 0 },
   ]
   return undefined
 }

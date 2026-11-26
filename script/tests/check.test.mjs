@@ -82,10 +82,10 @@ test('a global input or a shipped skill runs the full tier whatever tier was ask
   }
 })
 
-test('the prototype gates nothing of its own; a change to it runs only the spec that imports its keymap', () => {
+test('the prototype gates nothing of its own', () => {
   const plan = classifyChanges(['docs/design/prototypes/ui-kit.mjs'])
   assert.equal(plan.mode, 'changed')
-  assert.deepEqual(plan.tests.specs, ['packages/mayfly/tests/core/key-audit.spec.ts'])
+  assert.deepEqual(plan.tests.specs, [])
 })
 
 test('a grid golden or the grid serializer reruns the specs that compare grids, and the serializer its own test', () => {

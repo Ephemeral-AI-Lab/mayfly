@@ -760,7 +760,7 @@ ui.scroll(
 
 Naming `height`, `expandedHeight`, `fit`, or `pill` gives the scroll its own
 viewport: exactly `height` rows (6 by default), `expandedHeight` rows (14) while
-`Ctrl+E` has expanded it, and a scrollbar column beside the content (a `█` thumb
+`z` has expanded it, and a scrollbar column beside the content (a `█` thumb
 on a `░` track, unless `scrollbar: false`). The surface around it keeps its
 natural height instead of stretching to fill the terminal. `fit` shrinks the
 viewport to short content and draws no scrollbar until the content overflows.
@@ -821,7 +821,7 @@ ui.tabs({
 - A strip that does not fit folds around the active tab as `‹ active next +N ›`,
   then `‹ active +N ›`, then is cut to the width.
 - `orientation: 'vertical'` draws a rail (see below). `hintLabel` is the word the
-  hint row uses for the `Alt+←/→` tab switch (default `tabs`).
+  hint row uses for the `[/]` tab switch (default `tabs`).
 - `mode: 'wizard'` records completed steps against validated form revisions;
   edits or conflicts invalidate completion. A wizard is a horizontal strip, and
   its strip hint words `Esc` as `back`.
@@ -891,7 +891,7 @@ row with `basis` and `shrink: 0`, and the pages beside it with `ui.child(node, {
   step down, an open tree branch, a later action in an actions row). The first `←` it
   does not use moves focus to the surface's rail, wherever the rail sits, and the hint
   row shows `← labels` exactly then.
-- `Alt+↑`/`Alt+↓` (`F4`/`F5`) move between controls, and `Alt+←`/`Alt+→` (`F2`/`F3`)
+- `Tab`/`Shift+Tab` move between controls, and `[`/`]`
   switch tabs, from anywhere outside text editing and open pickers. `Esc` returns focus
   to the first control (`Esc back`) before it closes.
 
@@ -1196,7 +1196,7 @@ field revision to `onEvent.observe` for optional asynchronous validation. The
 plugin does not echo each keystroke as a snapshot. When an authoritative data
 snapshot changes, the model reconciles untouched values, drafts, and conflicts.
 Focused text fields remain in navigation until typing or Enter starts editing.
-Enter commits the field and moves to the next one; Alt+Enter (or Ctrl+J) inserts
+Enter commits the field and moves to the next one; Shift+Enter (or `\`+`Enter`) inserts
 a textarea newline. With `enterSubmits: actionId`, Enter in an input, number, or secret field of the form
 runs that action, while a select or multiselect still opens its option list, a toggle still flips its switch,
 and a textarea keeps Enter out of `enterSubmits`; a form with a single field and a `submitActionId`
@@ -1321,7 +1321,7 @@ ui.form({
 ```
 
 While any form on a surface holds an unsaved edit, the surface head carries an
-`unsaved changes` badge after the badges the author gave it. Ctrl+S (`ui.save`)
+`unsaved changes` badge after the badges the author gave it. `s` (`ui.save`, outside text entry)
 submits the form from any of its fields: through its `submitActionId`, the action
 `enterSubmits` names, or else the action that submits the form (a primary one first).
 
@@ -1406,7 +1406,7 @@ instead of drawing your own Yes/No overlay.
 `key` declares an accelerator that fires the action while the surface has
 focus. It must be a key id (`ctrl+r`, `alt+enter`, `f5`, `q`); the shared
 navigation keys (Enter, Escape, Tab, Shift+Tab, Space, arrows, Page/Home/End,
-Alt+Left/Right, Backspace, Ctrl+C, Ctrl+E, Ctrl+U) are reserved; a key may be
+`[`, `]`, `z`, Backspace, Ctrl+C, Ctrl+U) are reserved; a key may be
 bound once per page; and a printable key is rejected on a surface that contains
 a filterable list, where it would swallow typed filter text. Printable keys
 never fire while a text field is focused — typing starts editing instead.
@@ -1557,7 +1557,7 @@ Keys while the prompt has focus:
 | --- | --- |
 | typing, `←`/`→`, `Home`/`End`, `Ctrl+K`, `Ctrl+Y`, … | The terminal editor's own editing |
 | `Enter` | Sends: the `submit` action |
-| `Alt+Enter`, `Ctrl+J` | Inserts a line break |
+| `Shift+Enter`, `\`+`Enter` | Inserts a line break |
 | `Backspace` on an empty buffer | The first press selects the last token, the second removes it (`token-remove`); any other key deselects |
 | `↑` / `↓` on an empty buffer | Walk `recall` |
 | `Tab` / `Enter` / `Esc` / `↑` / `↓` with a completion list open | Accept, accept, hide, move |
@@ -1565,7 +1565,7 @@ Keys while the prompt has focus:
 
 Printable keys always go to the buffer, so a letter accelerator elsewhere on the
 surface never fires while the prompt has focus; modifier accelerators still do.
-The hint row names `Enter` with `submitLabel`, `Alt+Enter newline`, and the
+The hint row names `Enter` with `submitLabel`, `Shift+Enter newline`, and the
 recall pair while it applies.
 
 Events: `value-change` (observation; `formId` is the prompt `id` and `controlId`
@@ -1596,7 +1596,7 @@ not repeat generic keyboard teaching in a surface footer:
 - Up/Down move between rows and fields and never change a value. Left/Right
   move along action rows and tab strips, adjust a focused select or row segment,
   and open or close tree branches; on a wizard's option row they change step.
-  Alt+Left/Right switch tabs from anywhere; in a wizard, moving forward validates
+  `[` / `]` switch tabs outside text entry; in a wizard, moving forward validates
   the step being left.
 - Movement does not wrap, and disabled items never receive focus. Single lists
   activate with Enter; multiple lists toggle with Space and confirm with Enter;
@@ -1606,8 +1606,8 @@ not repeat generic keyboard teaching in a surface footer:
   ends (the query stays), a page with a `backId` goes back, focus returns to the
   surface's first control (`Esc back`), and then the surface closes. Tab strips are not a stop. Ctrl+C requests the same close.
 - A pending confirmation changes the hint to `Enter confirm · Esc cancel`.
-  Read-only scroll regions are focusable, support arrows, Page, Home, and End,
-  and Ctrl+E expands them to the full frame.
+  Read-only scroll regions are focusable, support arrows (and `j`/`k`), Page, Home, and End,
+  and `z` expands them to the full frame.
 
 The row appears only while a plugin pane owns focus or a capturing overlay is
 open, and lists only keys that act in the current state. Escape is always
@@ -1875,17 +1875,16 @@ export function apply(ctx: Context): void {
 panel reaches the `onEvent` of the view it was taken in. A view with no summary is absent from the row; a view with a
 summary but no panel yet shows in the row and cannot be entered. The panel opens under the row and takes at most a third
 of the terminal's rows (at least four); with more than one view its hint row names `←/→ items`. A panel that is a fixed
-`ui.scroll(…, { expandable: false, more: true })` has no `Ctrl+E` and counts the rows still below on its last row
+`ui.scroll(…, { expandable: false, more: true })` has no `z` expand and counts the rows still below on its last row
 (`↓ 6 more`); a list row can line its columns up with the other rows through `cells`.
 
 | Key | Effect |
 | --- | --- |
-| `Alt+↓` or `F5` on an empty prompt | Enter the first view |
-| `F6` / `Shift+F6` | Enter the views first, then walk the interactive panes; crossing an end returns to the prompt |
-| `←` / `→` | Switch items (a field being edited keeps its arrows) |
+| `↓` on an empty prompt | Enter the first view (or cycle interactive panes when no views exist) |
+| `←` / `→` or `[` / `]` | Switch items (a field being edited keeps its arrows) |
 | `Esc` | Return to the prompt after the panel has left its own layers |
 
-These are the named actions `ui.focus-next`, `ui.left`/`ui.right`, and `ui.cancel`, so a rebinding moves them and their
+These are the named actions `ui.move-down`, `ui.left`/`ui.right`, `ui.tab-prev`/`ui.tab-next`, and `ui.cancel`, so a rebinding moves them and their
 hints. See the [`ui-gallery`](https://github.com/Ephemeral-AI-Lab/mayfly/tree/main/examples/ui-gallery) example for a
 working view.
 

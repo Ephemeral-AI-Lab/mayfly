@@ -10,7 +10,7 @@ editor's top border. Bash mode keeps its left-edge `! shell mode` label.
 | Entry | Priority | Content |
 | --- | --- | --- |
 | basic | 0 | current `provider/model`; an explicitly selected thinking effort appends ` Effort` (e.g. `deepseek/step-5-preview Max`), the provider default adds none; it gives up the provider, then the thinking level |
-| conversation-view, focus | 1 | While more than one conversation is open, a chip names the displayed one (` main `, ` btw `, ` subagent `); the `F7`/`F8` keys are in the notification pane. While focus is off the prompt, a chip names where it is (` conversation `, ` view `, ` search `) |
+| conversation-view, focus | 1 | While more than one conversation is open, a chip names the displayed one (` main `, ` btw `, ` subagent `); the `/back` / `/close` hint is in the notification pane. While focus is off the prompt, a chip names where it is (` conversation `, ` view `, ` search `) |
 | mode | 2 | plan/yolo state, both shown when both are on |
 | context | 6 (right) | latest-step cache hit rate and context occupancy, e.g. two bars, `cache ▰▰▰▰▱ 82%  ctx ▰▰▰▰▱▱▱▱▱▱ 45%` (the context bar turns warning from 70% and danger from 90%; the cache bar turns warning under 60% and danger under 30%); the `cache` segment is omitted when the provider reports no cache reads; it gives up the cache bar, then the width of the context bar (`ctx 45%`), then the whole readout |
 | cwd | 7 | current working directory; it gives up its depth, down to the last segment |
@@ -25,7 +25,7 @@ The facts come first and the items last (agents, jobs, workflow, goal, todo, aft
 
 The row gives up detail in a set order when it is crowded, before it drops anything: the time of an item, the provider, the
 thinking level, the git facts, the directory's depth, the cache figure, the context meter, and last the model. Items are
-views: a short summary in the row (`<mark> <name> <n/m> <timer>`), and with `Alt+↓` a heavy line under the item and its
+views: a short summary in the row (`<mark> <name> <n/m> <timer>`), and with `↓` on an empty prompt a heavy line under the item and its
 detail panel under the row. An item with nothing to show is absent, so the footer is one line.
 
 The goal's mark is its state: `●` active and armed, `○` active but disarmed (after a resume or fork only a resume continues it: `/goal resume` or `r` in the panel), `⏸` paused, `✕` blocked, and `✓ goal 8/8 12m` for a few seconds once it is complete. The goal's panel shows the objective and a blocked goal's code and reason, with the `/goal` subcommands on single letters named in its hint row (`r` resume, `p` pause, `e` edit, which puts `/goal edit …` in the prompt, and `c` clear, after a confirmation), and a blocked goal also raises a notice. Every goal change and every autonomous round is a row in the conversation (`✓ Goal complete · 2 rounds · 1m 59s`, `── goal round 3 ──`).

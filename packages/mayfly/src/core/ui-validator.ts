@@ -1052,7 +1052,7 @@ const NAMED_KEYS = new Set([
 /** Keys the shared grammar owns on every surface; an accelerator on them would hijack navigation or editing. */
 const RESERVED_KEYS = new Set([
   'enter', 'escape', 'tab', 'shift+tab', 'space', 'backspace', 'up', 'down', 'left', 'right',
-  'pageup', 'pagedown', 'home', 'end', 'alt+left', 'alt+right', 'ctrl+c', 'ctrl+e', 'ctrl+u',
+  'pageup', 'pagedown', 'home', 'end', '[', ']', 'z', 'ctrl+c', 'ctrl+u',
 ])
 
 function actionKey(value: string, path: string, state: ValidationState): string {

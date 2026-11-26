@@ -525,7 +525,7 @@ describe('validateMayflyUiNode', () => {
     for (const key of ['', 'ctrl+', 'hyper+x', 'pageUpp', 'ctrl+ctrl+x', ' ', 'ctrl+\x01']) {
       expect(validateMayflyUiNode(actions(key))).toMatchObject({ ok: false, message: expect.stringContaining('is not a key id') })
     }
-    for (const key of ['enter', 'Tab', 'shift+tab', 'alt+left', 'ctrl+c', 'pageUp', 'space', 'escape']) {
+    for (const key of ['enter', 'Tab', 'shift+tab', '[', ']', 'z', 'ctrl+c', 'pageUp', 'space', 'escape']) {
       expect(validateMayflyUiNode(actions(key))).toMatchObject({ ok: false, message: expect.stringContaining('reserved for shared navigation') })
     }
     expect(validateMayflyUiNode(actions('ctrl+r', 'Ctrl+R'))).toMatchObject({ ok: false, message: expect.stringContaining('already bound on this page') })

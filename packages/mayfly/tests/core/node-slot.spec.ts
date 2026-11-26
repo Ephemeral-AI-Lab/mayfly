@@ -227,7 +227,6 @@ describe('node slot test host', () => {
 })
 
 const ESCAPE = '\x1b'
-const ALT_DOWN = '\x1b[1;3B'
 const CTRL_X = '\x18'
 const CTRL_Y = '\x19'
 
@@ -280,7 +279,7 @@ describe('node slot lease: focus, keys, and hints', () => {
     expect(tree.terminal.focused()).toBe(hosts(tree.terminal).editor)
   })
 
-  it('gives Esc and Alt+Down to its owner while focused, and to the control when nobody leaves', async () => {
+  it('gives Esc and Ctrl+X to its owner while focused, and to the control when nobody leaves', async () => {
     const left: string[] = []
     const tree = await boot()
     tree.keys()
@@ -290,7 +289,7 @@ describe('node slot lease: focus, keys, and hints', () => {
     leaving.keys(DOWN)
     expect(model.choice(STREAM)?.focusedId).toBe('item-1')
     leaving.keys(ESCAPE)
-    leaving.keys(ALT_DOWN)
+    leaving.keys(CTRL_X)
     expect(left).toEqual(['left', 'left'])
     expect(model.choice(STREAM)?.focusedId).toBe('item-1')
     leaving.lease.dispose()

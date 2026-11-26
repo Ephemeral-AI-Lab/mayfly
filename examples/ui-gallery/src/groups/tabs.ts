@@ -22,7 +22,7 @@ const RAIL = [
 export function tabsGroup() {
   return [
     ui.divider({ label: 'Tabs, rails, and focus levels' }),
-    ui.text('a strip: counts muted, ! for attention; ←/→ move when focused, Alt+←/→ (F2/F3) switch from anywhere', { tone: 'muted' }),
+    ui.text('a strip: counts muted, ! for attention; ←/→ move when focused, [/] switch from anywhere', { tone: 'muted' }),
     ui.tabs({ id: 'gallery-strip', activeId: 'usage', hintLabel: 'pages', items: STRIP }),
     ...STRIP.map(item => ui.child(ui.text(`${item.label} page`, { tone: 'muted' }), { tab: { controlId: 'gallery-strip', itemId: item.id } })),
     ui.text('a rail: ↑/↓ change the page live, → or Enter enter it, ← comes back; below 60 columns it is the strip', { tone: 'muted' }),

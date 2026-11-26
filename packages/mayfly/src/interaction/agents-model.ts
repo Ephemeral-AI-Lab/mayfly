@@ -71,7 +71,7 @@ export function agentsPanelModel(entries: readonly MayflySubagentTreeEntry[], no
   return panel({ title: t('Subagents'), escapeLabel: 'close', body: ui.stack.column([
     ui.list({ id: 'subagents', role: 'browse', tree: true, selectedIds: [], filterable: true, filterMode: 'slash', items: agentTreeItems(entries, now) }),
     ui.actions({ id: 'subagent-actions', items: [
-      { id: 'stop', label: t('Stop selected'), hintLabel: t('stop'), key: 'x', hidden: true, intent: 'danger', confirm: { title: t('Stop selected subagent?'), detail: t('Its live Agent shuts down; the stored conversation stays browsable.'), confirmLabel: t('Stop'), tone: 'danger' }, selections: [{ pagePath: [], controlId: 'subagents' }] },
+      { id: 'stop', label: t('Stop selected'), hintLabel: t('stop'), semantic: 'delete', hidden: true, intent: 'danger', confirm: { title: t('Stop selected subagent?'), detail: t('Its live Agent shuts down; the stored conversation stays browsable.'), confirmLabel: t('Stop'), tone: 'danger' }, selections: [{ pagePath: [], controlId: 'subagents' }] },
     ] }),
   ]) })
 }

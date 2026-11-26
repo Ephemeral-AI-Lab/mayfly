@@ -852,7 +852,7 @@ describe('editor extension shell and actions', () => {
       before: { kind: 'actions', id: 'interactive-before', items: [] },
       after: { kind: 'unknown' },
       hint: 'rejected chrome hint',
-      actions: [{ id: '', label: 'invalid action', key: 'ctrl+x' }],
+      actions: [{ id: '', label: 'invalid action', key: 'ctrl+y' }],
     }, {
       id: 'acme.opposite-rejections',
       before: { kind: 'unknown' },

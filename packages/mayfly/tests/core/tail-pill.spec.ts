@@ -1,6 +1,6 @@
 /**
  * The tail chip: on the alternate screen a view scrolled away from the tail keeps a chip on the content region's last row,
- * `N new turns · Ctrl+↓` with the turns of the agent loop that began below it, and `Back to bottom · Ctrl+↓`, the way back, when
+ * `N new turns · End` with the turns of the agent loop that began below it, and `Back to bottom · End`, the way back, when
  * none did. It shows nothing while the view follows the tail.
  * @module @ephemeral-ai/mayfly/core/tests/tail-pill
  */
@@ -78,19 +78,19 @@ describe('the tail chip', () => {
     // Scrolled away with nothing new below: the chip stays, as the way back to the bottom.
     await scrollUp()
     expect(runtime.contentTail()).toMatchObject({ away: true })
-    expect(chip()).toBe('Back to bottom · Ctrl+↓')
+    expect(chip()).toBe('Back to bottom · End')
 
     // Rows arrive inside the same turn: still no new turn.
     state.length += 4
     await paint()
-    expect(chip()).toBe('Back to bottom · Ctrl+↓')
+    expect(chip()).toBe('Back to bottom · End')
 
     // Two turns of the agent loop begin below the view: the chip counts turns.
     state.length += 7
     slot.setTurns(5)
     await paint()
-    expect(chip()).toBe('2 new turns · Ctrl+↓')
-    expect((await terminal.screen()).filter(row => row.includes('Ctrl+↓'))).toHaveLength(0)
+    expect(chip()).toBe('2 new turns · End')
+    expect((await terminal.screen()).filter(row => row.includes('End'))).toHaveLength(0)
 
     // Following the tail takes the chip away.
     runtime.followContent()
@@ -103,11 +103,11 @@ describe('the tail chip', () => {
     const { state, slot, chip, paint, scrollUp, dispose } = await bench([], false)
     slot.setTurns(3)
     await scrollUp()
-    expect(chip()).toBe('Back to bottom · Ctrl+↓')
+    expect(chip()).toBe('Back to bottom · End')
     state.length += 4
     slot.setTurns(4)
     await paint()
-    expect(chip()).toBe('1 new turn · Ctrl+↓')
+    expect(chip()).toBe('1 new turn · End')
     await dispose()
   })
 
@@ -115,28 +115,28 @@ describe('the tail chip', () => {
     const { slot, chip, scrollUp, unmount, dispose } = await bench()
     slot.setTurns(3)
     await scrollUp()
-    expect(chip()).toBe('Back to bottom · Ctrl+↓')
+    expect(chip()).toBe('Back to bottom · End')
     // The new turn queues an announcement; the renderer unloads before it is delivered.
     slot.setTurns(4)
     unmount()
     await waitForRender()
-    expect(chip()).toBe('Back to bottom · Ctrl+↓')
+    expect(chip()).toBe('Back to bottom · End')
     await dispose()
   })
 
   it('names the keys the keymap binds to the follow action', async () => {
-    const { state, chip, paint, scrollUp, dispose } = await bench(['ctrl+down', 'end'])
+    const { state, chip, paint, scrollUp, dispose } = await bench(['end', 'shift+g'])
     await scrollUp()
     state.length += 4
     await paint()
-    expect(chip()).toBe('Back to bottom · Ctrl+↓/End')
+    expect(chip()).toBe('Back to bottom · End/Shift+G')
     await dispose()
   })
 
   it('falls back to the default follow key when the keymap cannot name its bindings', async () => {
     const { chip, scrollUp, dispose } = await bench([], true, false)
     await scrollUp()
-    expect(chip()).toBe('Back to bottom · Ctrl+↓')
+    expect(chip()).toBe('Back to bottom · End')
     await dispose()
   })
 
@@ -148,11 +148,11 @@ describe('the tail chip', () => {
     state.length += 4
     slot.setTurns(4)
     await paint()
-    expect(chip()).toBe('New messages · Ctrl+↓')
+    expect(chip()).toBe('New messages · End')
     // Clearing the marker returns to the turn count.
     slot.setMarked(false)
     await paint()
-    expect(chip()).toBe('1 new turn · Ctrl+↓')
+    expect(chip()).toBe('1 new turn · End')
     await dispose()
   })
 

@@ -100,7 +100,7 @@ export function ModelPicker(facts: ModelPickerFacts): MayflySurfaceNode {
     }),
     footer: ui.actions({
       id: 'model-picker-actions',
-      items: [{ id: 'refresh', label: facts.refresh, hintLabel: facts.refreshHint, key: 'ctrl+r', hidden: true }],
+      items: [{ id: 'refresh', label: facts.refresh, hintLabel: facts.refreshHint }],
     }),
   })
 }

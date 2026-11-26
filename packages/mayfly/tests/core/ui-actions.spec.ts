@@ -57,7 +57,7 @@ function surface(node: unknown, overrides: Partial<MayflyUiCompilerOptions> = {}
 describe('action naming', () => {
   it('names an item by its meaning or its component action', () => {
     expect(COMMON_MEANINGS).toEqual(['save', 'copy', 'delete', 'refresh', 'external', 'search'])
-    expect(defaultItemKey({ semantic: 'save' })).toBe('ctrl+s')
+    expect(defaultItemKey({ semantic: 'save' })).toBe('s')
     expect(defaultItemKey({ key: 'ctrl+y' })).toBe('ctrl+y')
     expect(actionHintLabel({ label: 'Copy link', hintLabel: 'copy link' })).toBe('copy link')
     expect(actionHintLabel({ label: 'Copy' })).toBe('Copy')
@@ -91,7 +91,7 @@ describe('action naming', () => {
     const list = ui.list({ id: 'rows', role: 'browse', selectedIds: [], filterable: true, items: [{ id: 'a', label: 'A' }] })
     expect(validateMayflyUiNode(ui.stack.column([list, ui.actions({ id: 'bar', items: [{ id: 'copy', label: 'Copy', semantic: 'copy', hidden: true }] })])))
       .toMatchObject({ ok: false, message: expect.stringContaining('semantic "copy" would swallow typed filter text') })
-    expect(validateMayflyUiNode(ui.stack.column([list, ui.actions({ id: 'bar', items: [{ id: 'save', label: 'Save', semantic: 'save' }] })])).ok).toBe(true)
+    expect(validateMayflyUiNode(ui.stack.column([list, ui.actions({ id: 'bar', items: [{ id: 'open', label: 'Open', semantic: 'external' }] })])).ok).toBe(true)
     expect(validateMayflyUiNode(ui.actions({ id: 'bar', items: [{ id: 'copy', label: 'Copy', semantic: 'copy' }, { id: 'mine', label: 'Mine', key: 'c' }] })))
       .toMatchObject({ ok: false, message: expect.stringContaining('.key "c" is already bound on this page') })
   })
@@ -234,7 +234,7 @@ describe('effective keys', () => {
     expect(effectiveItemKeys({ action: 'demo-plugin.other', key: 'o' }, keymap)).toEqual(['o'])
   })
 
-  it('moves every panel\'s meaning at once and leads with the plain key when Alt may not arrive', () => {
+  it('moves every panel\'s meaning at once and shows default [ / ] tab hints', () => {
     const keymap = realKeymap()
     const node = ui.stack.column([ui.text('rows'), ui.actions({ id: 'bar', items: [{ id: 'save', label: 'Save' }, { id: 'remove', label: 'Remove', semantic: 'delete', hidden: true, hintLabel: 'remove' }] })])
     const first = surface(node, { keymap })
@@ -244,10 +244,7 @@ describe('effective keys', () => {
     expect(second.hint()).toContain('d remove')
     const tabs = surface(ui.stack.column([ui.tabs({ id: 'pages', activeId: 'a', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }), ui.actions({ id: 'acts', items: [{ id: 'go', label: 'Go' }] })]), { keymap })
     tabs.press('\t')
-    expect(tabs.hint()).toContain('Alt+←/→ tabs')
-    // A user who reaches for the plain F2/F3 alternative sees those keys lead the same meaning.
-    keymap.setPreferPlain(true)
-    expect(tabs.hint()).toContain('F2/F3 tabs')
+    expect(tabs.hint()).toContain('[/] tabs')
   })
 })
 

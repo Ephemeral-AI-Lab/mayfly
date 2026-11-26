@@ -4,6 +4,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { ACTION_CANCEL, ACTION_END, ACTION_FOCUS_STREAM, ACTION_INTERRUPT, ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_PAGE_DOWN, ACTION_PAGE_UP } from '../core/key-actions.ts'
 import { normalizeWheelInput } from '../core/terminal.ts'
 import type { MayflyComponents, MayflyEditor, MayflySemanticColors } from '../core/types.ts'
 import type { MayflyScreenService } from '../core/screen.ts'
@@ -84,7 +85,7 @@ export function mountRemoteEditor(
       ctx.emit('mayfly/request-help')
       return true
     }
-    if (data === '\x03') {
+    if (ctx.mayflyKeymap.matches(data, ACTION_INTERRUPT)) {
       if (editor.getText().length > 0) {
         editor.setText('')
         return true
@@ -92,16 +93,17 @@ export function mountRemoteEditor(
       actions.exit()
       return true
     }
-    if (data === '\x1b') {
+    if (ctx.mayflyKeymap.matches(data, ACTION_CANCEL)) {
       if (editor.getText().length > 0) editor.setText('')
       else actions.cancel()
       return true
     }
-    if (ctx.mayflyKeymap.matches(data, 'ui.focus-next')
+    if (ctx.mayflyKeymap.matches(data, ACTION_MOVE_DOWN)
       && editor.getText().length === 0
+      && editor.getHistoryPosition?.() === undefined
       && !editor.isShowingAutocomplete()
-      && screen.enterViews()) return true
-    if (ctx.mayflyKeymap.matches(data, 'ui.focus-prev')
+      && (screen.enterViews() || screen.cycleSurface?.(1) === true)) return true
+    if (ctx.mayflyKeymap.matches(data, ACTION_FOCUS_STREAM)
       && !editor.isShowingAutocomplete()
       && screen.focusConversation()) return true
     return false
@@ -153,22 +155,18 @@ export function mountRemoteEditor(
     if (disposed || !extensions.focused) return false
     const wheel = normalizeWheelInput(data)
     if (wheel !== undefined) {
-      const direction = ctx.mayflyKeymap.matches(wheel, 'ui.up')
-        ? 'up' : ctx.mayflyKeymap.matches(wheel, 'ui.down') ? 'down' : undefined
+      const direction = ctx.mayflyKeymap.matches(wheel, ACTION_MOVE_UP)
+        ? 'up' : ctx.mayflyKeymap.matches(wheel, ACTION_MOVE_DOWN) ? 'down' : undefined
       if (direction === undefined) return false
       screen.scrollContent(direction, 3)
       return true
     }
-    const pageUp = ctx.mayflyKeymap.matches(data, 'ui.page-up')
-    const pageDown = ctx.mayflyKeymap.matches(data, 'ui.page-down')
+    const pageUp = ctx.mayflyKeymap.matches(data, ACTION_PAGE_UP)
+    const pageDown = ctx.mayflyKeymap.matches(data, ACTION_PAGE_DOWN)
     if (pageUp || pageDown) return screen.scrollContent(pageUp ? 'up' : 'down', Math.max(1, screen.rows - 4))
-    if (ctx.mayflyKeymap.matches(data, 'mayfly.interaction.follow-tail')) {
-      ctx.emit('mayfly/request-new-messages')
-      return true
-    }
     if (editor.getText().length > 0) return false
-    if (ctx.mayflyKeymap.matches(data, 'ui.end')) {
-      screen.followContent()
+    if (ctx.mayflyKeymap.matches(data, ACTION_END)) {
+      ctx.emit('mayfly/request-new-messages')
       return true
     }
     return false

@@ -869,7 +869,7 @@ describe('direct pane surface renderer', () => {
     }
   })
 
-  it('routes F6 across direct panes and respects capturing overlays', async () => {
+  it('routes surface cycling across direct panes and respects capturing overlays', async () => {
     const f = await fixture()
     try {
       f.register({ id: 'header', placement: 'header', render: () => ui.actions({ id: 'h', items: [{ id: 'go', label: 'Header' }] }) })
@@ -877,18 +877,18 @@ describe('direct pane surface renderer', () => {
       f.register({ id: 'bottom', render: () => ui.actions({ id: 'b', items: [{ id: 'go', label: 'Bottom' }] }) })
       await flush(8)
 
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('header')
       const firstFocus = f.runtime.focused()
       f.runtime.setCapturing(true)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(false)
       expect(f.runtime.focused()).toBe(firstFocus)
       f.runtime.setCapturing(false)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('bottom')
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.focused()).toBe(f.runtime.editor)
-      f.keymap.invoke('mayfly.surface.previous')
+      expect(f.root.mayflyScreen.cycleSurface(-1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('bottom')
     } finally {
       await f.dispose()
@@ -900,16 +900,16 @@ describe('direct pane surface renderer', () => {
     try {
       f.register({ id: 'only', placement: 'left', render: () => ui.actions({ id: 'o', items: [{ id: 'go', label: 'Only' }] }) })
       await flush(8)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('only')
       // Esc leaves the surface; the walk still stands on it, so one more step runs off the end.
       f.runtime.runtime.releaseSurfaceFocus('only')
       expect(f.runtime.surfaces.focusedId).toBeUndefined()
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBeUndefined()
       expect(f.runtime.focused()).toBe(f.runtime.editor)
       // The walk starts over from the first stop.
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('only')
     } finally {
       await f.dispose()
@@ -931,18 +931,18 @@ describe('direct pane surface renderer', () => {
   it('navigates main-layout components without explicit focus targets and handles an empty surface set', async () => {
     const f = await fixture(createRuntime('main'))
     try {
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(false)
       expect(f.runtime.focused()).toBe(f.runtime.editor)
 
       const focusable: MayflyFocusable = { focused: false, render: () => ['focusable'], invalidate: () => {} }
       const passive: MayflyComponent = { render: () => ['passive'], invalidate: () => {} }
       const focusableRegistration = f.runtime.surfaces.register({ id: 'direct-focusable', placement: 'header', component: focusable })
       const passiveRegistration = f.runtime.surfaces.register({ id: 'direct-passive', placement: 'bottom', component: passive })
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.focused()).toBe(focusable)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.focused()).toBe(f.runtime.editor)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.focused()).toBe(focusable)
       passiveRegistration.dispose()
       focusableRegistration.dispose()
@@ -957,7 +957,7 @@ describe('direct pane surface renderer', () => {
       const first = f.register({ id: 'a-remove', placement: 'left', render: () => ui.actions({ id: 'a', items: [{ id: 'go', label: 'A' }] }) })
       const second = f.register({ id: 'b-remove', placement: 'left', render: () => ui.actions({ id: 'b', items: [{ id: 'go', label: 'B' }] }) })
       await flush(8)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       expect(f.runtime.surfaces.focusedId).toBe('a-remove')
       first.dispose()
       await flush(8)
@@ -975,7 +975,7 @@ describe('direct pane surface renderer', () => {
     try {
       const handle = f.register({ id: 'hidden-remove', placement: 'left', render: () => ui.actions({ id: 'a', items: [{ id: 'go', label: 'A' }] }) })
       await flush(8)
-      f.keymap.invoke('mayfly.surface.next')
+      expect(f.root.mayflyScreen.cycleSurface(1)).toBe(true)
       handle.setHidden(true)
       await flush(8)
       handle.dispose()

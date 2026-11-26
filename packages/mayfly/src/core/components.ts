@@ -17,7 +17,6 @@ import {
   fuzzyMatch,
   getCapabilities,
   getImageDimensions,
-  matchesKey,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
@@ -38,6 +37,7 @@ import {
   splitEditorRows,
 } from './chrome.ts'
 import { CompletionList } from './completion-list.ts'
+import { matchesKeyId } from './key-matching.ts'
 import { pickPlaceholder } from './ui-prompt.ts'
 import { expandPastes, findTokenRanges, foldSegments, paintTokenRows, type EditorTokenPaints, type EditorTokenRange, type EditorTokenText } from './editor-tokens.ts'
 import type {
@@ -473,8 +473,8 @@ class EditorAdapter implements MayflyEditor {
    * @returns whether the key was the step over a token.
    */
   private stepOverToken(data: string): boolean {
-    const right = matchesKey(data, 'right')
-    if (!right && !matchesKey(data, 'left')) return false
+    const right = matchesKeyId(data, 'right')
+    if (!right && !matchesKeyId(data, 'left')) return false
     const { line, col } = this.editor.getCursor()
     const ranges = this.rangesOf(this.editor.getLines()[line] ?? '')
     if (right) {

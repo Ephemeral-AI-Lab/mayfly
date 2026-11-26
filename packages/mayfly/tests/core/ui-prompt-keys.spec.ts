@@ -7,7 +7,7 @@ import { UiSurfaceModel } from '../../src/core/ui-interaction-surface.ts'
 import { PROBE_PALETTE } from '../design/probe.ts'
 import { plainText } from '../helpers.ts'
 
-const KEY = { up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', enter: '\r', esc: '\x1b', tab: '\t', backspace: '\x7f', altEnter: '\x1b\r', ctrlJ: '\n', ctrlC: '\x03', paste: '\x1b[200~', pasteEnd: '\x1b[201~' } as const
+const KEY = { up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', enter: '\r', esc: '\x1b', tab: '\t', backspace: '\x7f', shiftEnter: '\x1b[13;2u', ctrlC: '\x03', paste: '\x1b[200~', pasteEnd: '\x1b[201~' } as const
 const TOKENS = [{ id: 't1', label: 'Image #1', size: '84 KB' }, { id: 't2', label: 'notes.md', size: '2 KB' }]
 const RECALL = [{ text: 'also update the footer' }, { text: 'run the width scan again' }, { text: 'bump the changelog too' }] as const
 const ITEMS = [{ id: 'c1', label: '/model', detail: 'switch model' }, { id: 'c2', label: '/sessions' }, { id: 'c3', label: '/trace' }]
@@ -31,19 +31,19 @@ const kinds = (events: readonly MayflyUiEvent[]): string[] => events.map(event =
 
 describe('the hint row of a prompt', () => {
   it('names Enter and the newline key, and Esc to leave', () => {
-    expect(open().hint()).toBe('Enter send · Alt+Enter newline · Esc close')
-    expect(open({ submitLabel: 'queue' }).hint()).toBe('Enter queue · Alt+Enter newline · Esc close')
+    expect(open().hint()).toBe('Enter send · Shift+Enter newline · Esc close')
+    expect(open({ submitLabel: 'queue' }).hint()).toBe('Enter queue · Shift+Enter newline · Esc close')
   })
 
   it('names the recall pair while ↑/↓ walk it, and drops it once the buffer holds text of its own', () => {
     const prompt = open({ recall: RECALL })
-    expect(prompt.hint()).toBe('↑/↓ history · Enter send · Alt+Enter newline · Esc close')
+    expect(prompt.hint()).toBe('↑/↓ history · Enter send · Shift+Enter newline · Esc close')
     prompt.type('hi')
-    expect(prompt.hint()).toBe('Enter send · Alt+Enter newline · Esc close')
+    expect(prompt.hint()).toBe('Enter send · Shift+Enter newline · Esc close')
     const walking = open({ recall: RECALL })
     walking.press(KEY.up)
-    expect(walking.hint()).toBe('↑/↓ history · Enter send · Alt+Enter newline · Esc close')
-    expect(open({ recall: RECALL, recallLabel: 'earlier' }).hint()).toBe('↑/↓ earlier · Enter send · Alt+Enter newline · Esc close')
+    expect(walking.hint()).toBe('↑/↓ history · Enter send · Shift+Enter newline · Esc close')
+    expect(open({ recall: RECALL, recallLabel: 'earlier' }).hint()).toBe('↑/↓ earlier · Enter send · Shift+Enter newline · Esc close')
   })
 
   it('shows three fragments below 80 columns, keeping Enter, the arrows, and Esc', () => {
@@ -55,7 +55,7 @@ describe('the hint row of a prompt', () => {
     expect(prompt.hint()).toBe('↑/↓ options · Tab complete · Enter insert · Esc close')
     expect(open({ completions: { items: ITEMS }, value: '/' }, 60).hint()).toBe('Tab complete · Enter insert · Esc close')
     prompt.press(KEY.esc)
-    expect(prompt.hint()).toBe('Enter send · Alt+Enter newline · Esc close')
+    expect(prompt.hint()).toBe('Enter send · Shift+Enter newline · Esc close')
   })
 
   it('draws no hint in the middle of a paste', () => {
@@ -63,7 +63,7 @@ describe('the hint row of a prompt', () => {
     prompt.press(`${KEY.paste}first chunk`)
     expect(prompt.rows().join('\n')).not.toContain('Enter send')
     prompt.press(`last${KEY.pasteEnd}`)
-    expect(prompt.hint()).toBe('Enter send · Alt+Enter newline · Esc close')
+    expect(prompt.hint()).toBe('Enter send · Shift+Enter newline · Esc close')
   })
 })
 
@@ -78,12 +78,12 @@ describe('typing and the draft', () => {
     ])
   })
 
-  it('inserts a line break with Alt+Enter and Ctrl+J, and then ↑/↓ belong to the buffer', () => {
+  it('inserts a line break with Shift+Enter and \\+Enter, and then ↑/↓ belong to the buffer', () => {
     const prompt = open({ recall: RECALL })
     prompt.type('a')
-    prompt.press(KEY.altEnter)
-    prompt.type('b')
-    prompt.press(KEY.ctrlJ)
+    prompt.press(KEY.shiftEnter)
+    prompt.type('b\\')
+    prompt.press(KEY.enter)
     prompt.type('c')
     expect(prompt.events.at(-1)).toMatchObject({ kind: 'value-change', value: 'a\nb\nc' })
     // The buffer holds text, so ↑ is the editor's and no recall walk starts.
@@ -233,7 +233,7 @@ describe('the completion list', () => {
 
   it('inserts a line break while the list is open', () => {
     const prompt = list()
-    prompt.press(KEY.altEnter)
+    prompt.press(KEY.shiftEnter)
     expect(prompt.events.at(-1)).toMatchObject({ kind: 'value-change', value: '/\n' })
   })
 })
@@ -299,7 +299,7 @@ describe('republishing', () => {
   it('repaints the completion list the host offers and drops it when the host takes it back', () => {
     const prompt = host({ value: '/' })
     const body = () => prompt.rows().slice(1, -1).map(row => row.replace(/^│ | *│$/gu, '').trimEnd())
-    expect(body()).toEqual(['> /', 'Enter send · Alt+Enter newline · Esc close'])
+    expect(body()).toEqual(['> /', 'Enter send · Shift+Enter newline · Esc close'])
     prompt.publish({ completions: { items: ITEMS } })
     expect(body().slice(0, 4)).toEqual(['> /', '→ /model — switch model', '  /sessions', '  /trace'])
     expect(body()).toHaveLength(5)
@@ -347,7 +347,7 @@ describe('the surface around a prompt', () => {
     const events: MayflyUiEvent[] = []
     const surface = createRealSurface(ui.surface({ title: 'Prompt', chrome: 'surface', child: ui.prompt({ id: 'p' }) }), 80, { components: probeComponents(), events: event => events.push(event) })
     surfaces.push(surface)
-    expect(surface.render().map(plainText).at(-2)!.replace(/^│ ?| ?│$/gu, '').trim()).toBe('Enter send · Alt+Enter newline')
+    expect(surface.render().map(plainText).at(-2)!.replace(/^│ ?| ?│$/gu, '').trim()).toBe('Enter send · Shift+Enter newline')
     surface.press(KEY.esc)
     surface.press(KEY.ctrlC)
     expect(events).toEqual([])

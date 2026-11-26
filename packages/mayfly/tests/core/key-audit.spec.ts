@@ -1,33 +1,23 @@
 /**
- * The key audit (implementation roadmap, slices 1.0 and 1.7): within one scope the shipped default keys never
- * collide, no printable key is bound in the editor scope, and every Alt default either has a plain alternative or is
- * a recorded gap. The grammar's focus states check the surface scope key by key.
+ * The key audit: within one scope the shipped default keys never collide, no printable key is bound in the global or
+ * editor scope, zero Alt or F-key defaults ship, and no source file outside `core/key-matching.ts` imports raw
+ * pi-tui `matchesKey`. The grammar's focus states check the surface scope key by key.
  */
 import { Context } from '@deepseek-ai/cordis'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { MayflyKeymapService } from '../../src/core/keymap.ts'
 import { DEFAULT_ACTION_KEYS, keyActionKeys, printableKey } from '../../src/core/key-actions.ts'
 import { keyGrammar, type EscapeStep, type GrammarBinding, type GrammarControl, type GrammarState } from '../../src/core/ui-key-grammar.ts'
 import { INTERACTION_KEY_ACTIONS } from '../../src/interaction/key-definitions.ts'
 import type { MayflyKeyAction, MayflyKeyScope } from '../../src/core/types.ts'
-import { DEFAULT_KEYMAP } from '../../../../docs/design/prototypes/ui-kit.mjs'
 
 /** Defaults registered inline by their owners; `drift` proves this table still matches the source text. */
 const PRODUCT_KEY_ACTIONS: readonly (MayflyKeyAction & { readonly source: string, readonly handler?: () => void })[] = [
-  { id: 'mayfly.surface.next', keys: 'f6', source: '../../src/core/surface-renderer.ts', handler: () => {} },
-  { id: 'mayfly.surface.previous', keys: 'shift+f6', source: '../../src/core/surface-renderer.ts', handler: () => {} },
   { id: 'mayfly.image.paste', keys: 'ctrl+v', scope: 'editor', source: '../../src/app/editor/index.ts' },
   { id: 'mayfly.transcript.toggle-collapse', keys: 'ctrl+o', source: '../../src/app/runtime.ts', handler: () => {} },
-]
-
-/**
- * Alt defaults without a plain alternative. Slice 1.7 gave the tab, focus, and newline actions F2-F5 and Ctrl+J;
- * cycling the model has no agreed plain key yet. An entry whose action already has a plain key fails the audit as
- * stale, so the list only shrinks.
- */
-const KNOWN_ALT_GAPS: readonly string[] = [
-  'mayfly.interaction.cycle-model',
 ]
 
 const defaults = (): MayflyKeyAction[] => [...INTERACTION_KEY_ACTIONS, ...PRODUCT_KEY_ACTIONS.map(({ source: _source, ...action }) => action)]
@@ -41,6 +31,16 @@ function registry(): MayflyKeymapService {
   const keymap = new MayflyKeymapService(new Context())
   keymap.register(defaults())
   return keymap
+}
+
+function walkTs(dir: string): string[] {
+  const result: string[] = []
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry)
+    if (statSync(full).isDirectory()) result.push(...walkTs(full))
+    else if (entry.endsWith('.ts')) result.push(full)
+  }
+  return result
 }
 
 const ESCAPES: readonly (EscapeStep | undefined)[] = [undefined, 'close', 'home']
@@ -58,6 +58,8 @@ const CONTROLS: readonly GrammarControl[] = [
 const LISTS: readonly NonNullable<GrammarState['list']>[] = [
   { filterable: false, searching: false, query: false, pasting: false },
   { filterable: true, searching: false, query: false, pasting: false },
+  { filterable: true, filterMode: 'slash', searching: false, query: false, pasting: false },
+  { filterable: true, filterMode: 'slash', searching: true, query: true, pasting: false },
   { filterable: true, searching: true, query: true, pasting: false },
   { filterable: true, searching: false, query: true, pasting: true },
   { filterable: false, searching: false, query: false, pasting: false, numbered: { accept: true, count: 3 } },
@@ -95,20 +97,28 @@ describe('default keys', () => {
     }
   })
 
-  it('share a key across scopes only where D6 says so', () => {
+  it('share a key across disjoint scopes only where intentionally scoped', () => {
     const shared = new Map<string, string[]>()
     for (const action of defaults()) for (const key of keysOf(action)) shared.set(key, [...shared.get(key) ?? [], action.id])
     expect([...shared].filter(([, ids]) => ids.length > 1).sort()).toEqual([
+      ['/', ['ui.filter', 'mayfly.stream.find-down']],
+      ['[', ['ui.tab-prev', 'mayfly.stream.prev-turn']],
+      [']', ['ui.tab-next', 'mayfly.stream.next-turn']],
+      ['s', ['ui.save', 'mayfly.stream.queued-steer']],
       ['shift+tab', ['ui.prev-group', 'mayfly.interaction.cycle-mode']],
+      ['tab', ['ui.next-group', 'mayfly.interaction.queue']],
+      ['x', ['ui.delete', 'mayfly.stream.queued-cancel']],
     ])
   })
 
-  it('name every navigation and common-meaning action of the kit, with its default keys', () => {
-    // The kit writes `esc`, `pgup`, and `pgdn`; pi-tui's key ids are `escape`, `pageUp`, and `pageDown`.
-    const kitKey = (key: string): string => ({ esc: 'escape', pgup: 'pageUp', pgdn: 'pageDown' } as Record<string, string>)[key] ?? key
-    const shipped = Object.fromEntries(INTERACTION_KEY_ACTIONS.filter(action => action.id.startsWith('ui.')).map(action => [action.id, [action.keys].flat()]))
-    expect(shipped).toEqual(Object.fromEntries(Object.entries(DEFAULT_KEYMAP as Record<string, string[]>).map(([id, keys]) => [id, keys.map(kitKey)])))
-    for (const action of defaults()) expect(action.id, action.id).toMatch(/^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+$/u)
+  it('use valid dotted ids and ship zero Alt or F-key defaults', () => {
+    for (const action of defaults()) {
+      expect(action.id, action.id).toMatch(/^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+$/u)
+      for (const key of keysOf(action)) {
+        expect(key.includes('alt+'), `${action.id} (${key})`).toBe(false)
+        expect(/(?:^|\+)f\d+$/u.test(key), `${action.id} (${key})`).toBe(false)
+      }
+    }
   })
 
   it('register the defaults the compiler falls back to', () => {
@@ -129,22 +139,14 @@ describe('default keys', () => {
     }
     for (const action of liveIn('editor')) expect(keysOf(action).filter(printableKey), action.id).toEqual([])
   })
-})
 
-describe('Alt defaults', () => {
-  const altActions = (): MayflyKeyAction[] => defaults().filter(action => keysOf(action).some(key => key.includes('alt+')))
-
-  it('either have a plain alternative or are a recorded gap', () => {
-    const missing = altActions().filter(action => !keysOf(action).some(key => !key.includes('alt+')) && !KNOWN_ALT_GAPS.includes(action.id)).map(action => action.id)
-    expect(missing).toEqual([])
-  })
-
-  it('leave no gap entry stale', () => {
-    const stale = KNOWN_ALT_GAPS.filter(id => {
-      const action = defaults().find(candidate => candidate.id === id)
-      return action === undefined || keysOf(action).some(key => !key.includes('alt+')) || !keysOf(action).some(key => key.includes('alt+'))
-    })
-    expect(stale).toEqual([])
+  it('imports pi-tui matchesKey only inside core/key-matching.ts', () => {
+    const srcRoot = fileURLToPath(new URL('../../src', import.meta.url))
+    const offenders = walkTs(srcRoot)
+      .filter(file => relative(srcRoot, file) !== 'core/key-matching.ts')
+      .filter(file => /import[^;\n]*\bmatchesKey\b/u.test(readFileSync(file, 'utf8')))
+      .map(file => relative(srcRoot, file))
+    expect(offenders).toEqual([])
   })
 })
 

@@ -16,7 +16,7 @@ title: Installing & updating
 /plugin refresh         # force an index refresh
 ```
 
-The panel has **Installed**, **Updates**, and **Browse** tabs (`Alt+←/→` or `F2`/`F3`), rows grouped by category, and the focused plugin's detail beside the list from 100 columns. `i` installs, `u` updates, `x` removes (with confirmation), `s` switches the install source, `a` updates everything on the Updates tab, `r` refreshes, `g` cycles the grouping (category, source, none), and `/` filters: it searches names, descriptions, authors, tools, and commands, and takes facet tokens such as `source:official`, `cat:tools`, `surface:web`, and `needs:network`. **Enter** opens the detail panel where the list is alone. A completed change stays pending in a banner and in the status footer until you restart.
+The panel has **Installed**, **Updates**, and **Browse** tabs (`[` / `]`), rows grouped by category, and the focused plugin's detail beside the list from 100 columns. `i` installs, `u` updates, `x` removes (with confirmation), `s` switches the install source, `a` updates everything on the Updates tab, `r` refreshes, `g` cycles the grouping (category, source, none), and `/` filters: it searches names, descriptions, authors, tools, and commands, and takes facet tokens such as `source:official`, `cat:tools`, `surface:web`, and `needs:network`. **Enter** opens the detail panel where the list is alone. A completed change stays pending in a banner and in the status footer until you restart.
 
 ## With the dsh CLI (any profile)
 

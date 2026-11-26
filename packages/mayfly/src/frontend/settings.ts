@@ -37,8 +37,6 @@ export interface MayflySettings {
   // Key bindings (slice 1.7): applied live by `./keys.ts`, written by the keybinding panel.
   /** User key overrides by action id, each with the label the action was listed under. */
   readonly keybindings: Readonly<Record<string, MayflyKeybindingOverride>>
-  /** Hint rows lead with the key that has no Alt, for hosts that do not deliver Alt. */
-  readonly preferPlainKeys: boolean
   /** Token prices per million by `provider/model` for `/stats`; they win over the built-in DeepSeek table and the models.dev catalog. */
   readonly prices: Readonly<Record<string, MayflyPrice>>
   /** CNY per USD, to show a USD price in CNY (Chinese UI) and a CNY price in USD (English UI). */
@@ -91,7 +89,6 @@ export const DEFAULT_SETTINGS: MayflySettings = {
   pasteImageBackend: 'auto',
   marketIndexUrl: '',
   keybindings: {},
-  preferPlainKeys: false,
   prices: {},
   usdCnyRate: 7.2,
   lowBalanceCny: 10,

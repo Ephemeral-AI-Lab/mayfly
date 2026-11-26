@@ -182,6 +182,7 @@ export class MayflyScreenService extends Service implements MayflyScreen {
   private readonly local = new LocalActivityRegion()
   private readonly viewsPanel: MayflyComponent
   private searchState: { readonly lease: MayflySearchLine, readonly line: SearchLine, readonly onAbandon: () => void } | undefined
+  private surfaceCycle: { readonly run: (direction: -1 | 1) => boolean } | undefined
   /** Node-backed slots claim the same fixed hosts: content as a content slot, dock as the prompt, footer as the footer. */
   private readonly nodeSlots = new NodeSlotHost(
     (id, region, component) => region === 'content' ? this.mountContentSlot(id, component) : this.mountDockSlot(id, component, region === 'footer' ? 'bottom' : undefined),
@@ -284,8 +285,8 @@ export class MayflyScreenService extends Service implements MayflyScreen {
   }
 
   /**
-   * Enter a view of the status row: its panel replaces the row and takes focus. The prompt calls this on `Alt+↓`/`F5` with
-   * an empty buffer; a stream line that a view owns names its view.
+   * Enter a view of the status row: its panel opens under the status row and takes focus. The prompt calls this on `↓`
+   * with an empty buffer; a stream line that a view owns names its view.
    * @param id - the view; absent means the first (the active one when it is still enterable).
    * @returns whether a view was entered; `false` leaves the key to the caller.
    */
@@ -293,6 +294,18 @@ export class MayflyScreenService extends Service implements MayflyScreen {
     if (!this.runtime.surfaces.views.canEnter(id)) return false
     this.abandonSearch()
     return this.runtime.surfaces.views.enter(id)
+  }
+
+  /** Install the surface-renderer's pane/view cycling handler. */
+  setSurfaceCycleHandler(handler: ((direction: -1 | 1) => boolean) | undefined): () => void {
+    const entry = handler === undefined ? undefined : { run: handler }
+    this.surfaceCycle = entry
+    return () => { if (this.surfaceCycle === entry) this.surfaceCycle = undefined }
+  }
+
+  /** Focus the next or previous interactive surface (views first, then panes). */
+  cycleSurface(direction: -1 | 1): boolean {
+    return this.surfaceCycle?.run(direction) === true
   }
 
   /**

@@ -27,8 +27,8 @@ const END = '\x1b[F'
 const DELETE = '\x1b[3~'
 const ESC = '\x1b'
 const TAB = '\t'
-const ALT_RIGHT = '\x1b[1;3C'
-const ALT_UP = '\x1b[1;3A'
+const SHIFT_TAB = '\x1b[Z'
+const NEXT_TAB = ']'
 const CTRL_A = '\x01'
 const CTRL_U = '\x15'
 const CTRL_W = '\x17'
@@ -262,42 +262,42 @@ describe('the plain arrows of a wizard', () => {
     expect(asked(surface)).toBe('q2')
   })
 
-  it('belong to the caret once the row holds text; ← at its start and Alt+→ still go on', async () => {
+  it('belong to the caret once the row holds text; ↑ back to an option row lets → or ] go on', async () => {
     const surface = await onOther('a')
-    expect(surface.hint()).toContain('Alt+←/→ question')
+    expect(surface.hint()).not.toContain('[/]')
     await surface.press(RIGHT)
     expect(asked(surface)).toBe('q1')
     await surface.press(LEFT)
     expect(asked(surface)).toBe('q1')
-    await surface.press(ALT_RIGHT)
+    await surface.press(UP, NEXT_TAB)
     expect(asked(surface)).toBe('q2')
     await surface.press(LEFT)
     expect(asked(surface)).toBe('q1')
   })
 
-  it('leave ordinary tabs to Alt from their rows', async () => {
+  it('leave ordinary tabs to [/] from their rows', async () => {
     const list = ui.list({ id: 'rows', role: 'browse', selectedIds: [], autofocus: true, items: [{ id: 'a', label: 'Row' }] })
     const surface = open(ui.stack.column([
       ui.tabs({ id: 'pages', activeId: 'one', items: [{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }] }),
       ui.child(list, { tab: { controlId: 'pages', itemId: 'one' } }),
       ui.child(ui.text('Second page'), { tab: { controlId: 'pages', itemId: 'two' } }),
     ]))
-    expect(surface.hint()).toContain('Alt+←/→ tabs')
+    expect(surface.hint()).toContain('[/] tabs')
     await surface.press(RIGHT)
     expect(surface.render()).not.toContain('Second page')
-    await surface.press(ALT_RIGHT)
+    await surface.press(NEXT_TAB)
     expect(surface.render()).toContain('Second page')
   })
 
-  it('move a focused strip, the hint keeping Alt', async () => {
+  it('move a focused strip, the hint keeping [/]', async () => {
     const list = ui.list({ id: 'rows', role: 'browse', selectedIds: [], autofocus: true, items: [{ id: 'a', label: 'Row' }] })
     const surface = open(ui.stack.column([
       ui.tabs({ id: 'pages', activeId: 'one', items: [{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }] }),
       ui.child(list, { tab: { controlId: 'pages', itemId: 'one' } }),
       ui.child(ui.text('Second page'), { tab: { controlId: 'pages', itemId: 'two' } }),
     ]))
-    await surface.press(ALT_UP)
-    expect(surface.hint()).toContain('Alt+←/→ tabs')
+    await surface.press(SHIFT_TAB)
+    expect(surface.hint()).toContain('[/] tabs')
     await surface.press(RIGHT)
     expect(surface.render()).toContain('Second page')
     await surface.press(RIGHT)

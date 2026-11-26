@@ -6,7 +6,7 @@ Session 属于 Host；主题应用、剪贴板、导出和外部编辑器进程�
 | 配置 | 界面入口 | 所有者 |
 | --- | --- | --- |
 | Provider 与凭据 | `/provider`、`/provider add` | Host 原生 provider/credentials controller |
-| 模型与思考力度 | `/model`、`/effort`、`Alt+M` | Host 原生模型目录、默认值与 Session Controller |
+| 模型与思考力度 | `/model`、`/effort` | Host 原生模型目录、默认值与 Session Controller |
 | Agent preset | `/preset` | Host 原生 preset registry |
 | 沙箱与审批 | `/permissions`、原生 `/permission` | Host 原生 permission service |
 | 界面语言与持久主题默认值 | `/settings` | Host settings；TUI 本地应用展示 |
@@ -21,7 +21,6 @@ provider。密钥不会进入投影或返回的 settings 表单；留空的 secr
 `/model` 与 `/effort` 无参数时打开选择面板，带参数时请求对应原生写入。
 Sessionless 选择更新 Host 默认值，由首个 Session 采用。Session 的 `modelSelection`
 projection 由原生 `@deepseek-ai/dsh-agent` 持有，写入通过 Session Controller。
-`Alt+M` 在当前 provider 内循环切换模型并保留草稿。
 
 Provider 向导、可配置目录、模型元数据和验证由 Host 的公开原生 API 提供。
 配置格式与 Host 持久化目录以[Harness reference](https://deepseek-harness.github.io/deepseek-harness/reference/)

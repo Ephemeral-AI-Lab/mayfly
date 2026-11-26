@@ -43,10 +43,10 @@ const WALKS: Readonly<Record<number, readonly (readonly [string, readonly Step[]
   4: [['fill', ['x', ENTER]], ['focus', [DOWN, ENTER]]],
   5: [['pages', times(6, NEXT)], ['page-6-narrow', [...times(5, NEXT), NARROW]], ['move', times(4, DOWN)], ['open', [ENTER]], ['filter', ['/', 'm']]],
   6: [
-    ['pages', times(3, NEXT)], ['page-4-narrow', [...times(3, NEXT), NARROW]], ['alt-tabs', [ALT_RIGHT, ALT_RIGHT]], ['arrows', [RIGHT, RIGHT, LEFT]],
+    ['pages', times(3, NEXT)], ['page-4-narrow', [...times(3, NEXT), NARROW]], ['alt-tabs', [']', ']']], ['arrows', [RIGHT, RIGHT, LEFT]],
     ['rail-move', [NEXT, NEXT, DOWN, DOWN, UP]], ['rail-enter', [NEXT, NEXT, RIGHT, RIGHT, LEFT, LEFT, LEFT]],
   ],
-  7: [['scroll', [NEXT, ...times(6, 1500), ...times(3, UP)]], ['end', [NEXT, ...times(4, 1500), '\x1b[F']], ['expand', [NEXT, '\x05']]],
+  7: [['scroll', [NEXT, ...times(6, 1500), ...times(3, UP)]], ['end', [NEXT, ...times(4, 1500), '\x1b[F']], ['expand', [NEXT, 'z']]],
   9: [['motion', times(12, 100)]],
   10: [['wider', times(4, RIGHT)], ['narrower', times(6, LEFT)], ['height', ['h']], ['overflow', ['o']]],
   11: [['pages', times(3, NEXT)], ['page-2', [NEXT]], ['move', times(3, DOWN)]],

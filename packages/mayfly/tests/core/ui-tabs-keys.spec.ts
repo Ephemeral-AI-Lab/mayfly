@@ -1,7 +1,7 @@
 /**
  * Tabs, rails, and focus levels (roadmap slice 1.5) through the real compiler: the hint row in each tab state, the
  * rail's keys, the `←` ladder across a select, a segment strip, a branch, an action row, and a toggle, the focus levels
- * (`Alt+↑/↓`, `F4`/`F5`), the tab switch (`Alt+←/→`, `F2`/`F3`), and `Esc` returning to the home control first.
+ * (`Shift+Tab`/`Tab`), the tab switch (`[`/`]`), and `Esc` returning to the home control first.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { ui, type MayflyListItem, type MayflyTabItem, type MayflyUiEvent, type MayflyUiNode } from '../../../ui/src/index.ts'
@@ -9,8 +9,8 @@ import { createRealSurface, probeComponents, type RealSurface } from '../design/
 import { plainText } from '../helpers.ts'
 
 const KEY = {
-  up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D', enter: '\r', esc: '\x1b', tab: '\t', space: ' ',
-  altUp: '\x1b[1;3A', altDown: '\x1b[1;3B', altLeft: '\x1b[1;3D', altRight: '\x1b[1;3C', f2: '\x1bOQ', f3: '\x1bOR', f4: '\x1bOS', f5: '\x1b[15~',
+  up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D', enter: '\r', esc: '\x1b', tab: '\t', shiftTab: '\x1b[Z', space: ' ',
+  prevTab: '[', nextTab: ']',
 } as const
 
 const surfaces: RealSurface[] = []
@@ -55,16 +55,16 @@ describe('the hint row of a tab strip, a wizard, and a rail', () => {
     ui.tabs({ id: 'strip', activeId: 'a', items: STRIP, ...extra }), ui.child(ui.list({ id: 'l', role: 'browse', selectedIds: [], items: [{ id: 'x', label: 'X' }] }), { tab: { controlId: 'strip', itemId: 'a' } }),
   ])
 
-  it('names Alt+←/→ on a strip and from the content, with the strip\'s own word', () => {
+  it('names [/] on a strip and from the content, with the strip\'s own word', () => {
     const view = open(strip())
-    expect(view.hint()).toBe('Enter open · Alt+←/→ tabs · Esc close')
+    expect(view.hint()).toBe('Enter open · [/] tabs · Esc close')
     view.press(KEY.enter)
-    expect(view.hint()).toBe('↑/↓ options · Enter open · Alt+←/→ tabs · Esc back')
-    expect(open(strip({ hintLabel: 'views' })).surface.press(KEY.enter).map(plainText).some(row => row.includes('Alt+←/→ views'))).toBe(true)
+    expect(view.hint()).toBe('↑/↓ options · Enter open · [/] tabs · Esc back')
+    expect(open(strip({ hintLabel: 'views' })).surface.press(KEY.enter).map(plainText).some(row => row.includes('[/] views'))).toBe(true)
   })
 
   it('words a wizard\'s Escape back, and names the vertical rail\'s own keys', () => {
-    expect(open(ui.tabs({ id: 'steps', mode: 'wizard', activeId: 'a', items: STRIP.slice(0, 2) })).hint()).toBe('Enter open · Alt+←/→ tabs · Esc back')
+    expect(open(ui.tabs({ id: 'steps', mode: 'wizard', activeId: 'a', items: STRIP.slice(0, 2) })).hint()).toBe('Enter open · [/] tabs · Esc back')
     expect(open(settings(selectPage)).hint()).toBe('↑/↓ labels · → open · Esc close')
   })
 })
@@ -217,35 +217,31 @@ describe('focus levels and the tab switch', () => {
     ui.actions({ id: 'ops', items: [{ id: 'run', label: 'Run' }] }),
   ])
 
-  it('moves between controls with Alt+↑/↓ and F4/F5 without wrapping', () => {
-    for (const [prev, next] of [[KEY.altUp, KEY.altDown], [KEY.f4, KEY.f5]] as const) {
-      const view = open(twoLists())
-      const focused = (): string => view.rows().find(row => row.includes('→ ')) ?? view.rows().find(row => row.includes('[ Run ]')) ?? ''
-      view.press(prev)
-      expect(focused()).toContain('→ A')
-      view.press(next)
-      expect(focused()).toContain('C')
-      view.press(next, next)
-      expect(view.hint()).toContain('run')
-      view.press(prev)
-      expect(view.hint()).toContain('options')
-    }
+  it('moves between controls with Shift+Tab and Tab without wrapping', () => {
+    const view = open(twoLists())
+    const focused = (): string => view.rows().find(row => row.includes('→ ')) ?? view.rows().find(row => row.includes('[ Run ]')) ?? ''
+    view.press(KEY.shiftTab)
+    expect(focused()).toContain('→ A')
+    view.press(KEY.tab)
+    expect(focused()).toContain('C')
+    view.press(KEY.tab, KEY.tab)
+    expect(view.hint()).toContain('run')
+    view.press(KEY.shiftTab)
+    expect(view.hint()).toContain('options')
   })
 
-  it('switches tabs from the content with Alt+←/→ and F2/F3', () => {
+  it('switches tabs from the content with [ and ]', () => {
     const page = (): MayflyUiNode => ui.list({ id: 'l', role: 'browse', selectedIds: [], items: [{ id: 'x', label: 'X' }] })
-    for (const [prev, next] of [[KEY.altLeft, KEY.altRight], [KEY.f2, KEY.f3]] as const) {
-      const view = open(settings(page))
-      view.press(KEY.right, next)
-      expect(view.tabs()).toEqual(['perm'])
-      view.press(prev, prev)
-      expect(view.tabs()).toEqual(['perm', 'model', 'general'])
-      // Back on the rail by ←, the rail is on the label it shows: ↑ steps from there.
-      view.press(next, next, KEY.left)
-      expect(view.hint()).toBe('↑/↓ labels · → open · Esc close')
-      view.press(KEY.up)
-      expect(view.tabs().at(-1)).toBe('model')
-    }
+    const view = open(settings(page))
+    view.press(KEY.right, KEY.nextTab)
+    expect(view.tabs()).toEqual(['perm'])
+    view.press(KEY.prevTab, KEY.prevTab)
+    expect(view.tabs()).toEqual(['perm', 'model', 'general'])
+    // Back on the rail by ←, the rail is on the label it shows: ↑ steps from there.
+    view.press(KEY.nextTab, KEY.nextTab, KEY.left)
+    expect(view.hint()).toBe('↑/↓ labels · → open · Esc close')
+    view.press(KEY.up)
+    expect(view.tabs().at(-1)).toBe('model')
   })
 })
 
@@ -268,7 +264,7 @@ describe('Escape returns to the home control first', () => {
     ])
     const view = open(lists)
     expect(view.hint()).toContain('Esc close')
-    view.press(KEY.altUp)
+    view.press(KEY.shiftTab)
     expect(view.hint()).toContain('Esc back')
     view.press(KEY.esc)
     expect(view.hint()).toContain('Esc close')

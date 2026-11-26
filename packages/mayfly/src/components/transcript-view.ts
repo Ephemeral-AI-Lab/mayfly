@@ -378,7 +378,12 @@ function withUniqueIds(items: MayflyListItem[]): MayflyListItem[] {
 }
 
 /** The ids the stream's controls carry: the list the cursor walks, and the hidden keys scoped to it. */
-export const STREAM = Object.freeze({ list: 'stream', keys: 'stream.keys', copy: 'copy', copyRaw: 'copy-raw', open: 'open', queuedEdit: 'queued-edit', queuedSteer: 'queued-steer', queuedCancel: 'queued-cancel', queuedUndo: 'queued-undo', findDown: 'find-down', findUp: 'find-up', matchPrev: 'match-prev', matchNext: 'match-next', matchAgain: 'match-again', matchBack: 'match-back' })
+export const STREAM = Object.freeze({
+  list: 'stream', keys: 'stream.keys', copy: 'copy', copyRaw: 'copy-raw', open: 'open',
+  queuedEdit: 'queued-edit', queuedSteer: 'queued-steer', queuedCancel: 'queued-cancel', queuedUndo: 'queued-undo',
+  findDown: 'find-down', findUp: 'find-up', matchPrev: 'match-prev', matchNext: 'match-next', matchAgain: 'match-again', matchBack: 'match-back',
+  prevTurn: 'prev-turn', nextTurn: 'next-turn', top: 'top', bottom: 'bottom', leave: 'leave',
+})
 
 /** Where the stream's cursor is sent from outside: the newest row when the reader moves focus up into the stream. */
 interface StreamCursor {
@@ -490,7 +495,7 @@ const STREAM_KEYS: MayflyUiNode = ui.actions({
   id: STREAM.keys,
   scope: STREAM.list,
   items: [
-    { id: STREAM.copy, semantic: 'copy', label: 'Copy', hintLabel: 'copy · Ctrl+C JSON', hidden: true },
+    { id: STREAM.copy, semantic: 'copy', label: 'Copy', hintLabel: 'copy · Shift+C JSON', hidden: true },
     { id: STREAM.open, semantic: 'external', label: 'Open in editor', hintLabel: 'open in editor', hidden: true },
   ],
 })

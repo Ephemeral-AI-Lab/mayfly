@@ -17,7 +17,7 @@ grid 76x18 cursor 4,3
 |  ── Finish ──────────────────────────────────────────────────────────────
 |   [ Save ]
 |
-|  Enter edit · Ctrl+S save · Esc close
+|  ↑/↓ fields · Enter edit · Esc close
 styles
 0: 0-75 fg:primary
 1: 2-14 fg:primary b
@@ -34,4 +34,4 @@ styles
 13: 4-33 fg:text; 34-35 fg:muted
 14: 2-73 fg:border
 15: 3-10 fg:primary
-17: 2-6 fg:text; 8-14 fg:textMuted; 15-20 fg:text; 22-28 fg:textMuted; 29-31 fg:text; 33-37 fg:textMuted
+17: 2-4 fg:text; 6-14 fg:textMuted; 15-19 fg:text; 21-27 fg:textMuted; 28-30 fg:text; 32-36 fg:textMuted

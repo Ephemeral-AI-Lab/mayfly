@@ -706,7 +706,7 @@ ui.scroll(
 ```
 
 写了 `height`、`expandedHeight`、`fit` 或 `pill` 之一，scroll 就有了自己的 viewport：恰好 `height`
-行（默认 6）；被 `Ctrl+E` 展开时为 `expandedHeight` 行（默认 14）；内容旁边多一列滚动条
+行（默认 6）；被 `z` 展开时为 `expandedHeight` 行（默认 14）；内容旁边多一列滚动条
 （`░` 轨道上的 `█` 滑块，`scrollbar: false` 除外）。外面的 surface 保持自然高度，不再
 撑满终端。`fit` 让 viewport 收缩到短内容，内容溢出前不画滚动条。`pill` 在视图离开被跟随的
 末尾、且其后又来了 N 行时，在最后一行上画 `↓ N new · End`，按 `End` 跳回。用户滚到的位置
@@ -762,7 +762,7 @@ ui.tabs({
 - `count` 是跟在标签后的弱化数字或短文本（`3`、`2/6`）；`attention: true` 用加粗的
   `warning` 色 `!` 取代它。
 - 放不下的 tab 条围绕当前 tab 折叠为 `‹ 当前 下一个 +N ›`，再退为 `‹ 当前 +N ›`，最后按宽度截断。
-- `orientation: 'vertical'` 绘制侧栏（见下）；`hintLabel` 是提示行中 `Alt+←/→` 切换 tab
+- `orientation: 'vertical'` 绘制侧栏（见下）；`hintLabel` 是提示行中 `[/]` 切换 tab
   使用的词（默认 `tabs`）。
 - `mode: 'wizard'` 按已验证 form revision 标记完成步骤；编辑或 conflict 会使标记失效。
   向导是横向 tab 条，聚焦时提示行把 `Esc` 写作 `back`。
@@ -826,8 +826,8 @@ ui.stack.column([
 - `←` 阶梯：聚焦的控件先得到 `←`，只有它确实改变了内容才占用（不在第一个选项的 select、
   还能后退的行内 segment、已展开的树节点、action 行中靠后的 action）。它没用上的第一个 `←`
   把焦点移到 surface 的侧栏，无论侧栏在焦点顺序的哪里，提示行此时才写 `← labels`。
-- 在文本编辑和选择器之外的任意位置，`Alt+↑` / `Alt+↓`（`F4` / `F5`）在控件之间移动，
-  `Alt+←` / `Alt+→`（`F2` / `F3`）切换 tab。`Esc` 先把焦点还给第一个控件（`Esc back`），
+- 在文本编辑和选择器之外的任意位置，`Tab` / `Shift+Tab` 在控件之间移动，
+  `[` / `]` 切换 tab。`Esc` 先把焦点还给第一个控件（`Esc back`），
   再关闭。
 
 ```ts
@@ -1095,7 +1095,7 @@ Mayfly frontend instance 保留文本 draft，并向 `onEvent.observe` 发出带
 revision 的 `value-change`，用于可选的异步校验；插件不应把每次输入回声为 snapshot。
 权威 data snapshot 改变时，model 协调未修改值、草稿和冲突。文本字段聚焦后保持
 导航态，直接输入或 Enter 才进入编辑；编辑态的 Enter 提交该字段并移到下一个字段，
-textarea 用 Alt+Enter（或 Ctrl+J）插入换行。设置 `enterSubmits: actionId` 后，表单中 input、number 与 secret 字段的
+textarea 用 Shift+Enter（或 `\`+`Enter`）插入换行。设置 `enterSubmits: actionId` 后，表单中 input、number 与 secret 字段的
 Enter 会执行该 action，而 select、multiselect 仍用 Enter 打开选项列表，toggle 仍用 Enter 切换开关，textarea 不会因 Enter 触发 `enterSubmits`；
 只有一个字段且设置了 `submitActionId` 的表单同样以 Enter 提交。Escape 结束编辑并保留草稿，
 再按一次 Escape 才离开 surface。聚焦的 textarea 会展开成一个框来显示各行。
@@ -1204,7 +1204,7 @@ ui.form({
 ```
 
 surface 上任何 form 存在未保存的修改时，surface 头部会在作者给出的徽章之后显示 `unsaved changes` 徽章。
-Ctrl+S（`ui.save`）可在任一字段上提交该 form：依次使用它的 `submitActionId`、`enterSubmits` 指定的
+`s`（`ui.save`，非文本输入态下）可提交该 form：依次使用它的 `submitActionId`、`enterSubmits` 指定的
 action，或提交该 form 的 action（优先 primary）。
 
 `submitActionId` 为多于一个字段的 form 增加一个主要的提交 control，按钮文字为 `submitLabel`（省略时为本地化的
@@ -1283,7 +1283,7 @@ default-No decision 中明确选择 Yes，Escape、Ctrl+C 或 No 返回原 surfa
 
 `key` 声明 surface 聚焦时触发该 action 的快捷键。它必须是 key id（`ctrl+r`、
 `alt+enter`、`f5`、`q`）；共享导航键（Enter、Escape、Tab、Shift+Tab、Space、方向键、
-Page/Home/End、Alt+Left/Right、Backspace、Ctrl+C、Ctrl+E、Ctrl+U）被保留；同一页
+Page/Home/End、`[`、`]`、`z`、Backspace、Ctrl+C、Ctrl+U）被保留；同一页
 内每个键只能绑定一次；在含可筛选列表的 surface 上，纯字符键会被拒绝，因为它会吞掉
 筛选输入。文本字段聚焦时纯字符快捷键不会触发，输入会直接开始编辑。列表筛选进行中，
 组合键快捷键仍然有效。`intent` 只表达
@@ -1414,14 +1414,14 @@ ui.prompt(options: {
 | --- | --- |
 | 输入、`←`/`→`、`Home`/`End`、`Ctrl+K`、`Ctrl+Y` 等 | 终端编辑器自己的编辑 |
 | `Enter` | 发送：`submit` 动作 |
-| `Alt+Enter`、`Ctrl+J` | 插入换行 |
+| `Shift+Enter`、`\`+`Enter` | 插入换行 |
 | 空缓冲区上的 `Backspace` | 第一次选中最后一个标记，第二次删除它（`token-remove`）；其他任何键都会取消选中 |
 | 空缓冲区上的 `↑` / `↓` | 遍历 `recall` |
 | 补全列表打开时的 `Tab` / `Enter` / `Esc` / `↑` / `↓` | 接受、接受、隐藏、移动 |
 | `Esc`、`Ctrl+C` | 与其他控件一样离开 surface |
 
 可打印按键总是进入缓冲区，所以 surface 上其他位置的字母快捷键在提示符有焦点时不会触发；带修饰键的快捷键仍然有效。
-按键行用 `submitLabel` 命名 `Enter`，并显示 `Alt+Enter newline`，以及适用时的历史回溯按键对。
+按键行用 `submitLabel` 命名 `Enter`，并显示 `Shift+Enter newline`，以及适用时的历史回溯按键对。
 
 事件：`value-change`（观察事件；`formId` 为提示符 `id`，`controlId` 为 `text`）、`recall-change`（观察事件），
 以及动作 `token-remove`（`tokenId`）、`completion-accept`（`itemId`）、`completion-dismiss` 和 `submit`。
@@ -1442,15 +1442,15 @@ TUI 通过同一套键位语法从 canonical control 角色推导操作，并用
 - `Tab` / `Shift-Tab` 在控制组间移动（在 tab 条上会下钻到当前页内容），记住组内
   焦点，并顺路提交文本与打开的选择器；在 form 或 action 行内逐个控件移动。
 - `↑` / `↓` 在行与字段间移动，永远不改值。`←` / `→` 沿 action 行和 tab 条移动、调整
-  聚焦的 select 或行内 segment、展开或折叠树节点；在向导的选项行上则切换步骤。`Alt+←` / `Alt+→` 可在任意位置切换
+  聚焦的 select 或行内 segment、展开或折叠树节点；在向导的选项行上则切换步骤。`[` / `]` 可在非文本输入态下切换
   tab；向导向前切换时会校验离开的步骤。
 - 移动不循环，disabled item 不可聚焦。single list 用 `Enter` 激活，multiple list
   用 `Space` 切换、`Enter` 确认，action 用 `Enter` 或 `Space`。
 - Escape 每次只退一层，所有 surface 一致：先取消打开的选择器，再结束文本编辑
   （草稿保留），再结束进行中的搜索（query 保留），有 `backId` 的页面返回上一页，
   再把焦点还给 surface 的第一个控件（`Esc back`），最后关闭 surface。tab 条不是退出途中的一站。Ctrl+C 请求同样的关闭。
-- 待确认时提示切换为 `Enter confirm · Esc cancel`；只读 scroll 可聚焦，支持方向键、
-  Page、Home 与 End，并可用 Ctrl+E 展开到整个框。
+- 待确认时提示切换为 `Enter confirm · Esc cancel`；只读 scroll 可聚焦，支持方向键（与 `j`/`k`）、
+  Page、Home 与 End，并可用 `z` 展开到整个框。
 
 该行只在当前 plugin pane 获得焦点或 capturing overlay 打开时显示，并且只列出当前状态下
 有效的键。只要 Escape 有作用就一定显示；被动 pane 和 non-capturing overlay 不会显示伪操作。
@@ -1697,16 +1697,15 @@ export function apply(ctx: Context): void {
 `set(node)` 发布面板；`onEvent`、`load`、`refresh`、`loadMore` 与其他 pane 相同，面板里的动作只会到达它所在视图的
 `onEvent`。没有 summary 的视图不出现在状态栏；有 summary 但尚无面板的视图显示在行中，但不能进入。面板在状态栏下方打开，
 最多占终端行数的三分之一（至少四行）；视图多于一个时，提示行会写出 `←/→ items`。固定长度的面板用
-`ui.scroll(…, { expandable: false, more: true })`：没有 `Ctrl+E`，最后一行统计下方还有多少行（`↓ 6 more`）；列表行可以用 `cells` 与其他行的各列对齐。
+`ui.scroll(…, { expandable: false, more: true })`：没有 `z` 展开，最后一行统计下方还有多少行（`↓ 6 more`）；列表行可以用 `cells` 与其他行的各列对齐。
 
 | 键 | 效果 |
 | --- | --- |
-| 空提示符处 `Alt+↓` 或 `F5` | 进入第一个视图 |
-| `F6` / `Shift+F6` | 先进入视图，再依次进入可交互的 pane；越过两端回到提示符 |
-| `←` / `→` | 切换条目（正在编辑的字段保留方向键） |
+| 空提示符处 `↓` | 进入第一个视图（或无视图时循环交互 pane） |
+| `←` / `→` 或 `[` / `]` | 切换条目（正在编辑的字段保留方向键） |
 | `Esc` | 面板退出自己的各层后回到提示符 |
 
-它们是命名动作 `ui.focus-next`、`ui.left`/`ui.right` 与 `ui.cancel`，重绑定会同时移动这些键及其提示。可运行的视图见
+它们是命名动作 `ui.move-down`、`ui.left`/`ui.right`、`ui.tab-prev`/`ui.tab-next` 与 `ui.cancel`，重绑定会同时移动这些键及其提示。可运行的视图见
 [`ui-gallery`](https://github.com/Ephemeral-AI-Lab/mayfly/tree/main/examples/ui-gallery) 示例。
 
 ## 模式（Patterns）

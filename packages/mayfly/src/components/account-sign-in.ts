@@ -128,8 +128,8 @@ export function signInBody(facts: SignInFacts, labels: SignInLabels, ids: SignIn
     ...countdown,
     ...facts.callbackPort === undefined ? [] : [ui.spacer(), callback(true)],
     keys([
-      { id: ids.copy, label: labels.copyLink, key: 'alt+c' },
-      { id: ids.restart, label: labels.newLink, key: 'ctrl+r' },
+      { id: ids.copy, label: labels.copyLink, semantic: 'copy' },
+      { id: ids.restart, label: labels.newLink, semantic: 'refresh' },
       ...facts.callbackPort === undefined ? [] : [{ id: ids.deliver, label: labels.deliver, submit: true }],
     ]),
   ])

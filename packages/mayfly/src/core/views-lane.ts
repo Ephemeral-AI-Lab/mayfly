@@ -10,7 +10,7 @@
  */
 import { equalPaneSummary, type MayflyStatusEntry, type MayflyStatusNode } from '@ephemeral-ai/mayfly-ui'
 import { interpolateLocaleMessage, type MayflyTranslate } from '../frontend/locale.ts'
-import { displayKey, keyActionKeys, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT } from './key-actions.ts'
+import { displayKey, keyActionKeys, ACTION_NEXT_TAB, ACTION_PREV_TAB, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT } from './key-actions.ts'
 import { matchesKeyAction } from './key-matching.ts'
 import type { MayflyGlyphMode } from './glyphs.ts'
 import { renderOverflowRow } from './ui-patterns.ts'
@@ -387,14 +387,14 @@ export class ViewsLane implements MayflyViewsSource {
     return tallest
   }
 
-  /** The component's key route: `←/→` switch views unless the panel owns horizontal arrows; every other key is the panel's. */
+  /** The component's key route: `←/→` and `[/]` switch views unless the panel owns horizontal arrows; every other key is the panel's. */
   handleInput(data: string): void {
     const active = this.entered ? this.activeView() : undefined
     if (active === undefined) return
     const keymap = this.host?.keymap
     if (!this.blocksSwitch(active)) {
-      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_LEFT)) { this.switchView(-1); return }
-      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_RIGHT)) { this.switchView(1); return }
+      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_LEFT) || matchesKeyAction(keymap, data, ACTION_PREV_TAB)) { this.switchView(-1); return }
+      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_RIGHT) || matchesKeyAction(keymap, data, ACTION_NEXT_TAB)) { this.switchView(1); return }
     }
     active.focusTarget!.handleInput?.(data)
   }
