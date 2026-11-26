@@ -211,4 +211,13 @@ describe('TranscriptView', () => {
     expect(keys?.kind).toBe('actions')
     expect(streamTarget(keys!)).toBeUndefined()
   })
+
+  it('draws a quiet rating mark under a rated assistant answer and none when unrated', () => {
+    const pos: StreamRow = { kind: 'answer', id: 'a1', text: 'good', messageId: 'm1', feedback: 'positive' }
+    const neg: StreamRow = { kind: 'answer', id: 'a2', text: 'bad', messageId: 'm2', feedback: 'negative' }
+    const items = itemsOf(facts([turn('turn:1', [pos, neg])]))
+    expect(items.map(item => item.id)).toEqual(['a1', 'a1.feedback', 'a2.gap', 'a2', 'a2.feedback'])
+    expect(items[1]!.labelSpans).toEqual([{ text: '  ▲', tone: 'success' }])
+    expect(items[4]!.labelSpans).toEqual([{ text: '  ▼', tone: 'warning' }])
+  })
 })

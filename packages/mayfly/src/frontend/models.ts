@@ -17,7 +17,14 @@ interface TranscriptEntryBase {
   readonly renderRevision?: string
 }
 interface TranscriptUserModel extends TranscriptEntryBase { readonly kind: 'transcript-user'; readonly text: string; readonly attachments: readonly TranscriptAttachmentModel[] }
-interface TranscriptAssistantModel extends TranscriptEntryBase { readonly kind: 'transcript-assistant'; readonly step: number; readonly text: string; readonly streaming: boolean }
+interface TranscriptAssistantModel extends TranscriptEntryBase {
+  readonly kind: 'transcript-assistant'
+  readonly step: number
+  readonly text: string
+  readonly streaming: boolean
+  /** Durable id of the finalized assistant message, which message feedback addresses; absent while streaming. */
+  readonly messageId?: string | undefined
+}
 interface TranscriptThinkingModel extends TranscriptEntryBase {
   readonly kind: 'transcript-thinking'
   readonly step: number

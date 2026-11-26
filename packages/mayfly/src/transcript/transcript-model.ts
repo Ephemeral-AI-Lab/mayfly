@@ -10,7 +10,7 @@
 import type { MayflyUiEvent, MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { latestTurnOf, queuedIdOf, STREAM, streamTarget, TranscriptStream, type StreamRow, type TranscriptViewFacts } from '../components/transcript-view.ts'
 import {
-  ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_STREAM_BOTTOM, ACTION_STREAM_COPY_RAW, ACTION_STREAM_FIND_DOWN,
+  ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_STREAM_BOTTOM, ACTION_STREAM_COPY_RAW, ACTION_STREAM_FEEDBACK, ACTION_STREAM_FIND_DOWN,
   ACTION_STREAM_FIND_UP, ACTION_STREAM_LEAVE, ACTION_STREAM_MATCH_AGAIN, ACTION_STREAM_MATCH_BACK,
   ACTION_STREAM_NEXT_TURN, ACTION_STREAM_PREV_TURN, ACTION_STREAM_QUEUED_CANCEL, ACTION_STREAM_QUEUED_EDIT,
   ACTION_STREAM_QUEUED_STEER, ACTION_STREAM_QUEUED_UNDO, ACTION_STREAM_TOP,
@@ -58,7 +58,7 @@ export interface TranscriptControllerOptions {
   /** The clock a call that is in flight keeps its time by; absent, the stream's time only moves when it is published. */
   readonly tick?: TickSource
   /** The selected Agent's context window and occupancy and the marks around each recent compaction; read on every publish. */
-  readonly context?: () => { readonly marks?: readonly CompactionMark[] | undefined, readonly window?: number | undefined, readonly tokens?: number | undefined, readonly approvals?: readonly ApprovalMark[] | undefined, readonly children?: SpawnedChildren | undefined, readonly cwd?: string | undefined } | undefined
+  readonly context?: () => { readonly marks?: readonly CompactionMark[] | undefined, readonly window?: number | undefined, readonly tokens?: number | undefined, readonly approvals?: readonly ApprovalMark[] | undefined, readonly children?: SpawnedChildren | undefined, readonly cwd?: string | undefined, readonly feedback?: ReadonlyMap<string, 'positive' | 'negative'> | undefined } | undefined
   /** Where the references of the images the stream shows are kept for the byte loader. */
   readonly imageRefs?: Map<string, { readonly attachmentId: string, readonly mediaType: string }>
   /** What `c` and `Ctrl+G` do with the row under the cursor. */
@@ -113,6 +113,8 @@ export interface StreamRowActions {
   open(text: string): void
   /** Do something to a queued message (`id`) the cursor stands on; `undo` takes the last cancelled one back and has no id. */
   queued(action: MayflyQueuedAction, id: string | undefined): void
+  /** Rate the finalized assistant message (`messageId`) the cursor stands on; absent, the stream offers no feedback key. */
+  feedback?(messageId: string): void
 }
 
 /** How one retained view differs from the default. */
@@ -761,7 +763,7 @@ export class TranscriptController {
     return result
   }
 
-  private compactionInputs(): { readonly compactions?: readonly CompactionMark[], readonly contextWindow?: number, readonly contextTokens?: number, readonly approvals?: readonly ApprovalMark[], readonly children?: SpawnedChildren, readonly cwd?: string } {
+  private compactionInputs(): { readonly compactions?: readonly CompactionMark[], readonly contextWindow?: number, readonly contextTokens?: number, readonly approvals?: readonly ApprovalMark[], readonly children?: SpawnedChildren, readonly cwd?: string, readonly feedback?: ReadonlyMap<string, 'positive' | 'negative'> } {
     const context = this.options.context?.()
     if (context === undefined) return {}
     return {
@@ -771,6 +773,7 @@ export class TranscriptController {
       ...context.approvals === undefined ? {} : { approvals: context.approvals },
       ...context.children === undefined ? {} : { children: context.children },
       ...context.cwd === undefined ? {} : { cwd: context.cwd },
+      ...context.feedback === undefined ? {} : { feedback: context.feedback },
     }
   }
 
@@ -824,6 +827,7 @@ export class TranscriptController {
     } else if (this.search === undefined && this.canUndoCancel) {
       bind(ACTION_STREAM_QUEUED_UNDO, ['u'], STREAM.queuedUndo)
     }
+    if (this.search === undefined && this.row === 'assistant') bind(ACTION_STREAM_FEEDBACK, ['f'], STREAM.feedback)
     if (this.search?.phase === 'select') {
       bind(ACTION_MOVE_UP, ['up'], STREAM.matchPrev)
       bind(ACTION_MOVE_DOWN, ['down'], STREAM.matchNext)
@@ -918,6 +922,14 @@ export class TranscriptController {
     else if (actionId === STREAM.top) this.jumpEdge('top')
     else if (actionId === STREAM.bottom) this.jumpEdge('bottom')
     else if (actionId === STREAM.leave) { if (this.search === undefined) this.slot?.release(); else this.endSearch() }
+    else if (actionId === STREAM.feedback) this.feedbackKey()
+  }
+
+  /** `f` on a finalized assistant answer: hand its durable message id to the feedback action. */
+  private feedbackKey(): void {
+    const cursor = this.slot?.cursor(STREAM.list)
+    const messageId = cursor === undefined ? undefined : this.activeView()?.facts.assistantMessageIdOf(cursor)
+    if (messageId !== undefined) this.options.rows?.feedback?.(messageId)
   }
 
   /** Jump the stream cursor to the previous or next turn's opening row. */
@@ -1008,7 +1020,9 @@ export class TranscriptController {
     const id = itemId === undefined ? undefined : queuedIdOf(itemId)
     const facts = this.active === undefined ? undefined : this.views.get(this.active)?.facts
     const lane = id === undefined ? undefined : facts?.queuedLane(id)
-    const row: MayflyFocusRow = lane === undefined ? undefined : lane === 'step' ? 'steering' : 'queued'
+    // A finalized answer has feedback keys of its own, offered only when something can take the rating.
+    const answer = lane === undefined && itemId !== undefined && this.options.rows?.feedback !== undefined && facts?.assistantMessageIdOf(itemId) !== undefined
+    const row: MayflyFocusRow = lane === undefined ? answer ? 'assistant' : undefined : lane === 'step' ? 'steering' : 'queued'
     if (row === this.row) return
     this.row = row
     this.syncKeys()

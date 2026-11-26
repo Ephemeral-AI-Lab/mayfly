@@ -97,6 +97,8 @@ export interface StreamInputs {
   readonly contextTokens?: number
   /** Where each image attachment's reference is kept for the byte loader, by attachment id. */
   readonly imageRefs?: Map<string, { readonly attachmentId: string, readonly mediaType: string }>
+  /** The rating the user gave each finalized assistant message, by message id. */
+  readonly feedback?: ReadonlyMap<string, 'positive' | 'negative'>
 }
 
 /** The sanitized text of an entry, kept by the entry's identity: a settled answer is sanitized once, not on every publish. */
@@ -257,6 +259,16 @@ export class StreamFacts {
    */
   queuedLane(id: string): 'turn' | 'step' | undefined {
     return this.queued.get(id)?.lane
+  }
+
+  /**
+   * The durable message id of the finalized assistant answer an item draws, for feedback on it.
+   * @param itemId - the answer row's id, or its feedback mark's id.
+   * @returns the message id, or `undefined` for any other row and for an answer still being written.
+   */
+  assistantMessageIdOf(itemId: string): string | undefined {
+    const row = this.rows.get(itemId) ?? (itemId.endsWith('.feedback') ? this.rows.get(itemId.slice(0, -'.feedback'.length)) : undefined)
+    return row?.kind === 'answer' ? row.messageId : undefined
   }
 
   private intern(row: StreamRow, kept: Map<string, StreamRow>): StreamRow {
@@ -750,7 +762,13 @@ function entryRow(item: EntryItem, entry: Exclude<TranscriptEntryModel, ToolEntr
     case 'transcript-assistant': {
       if (entry.text.trim() === '') return undefined
       // The Markdown body paints the unit an append reached, so a long live answer costs what its tail does.
-      return { kind: 'answer', id: entry.id, text: sanitizedOf(entry) }
+      // Only a finalized answer has a durable message id, and so only it can carry feedback.
+      const messageId = entry.streaming ? undefined : entry.messageId
+      const rating = messageId === undefined ? undefined : inputs.feedback?.get(messageId)
+      return {
+        kind: 'answer', id: entry.id, text: sanitizedOf(entry),
+        ...messageId === undefined ? {} : { messageId }, ...rating === undefined ? {} : { feedback: rating },
+      }
     }
     case 'transcript-thinking': {
       if (entry.text.trim() === '') return undefined

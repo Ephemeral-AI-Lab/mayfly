@@ -152,6 +152,7 @@ export const ACTIVITY_LOCALE = identityCatalog({
   '[/] turn': '[/] 轮次',
   '↑/↓ or n/N match': '↑/↓ 或 n/N 切换匹配',
   'e edit': 'e 编辑',
+  'f feedback': 'f 反馈',
   's send now': 's 立即发送',
   'x cancel': 'x 取消',
   'Enter expand': 'Enter 展开',

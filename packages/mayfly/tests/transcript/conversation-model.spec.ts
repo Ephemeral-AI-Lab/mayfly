@@ -869,4 +869,13 @@ describe('group render revisions and absent turns', () => {
     const bare = { entries: [], streaming: false, settledSteps: [] } as unknown as ConversationProjection
     expect(conversationTranscriptModel(bare, readSource()).turns).toEqual([])
   })
+
+  it('copies durable messageId onto finalized assistant entries and omits it when absent', () => {
+    const mapped = conversationTranscriptModel(projection([
+      { kind: 'assistant', id: 'a1', seq: 1, updatedSeq: 1, turn: 1, step: 0, text: 'hi', streaming: false, messageId: 'msg-1' },
+      { kind: 'assistant', id: 'a2', seq: 2, updatedSeq: 2, turn: 2, step: 0, text: 'draft', streaming: true },
+    ]), readSource())
+    expect(mapped.entries[0]).toMatchObject({ kind: 'transcript-assistant', messageId: 'msg-1' })
+    expect(mapped.entries[1]).not.toHaveProperty('messageId')
+  })
 })

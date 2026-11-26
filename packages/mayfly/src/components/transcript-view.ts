@@ -45,7 +45,13 @@ export type StreamRow =
     readonly open: boolean
   }
   /** The model's answer, as Markdown source. */
-  | { readonly kind: 'answer', readonly id: string, readonly text: string }
+  | {
+    readonly kind: 'answer', readonly id: string, readonly text: string
+    /** The finalized message's durable id, which feedback addresses. */
+    readonly messageId?: string
+    /** The feedback the user gave this answer, shown as a quiet mark under it. */
+    readonly feedback?: 'positive' | 'negative'
+  }
   /**
    * The model's reasoning: a header (`Thinking`, with how long it took once settled; a breathing dot while `pending`) and its
    * `rows` by tier: the last ones under an `earlier` row while it is written, the first ones above a `more` row once it is done.
@@ -214,7 +220,11 @@ function rowParts(row: Exclude<StreamRow, { readonly kind: 'tools' }>): readonly
         })),
       ]
     // One item holds the whole answer: its Markdown body lays out the blocks and wraps under the `●` that leads it.
-    case 'answer': return [{ id: row.id, label: '', body: ui.markdown(row.text), bodyAlways: true, bodyLead: [span('● ')] }]
+    case 'answer': return [
+      { id: row.id, label: '', body: ui.markdown(row.text), bodyAlways: true, bodyLead: [span('● ')] },
+      // A rated answer keeps a quiet mark of the rating under it: ▲ for a good one, ▼ for one with a problem.
+      ...(row.feedback === undefined ? [] : [line(`${row.id}.feedback`, [span(row.feedback === 'positive' ? '  ▲' : '  ▼', row.feedback === 'positive' ? 'success' : 'warning')])]),
+    ]
     // The reasoning is a header row and its rows under it (as many as the tier shows), aligned under the label.
     case 'reasoning': return [
       // Still thinking: a breathing dot; done: the `✻` with the duration. Then its rows.
@@ -382,7 +392,7 @@ export const STREAM = Object.freeze({
   list: 'stream', keys: 'stream.keys', copy: 'copy', copyRaw: 'copy-raw', open: 'open',
   queuedEdit: 'queued-edit', queuedSteer: 'queued-steer', queuedCancel: 'queued-cancel', queuedUndo: 'queued-undo',
   findDown: 'find-down', findUp: 'find-up', matchPrev: 'match-prev', matchNext: 'match-next', matchAgain: 'match-again', matchBack: 'match-back',
-  prevTurn: 'prev-turn', nextTurn: 'next-turn', top: 'top', bottom: 'bottom', leave: 'leave',
+  prevTurn: 'prev-turn', nextTurn: 'next-turn', top: 'top', bottom: 'bottom', leave: 'leave', feedback: 'feedback',
 })
 
 /** Where the stream's cursor is sent from outside: the newest row when the reader moves focus up into the stream. */

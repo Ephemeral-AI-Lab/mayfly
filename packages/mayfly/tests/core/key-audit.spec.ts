@@ -104,6 +104,7 @@ describe('default keys', () => {
       ['/', ['ui.filter', 'mayfly.stream.find-down']],
       ['[', ['ui.tab-prev', 'mayfly.stream.prev-turn']],
       [']', ['ui.tab-next', 'mayfly.stream.next-turn']],
+      ['f', ['ui.search', 'mayfly.stream.feedback']],
       ['s', ['ui.save', 'mayfly.stream.queued-steer']],
       ['shift+tab', ['ui.prev-group', 'mayfly.interaction.cycle-mode']],
       ['tab', ['ui.next-group', 'mayfly.interaction.queue']],

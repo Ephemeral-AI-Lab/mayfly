@@ -166,7 +166,7 @@ export interface MayflyOverlayHandle {
 export type MayflyFocusMode = 'prompt' | 'conversation' | 'view' | 'search' | 'search-select'
 
 /** What the stream's cursor stands on that has keys of its own: a message waiting for the next turn, or one steering the running turn. */
-export type MayflyFocusRow = 'queued' | 'steering' | undefined
+export type MayflyFocusRow = 'queued' | 'steering' | 'assistant' | undefined
 
 /** What `e`, `s`, `d`, and `u` ask of a queued message of the stream. */
 export type MayflyQueuedAction = 'edit' | 'steer' | 'cancel' | 'undo'

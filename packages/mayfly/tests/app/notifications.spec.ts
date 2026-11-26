@@ -185,6 +185,8 @@ describe('Remote notification row', () => {
     expect(test.node()).toContain('x cancel')
     test.ctx.emit('mayfly/focus-row-changed', 'steering')
     expect(test.node()).not.toContain('s send now')
+    test.ctx.emit('mayfly/focus-row-changed', 'assistant')
+    expect(test.node()).toContain('f feedback')
     test.ctx.emit('mayfly/focus-mode-changed', 'search-select')
     expect(test.node()).toContain('Esc end search')
     test.ctx.emit('mayfly/focus-mode-changed', 'prompt')

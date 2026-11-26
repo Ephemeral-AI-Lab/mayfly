@@ -61,6 +61,7 @@ export const ACTION_STREAM_QUEUED_EDIT = 'mayfly.stream.queued-edit'
 export const ACTION_STREAM_QUEUED_STEER = 'mayfly.stream.queued-steer'
 export const ACTION_STREAM_QUEUED_CANCEL = 'mayfly.stream.queued-cancel'
 export const ACTION_STREAM_QUEUED_UNDO = 'mayfly.stream.queued-undo'
+export const ACTION_STREAM_FEEDBACK = 'mayfly.stream.feedback'
 
 /**
  * Default keys of the core actions in pi-tui key ids: prefix-less, zero Alt and zero F-key defaults,
@@ -116,6 +117,7 @@ export const DEFAULT_ACTION_KEYS: Readonly<Record<string, readonly string[]>> = 
   [ACTION_STREAM_QUEUED_STEER]: ['s'],
   [ACTION_STREAM_QUEUED_CANCEL]: ['x'],
   [ACTION_STREAM_QUEUED_UNDO]: ['u'],
+  [ACTION_STREAM_FEEDBACK]: ['f'],
 })
 
 const DISPLAY_KEY_BY_ID: Readonly<Record<string, string>> = {
