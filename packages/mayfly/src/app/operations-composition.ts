@@ -22,6 +22,7 @@ import { mountRemoteMarketplace } from './operations/plugin-marketplace.ts'
 import { mountRemotePresetOperations } from './operations/presets.ts'
 import { mountRemoteProviderOperations } from './operations/providers.ts'
 import { mountRemoteStatsOperations } from './operations/stats.ts'
+import { mountRemoteTeamOperations } from './operations/team.ts'
 import { mountRemoteTitleOperations } from './operations/title.ts'
 import { mountRemoteTraceOperations } from './operations/trace.ts'
 import { mountRemoteUpdate } from './operations/update.ts'
@@ -70,6 +71,7 @@ export interface RemoteOperationsCompositionHandle {
 
 const MOUNTS = [
   mountRemoteAgentsOperations,
+  mountRemoteTeamOperations,
   mountRemoteBtwOperations,
   mountRemoteRetractOperations,
   mountRemoteExportOperations,

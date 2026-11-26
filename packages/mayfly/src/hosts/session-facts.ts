@@ -5,6 +5,7 @@
 import type {
   SessionBinding, SessionProjectionMap, SessionSnapshot,
 } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-agent-team/types'
 import type { SessionRef } from '../client/types.ts'
 
 /** Selected Session identity and its catalog directory fallback. */
@@ -34,6 +35,7 @@ export const REMOTE_SESSION_PROJECTION_KEYS = [
   'subagent',
   'subagentCatalog',
   'subagentTiming',
+  'agentTeam',
   'userQuestions',
   'mayflyConversation',
   'mayflyRetraction',

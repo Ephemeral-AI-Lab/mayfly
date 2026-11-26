@@ -68,11 +68,15 @@ const translate = vi.fn((key: string, params?: Readonly<Record<string, string | 
 
 interface FixtureOptions {
   readonly access?: 'interactive' | 'resumable' | 'readonly'
+  readonly kind?: 'primary' | 'subagent' | 'btw'
+  readonly origin?: 'subagent'
   readonly catalog?: ModelCatalog
   readonly details?: RemoteModelCatalogDetails
   readonly current?: boolean
   readonly attached?: boolean
   readonly projection?: unknown
+  readonly agentTeam?: unknown
+  readonly subagent?: unknown
   readonly defaultSelection?: ModelSelection
   readonly withDefaultModel?: boolean
   readonly withSource?: boolean
@@ -93,6 +97,7 @@ function fixture(options: FixtureOptions = {}) {
       ),
     },
   }))
+  const setEnabled = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ ok: true, value: undefined }))
   const listeners = new Set<() => void>()
   const snapshot = (): unknown => options.projection ?? { next: { provider: 'deepseek', model: 'chat' } }
   const projection = {
@@ -102,14 +107,34 @@ function fixture(options: FixtureOptions = {}) {
       return () => { listeners.delete(listener) }
     }),
   }
-  const faceOf = vi.fn(() => projection)
+  const extraProjection = (initial: unknown) => {
+    let value = initial
+    const subs = new Set<() => void>()
+    return {
+      getSnapshot: vi.fn(() => value),
+      subscribe: vi.fn((listener: () => void) => { subs.add(listener); return () => { subs.delete(listener) } }),
+      set: (next: unknown) => { value = next; for (const listener of subs) listener() },
+      subs,
+    }
+  }
+  const agentTeam = extraProjection(options.agentTeam ?? { enabled: false, tasks: [] })
+  const subagent = extraProjection(options.subagent ?? null)
+  const faceOf = vi.fn((key?: string) => key === 'agentTeam' ? agentTeam : key === 'subagent' ? subagent : projection)
   const binding = { session: { projections: { faceOf } } }
+  const sessions = options.origin === undefined ? undefined : {
+    list: { getSnapshot: () => ({ byId: { [ref.sessionId]: { origin: options.origin } } }) },
+  }
   const client = {
     key: HostKey('local'),
-    remote: { session: { modelCatalog, selectModel } },
+    ...sessions === undefined ? {} : { sessions },
+    remote: { session: { modelCatalog, selectModel }, agentTeams: { setEnabled } },
   } as unknown as HostClient
   const attached = options.attached ?? true
-  const current = vi.fn(() => (options.current === false ? undefined : { ref, client, binding, ...options.access === undefined ? {} : { access: options.access } }))
+  const current = vi.fn(() => (options.current === false ? undefined : {
+    ref, client, binding,
+    ...options.access === undefined ? {} : { access: options.access },
+    ...options.kind === undefined ? {} : { kind: options.kind },
+  }))
   const hosts = {
     current,
     list: vi.fn(() => (attached ? [client] : [])),
@@ -156,8 +181,8 @@ function fixture(options: FixtureOptions = {}) {
   const render = (index = 0): string => JSON.stringify(browser(index).view())
   const act = async (event: Record<string, unknown>, index = 0, signal = new AbortController().signal) => await browser(index).action!(event as unknown as MayflyUiActionEvent, { signal, report: vi.fn() } as unknown as MayflyUiEventContext)
   return {
-    context, controller, client, ref, binding, projection, faceOf, listeners,
-    modelCatalog, selectModel, hosts, current, notice, source, defaultModel,
+    context, controller, client, ref, binding, projection, agentTeam, subagent, faceOf, listeners,
+    modelCatalog, selectModel, setEnabled, hosts, current, notice, source, defaultModel,
     overlays, opened, browser, render, act, catalogObserved, focus,
   }
 }
@@ -871,5 +896,88 @@ describe('reference Alt+M provider cycle', () => {
     await test.controller.cycle()
     expect(test.selectModel).not.toHaveBeenCalled()
     expect(test.notice.set).not.toHaveBeenCalled()
+  })
+})
+
+describe('RemoteModelsController root-only Agent Team toggle', () => {
+  it('shows the toggle only on writable root sessions and never optimistically flips state', async () => {
+    for (const hidden of [
+      { current: false },
+      { access: 'readonly' as const },
+      { kind: 'subagent' as const },
+      { kind: 'btw' as const },
+      { subagent: { mode: 'continuable', label: 'worker', seq: 1 } },
+      { origin: 'subagent' as const },
+    ]) {
+      const test = fixture(hidden)
+      await test.controller.open()
+      expect(test.render()).not.toContain('team-toggle')
+      test.controller.dispose()
+    }
+
+    const root = fixture({ agentTeam: { enabled: false, tasks: [] }, projection: { next: selection('deepseek', 'chat'), lastUsed: null } })
+    await root.controller.open()
+    expect(root.render()).toContain('team-toggle')
+    expect(root.render()).toContain('Agent teamwork: off')
+    expect(root.render()).not.toContain('Disable agent teamwork?')
+
+    expect(await root.act({ kind: 'activate', actionId: 'team-toggle' })).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Agent teamwork enabled' },
+    })
+    expect(root.setEnabled).toHaveBeenCalledWith(root.ref.sessionId, true, expect.any(AbortSignal))
+    // Never optimistically flips before the projection updates
+    expect(root.render()).toContain('Agent teamwork: off')
+
+    root.agentTeam.set({ enabled: true, tasks: [] })
+    expect(root.render()).toContain('Agent teamwork: on')
+    expect(root.render()).not.toContain('Disable agent teamwork?')
+
+    // Once lastUsed is present, disabling attaches the shared Web-parity MayflyConfirmation
+    root.projection.getSnapshot.mockReturnValue({ next: selection('deepseek', 'chat'), lastUsed: selection('deepseek', 'chat') })
+    for (const listener of root.listeners) listener()
+    expect(root.render()).toContain('Disable agent teamwork?')
+
+    expect(await root.act({ kind: 'activate', actionId: 'team-toggle' })).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Agent teamwork disabled' },
+    })
+    expect(root.setEnabled).toHaveBeenLastCalledWith(root.ref.sessionId, false, expect.any(AbortSignal))
+
+    root.controller.dispose()
+    expect(root.agentTeam.subs.size).toBe(0)
+    expect(root.subagent.subs.size).toBe(0)
+  })
+
+  it('refuses a forged non-root toggle, handles RPC errors, and drops late or cancelled toggle replies', async () => {
+    const test = fixture({ agentTeam: { enabled: true, tasks: [] } })
+    await test.controller.open()
+    test.subagent.set({ mode: 'one-shot', seq: 1 })
+    expect(await test.act({ kind: 'activate', actionId: 'team-toggle' })).toEqual({
+      kind: 'failed',
+      message: 'Team mode can only be configured on a root session',
+    })
+    expect(test.setEnabled).not.toHaveBeenCalled()
+
+    test.subagent.set(null)
+    test.setEnabled.mockRejectedValueOnce(new Error('team write refused'))
+    expect(await test.act({ kind: 'activate', actionId: 'team-toggle' })).toEqual({
+      kind: 'failed',
+      message: 'team write refused',
+    })
+
+    const cancelled = new AbortController()
+    cancelled.abort()
+    expect(await test.act({ kind: 'activate', actionId: 'team-toggle' }, 0, cancelled.signal)).toEqual({
+      kind: 'cancelled',
+      dismiss: true,
+    })
+
+    const pending = Promise.withResolvers<unknown>()
+    test.setEnabled.mockReturnValueOnce(pending.promise)
+    const toggled = test.act({ kind: 'activate', actionId: 'team-toggle' })
+    test.controller.dispose()
+    pending.reject(new Error('late error'))
+    expect(await toggled).toEqual({ kind: 'cancelled', dismiss: true })
   })
 })

@@ -24,3 +24,36 @@ it('keeps an unknown or retired native default unselected instead of inventing a
   expect(retired?.segment).toMatchObject({ selectedId: 'high' })
   expect(retired?.segment).not.toHaveProperty('inheritedId')
 })
+
+it('renders the root-only team toggle badge and footer action with optional disable confirmation', () => {
+  const withConfirm = ModelPicker({
+    title: 'Select a model', description: 'Choose', thinking: 'Thinking', empty: 'No models',
+    refresh: 'Refresh', refreshHint: 'refresh',
+    teamToggle: {
+      enabled: true,
+      label: 'Turn team mode off',
+      hintLabel: 'team mode',
+      badge: 'Agent teamwork: on',
+      confirm: { title: 'Disable agent teamwork?', detail: 'Stop tools', confirmLabel: 'Disable', cancelLabel: 'Cancel' },
+    },
+    rows: [{ id: 'chat', label: 'DeepSeek/Chat', group: 'DeepSeek', current: true }],
+  })
+  expect(withConfirm.badges).toEqual([{ text: 'Agent teamwork: on', tone: 'accent' }])
+  expect(withConfirm.footer).toMatchObject({
+    kind: 'actions',
+    id: 'model-picker-actions',
+    items: [
+      { id: 'refresh', label: 'Refresh', hintLabel: 'refresh' },
+      { id: 'team-toggle', label: 'Turn team mode off', hintLabel: 'team mode', key: 'ctrl+t', confirm: { title: 'Disable agent teamwork?' } },
+    ],
+  })
+
+  const withoutConfirm = ModelPicker({
+    title: 'Select a model', description: 'Choose', thinking: 'Thinking', empty: 'No models',
+    refresh: 'Refresh', refreshHint: 'refresh',
+    teamToggle: { enabled: false, label: 'Turn team mode on', hintLabel: 'team mode', badge: 'Agent teamwork: off' },
+    rows: [],
+  })
+  expect(withoutConfirm.badges).toEqual([{ text: 'Agent teamwork: off', tone: 'muted' }])
+  expect(JSON.stringify(withoutConfirm.footer)).not.toContain('"confirm"')
+})

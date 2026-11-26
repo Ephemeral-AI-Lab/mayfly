@@ -9,7 +9,7 @@
  * @module components/model-picker
  */
 
-import { panel, ui, type MayflyListItem, type MayflySurfaceNode } from '@ephemeral-ai/mayfly-ui'
+import { panel, ui, type MayflyConfirmation, type MayflyListItem, type MayflySurfaceNode } from '@ephemeral-ai/mayfly-ui'
 
 /** The thinking control of one row. */
 interface ModelPickerStrip {
@@ -36,6 +36,15 @@ interface ModelPickerRow {
   readonly strip?: ModelPickerStrip | undefined
 }
 
+/** Root-only Agent Team toggle control shown inside the `/model` picker. */
+interface ModelPickerTeamToggle {
+  readonly enabled: boolean
+  readonly label: string
+  readonly hintLabel: string
+  readonly badge?: string | undefined
+  readonly confirm?: MayflyConfirmation | undefined
+}
+
 /** The facts of one picker. */
 interface ModelPickerFacts {
   readonly title: string
@@ -51,6 +60,8 @@ interface ModelPickerFacts {
   /** The hidden refresh action's label and hint (`Refresh` / `refresh`). */
   readonly refresh: string
   readonly refreshHint: string
+  /** Present only for writable root sessions; omitted elsewhere. */
+  readonly teamToggle?: ModelPickerTeamToggle | undefined
 }
 
 /**
@@ -91,8 +102,10 @@ function rowItem(row: ModelPickerRow, thinking: string): MayflyListItem {
  * @returns the overlay surface around one browse list.
  */
 export function ModelPicker(facts: ModelPickerFacts): MayflySurfaceNode {
+  const { teamToggle } = facts
   return panel({
     title: facts.title, subtitle: facts.description, escapeLabel: 'close',
+    ...teamToggle?.badge === undefined ? {} : { badges: [{ text: teamToggle.badge, tone: teamToggle.enabled ? 'accent' : 'muted' }] },
     body: ui.list({
       id: 'selection', role: 'browse', acceptVerb: 'choose', numbered: 'focus', selectedIds: facts.live === undefined ? [] : [facts.live], filterable: true,
       items: facts.rows.map(row => rowItem(row, facts.thinking)),
@@ -100,7 +113,16 @@ export function ModelPicker(facts: ModelPickerFacts): MayflySurfaceNode {
     }),
     footer: ui.actions({
       id: 'model-picker-actions',
-      items: [{ id: 'refresh', label: facts.refresh, hintLabel: facts.refreshHint }],
+      items: [
+        { id: 'refresh', label: facts.refresh, hintLabel: facts.refreshHint },
+        ...teamToggle === undefined ? [] : [{
+          id: 'team-toggle',
+          label: teamToggle.label,
+          hintLabel: teamToggle.hintLabel,
+          key: 'ctrl+t',
+          ...teamToggle.confirm === undefined ? {} : { confirm: teamToggle.confirm },
+        }],
+      ],
     }),
   })
 }
