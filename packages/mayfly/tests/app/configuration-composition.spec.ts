@@ -52,9 +52,10 @@ describe('Remote configuration composition', () => {
     expect(feature.ioConstructor).toHaveBeenCalledWith(copy)
     expect(feature.hostConstructor).toHaveBeenCalledWith(f.base.hosts, selected)
     expect(feature.create).toHaveBeenCalledWith(f.base, expect.objectContaining({ clientVersion: 'test', settingsEdit: edit, catalogObserved: observed }))
-    expect(f.registerKey).not.toHaveBeenCalled()
+    const key = f.registerKey.mock.calls[0]![0]
+    expect(key[0]!.id).toBe('mayfly.interaction.cycle-model'); key[0]!.handler(); expect(feature.models.cycle).toHaveBeenCalledOnce()
     f.handle.dispose(); f.handle.dispose()
-    expect(f.commands.list()).toEqual([]); expect(feature.dispose).toHaveBeenCalledOnce(); expect(feature.ioDispose).toHaveBeenCalledOnce()
+    expect(f.commands.list()).toEqual([]); expect(f.offKey).toHaveBeenCalledOnce(); expect(feature.dispose).toHaveBeenCalledOnce(); expect(feature.ioDispose).toHaveBeenCalledOnce()
   })
 
   it('routes model and effort aliases without changing raw native selections and works without a keymap', async () => {

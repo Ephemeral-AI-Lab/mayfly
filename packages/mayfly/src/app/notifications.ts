@@ -23,13 +23,13 @@ export interface RemoteNotificationPresentation {
   readonly sessionId?: string | undefined
   readonly running?: boolean | undefined
   readonly quietHints?: 'full' | 'off' | undefined
-  /** Translated /back and /close hints when another conversation is retained. */
+  /** Translated conversation-switch and close key hints when another conversation is retained. */
   readonly toggle?: string | undefined
 }
 
 const HINTS = [
   'Ctrl+X conversation · ↓ views', 'Enter steer · Tab queue · Esc interrupt',
-  'Ctrl+C clear · Ctrl+G editor', 'Shift+Tab plan · ? help',
+  'Ctrl+C clear · Ctrl+G editor', 'Shift+Tab plan · Ctrl+N model · ? help',
 ] as const
 const RANK: Readonly<Record<MayflyFeedbackRecord['severity'], number>> = { info: 0, success: 1, warning: 2, error: 3 }
 type RemoteFocusMode = Parameters<Events['mayfly/focus-mode-changed']>[0]

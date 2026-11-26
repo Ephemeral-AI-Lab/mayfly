@@ -655,6 +655,7 @@ const zh: Readonly<Record<string, string>> = {
   'Expand the focused content to a full-screen view': '将聚焦内容展开为全屏',
   'Return the focused form field to its inherited or default value': '将当前表单字段恢复为继承值或默认值',
   'Edit the draft in your external editor ($VISUAL/$EDITOR)': '在外部编辑器中编辑草稿（$VISUAL/$EDITOR）',
+  'Cycle the session model within the current provider (contextual)': '在当前提供商内循环切换会话模型（上下文相关）',
   'Return to the previous conversation': '返回上一个对话',
   'Close the displayed side conversation': '关闭当前显示的旁支对话',
   'Close': '关闭',

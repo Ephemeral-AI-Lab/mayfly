@@ -45,6 +45,9 @@ export const ACTION_INTERRUPT = 'mayfly.interaction.interrupt'
 export const ACTION_QUEUE = 'mayfly.interaction.queue'
 export const ACTION_BACKSPACE = 'mayfly.interaction.backspace'
 export const ACTION_CYCLE_MODE = 'mayfly.interaction.cycle-mode'
+export const ACTION_CYCLE_MODEL = 'mayfly.interaction.cycle-model'
+export const ACTION_TOGGLE_AGENT_VIEW = 'mayfly.interaction.toggle-agent-view'
+export const ACTION_CLOSE_AGENT_VIEW = 'mayfly.interaction.close-agent-view'
 export const ACTION_FOCUS_STREAM = 'mayfly.focus.stream'
 // Stream browsing actions.
 export const ACTION_STREAM_FIND_DOWN = 'mayfly.stream.find-down'
@@ -102,6 +105,9 @@ export const DEFAULT_ACTION_KEYS: Readonly<Record<string, readonly string[]>> = 
   [ACTION_QUEUE]: ['tab'],
   [ACTION_BACKSPACE]: ['backspace'],
   [ACTION_CYCLE_MODE]: ['shift+tab'],
+  [ACTION_CYCLE_MODEL]: ['ctrl+n'],
+  [ACTION_TOGGLE_AGENT_VIEW]: ['ctrl+p'],
+  [ACTION_CLOSE_AGENT_VIEW]: ['ctrl+l'],
   [ACTION_FOCUS_STREAM]: ['ctrl+x'],
   [ACTION_STREAM_FIND_DOWN]: ['/'],
   [ACTION_STREAM_FIND_UP]: ['?'],

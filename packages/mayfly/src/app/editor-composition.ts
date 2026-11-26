@@ -49,10 +49,6 @@ interface EditorCompositionOptions {
   /** Borrow the exact displayed binding; native SessionFace performs addressed child routing. */
   readonly selection?: () => (RemoteFeatureSelection & { readonly access: 'interactive' | 'resumable' | 'readonly' }) | undefined
   readonly subscribeSelection?: (listener: () => void) => () => void
-  /** Return to the previous retained conversation (`/back`). */
-  readonly sideBack?: () => boolean
-  /** Close the displayed side conversation (`/close`). */
-  readonly sideClose?: () => boolean
   /** Return from a side conversation to the primary conversation (Esc on readonly side view). */
   readonly returnPrimary?: () => void
 }
@@ -118,12 +114,6 @@ export function mountEditorComposition(options: EditorCompositionOptions): Edito
       if (invocation.name === 'paste') {
         await controller.pasteImage()
         return { kind: 'success' }
-      }
-      if (invocation.name === 'back') {
-        return options.sideBack?.() === true ? { kind: 'success' } : { kind: 'error', text: 'no other conversation is open' }
-      }
-      if (invocation.name === 'close') {
-        return options.sideClose?.() === true ? { kind: 'success' } : { kind: 'error', text: 'no side conversation is open' }
       }
       if (!FRONTEND_COMMANDS.some(command => command.name === invocation.name)
         && await options.featureCommands?.execute(invocation.name, invocation.rawInput, invocation.signal) === true) {

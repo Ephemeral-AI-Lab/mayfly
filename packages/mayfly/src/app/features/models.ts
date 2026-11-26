@@ -149,7 +149,7 @@ export class RemoteModelsController extends RemoteFeatureController {
     } finally { operation.dispose() }
   }
 
-  /** Alt+M follows the current provider's advertised order and resets pinned effort. */
+  /** Ctrl+N follows the current provider's advertised order and resets pinned effort. */
   async cycle(): Promise<void> {
     const target = await this.target()
     if (target === undefined) return

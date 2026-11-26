@@ -231,7 +231,7 @@ runtime imports and composition payload.
   archive actions. Listing and detail reads never retain a Session. Child
   conversations use the operations composition's shared presented-view slot;
   readonly native access metadata and BTW history floors accompany bindings.
-  Only displayed and `/back` counterpart views retain native bindings. Listed child
+  Only displayed and `Ctrl+P` counterpart views retain native bindings. Listed child
   and BTW descriptors reacquire through this same owner when displayed again.
   Retained subagent bindings derive live access from passive native
   `session.list` whole summaries: the official Client display catalog omits

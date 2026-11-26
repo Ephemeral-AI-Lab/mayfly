@@ -147,7 +147,7 @@ export const ACTIVITY_LOCALE = identityCatalog({
   'Ctrl+X conversation · ↓ views': 'Ctrl+X 对话流 · ↓ 状态视图',
   'Enter steer · Tab queue · Esc interrupt': 'Enter 引导 · Tab 排队 · Esc 中断',
   'Ctrl+C clear · Ctrl+G editor': 'Ctrl+C 清空 · Ctrl+G 编辑器',
-  'Shift+Tab plan · ? help': 'Shift+Tab 计划 · ? 帮助',
+  'Shift+Tab plan · Ctrl+N model · ? help': 'Shift+Tab 计划 · Ctrl+N 切模型 · ? 帮助',
   '↑/↓ select': '↑/↓ 选择',
   '[/] turn': '[/] 轮次',
   '↑/↓ or n/N match': '↑/↓ 或 n/N 切换匹配',

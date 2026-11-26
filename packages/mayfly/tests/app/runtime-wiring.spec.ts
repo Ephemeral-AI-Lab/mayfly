@@ -217,7 +217,7 @@ vi.mock('../../src/core/index.ts', () => ({ name: 'core', Config: undefined, inj
     register(actions: MayflyKeyAction[]) {
       wiring.keyActions.push(...actions)
       return () => { wiring.keyActions = wiring.keyActions.filter(action => !actions.includes(action)) }
-    }, getKeys: () => ['f7'],
+    }, getKeys: (id: string) => [id === 'mayfly.interaction.close-agent-view' ? 'ctrl+l' : 'ctrl+p'],
   } as never)
   wiring.withdrawTheme = ctx.provide('mayflyTheme', { colors: {} } as never)
   ctx.provide('mayflyUiImages', { provide(provider: typeof wiring.image) { wiring.image = provider; return () => {} } } as never)
@@ -274,17 +274,36 @@ async function start(cwd: string | null = '/local/workspace', sessionId?: string
 const selected = () => wiring.features!.hosts.current!()
 
 describe('standalone Remote runtime wiring', () => {
-  it('routes /back, /close, and readonly Esc return through editor composition callbacks', async () => {
+  it('owns key warnings independently across prompt and Session changes, retires them on Host changes or unload, and routes readonly Esc return', async () => {
+    wiring.onEditorMount = () => {
+      wiring.keyActions.find(action => action.id.endsWith('toggle-agent-view'))!.handler!()
+    }
     await start()
-    expect(wiring.editorOptions!.sideBack!()).toBe(false)
-    wiring.back = true
-    expect(wiring.editorOptions!.sideBack!()).toBe(true)
-    expect(wiring.editorOptions!.sideClose!()).toBe(false)
-    wiring.closeTarget = child
-    expect(wiring.editorOptions!.sideClose!()).toBe(true)
-    expect(wiring.closeChild).toHaveBeenCalledWith(child)
+    expect(wiring.keyNotices.report).toHaveBeenCalledWith('toggle-agent-view', { kind: 'app', targetId: 'agent-view' }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+    const toggle = wiring.keyActions.find(action => action.id.endsWith('toggle-agent-view'))!.handler!
+    wiring.currentSide = child
+    toggle()
+    expect(wiring.keyNotices.report).toHaveBeenLastCalledWith('toggle-agent-view', { kind: 'session', sessionId: child.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+    wiring.currentSide = undefined
+    wiring.ref = undefined
+    toggle()
+    expect(wiring.keyNotices.report).toHaveBeenLastCalledWith('toggle-agent-view', { kind: 'app', targetId: 'agent-view' }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+    for (const listener of wiring.topologies) listener()
+    expect(wiring.keyNotices.clearAll).not.toHaveBeenCalled()
+    wiring.client = { ...client, key: HostKey('other') }
+    for (const listener of wiring.topologies) listener()
+    expect(wiring.keyNotices.clearAll).toHaveBeenCalledOnce()
+    wiring.client = undefined
+    for (const listener of wiring.topologies) listener()
+    expect(wiring.keyNotices.clearAll).toHaveBeenCalledTimes(2)
     wiring.editorOptions!.returnPrimary!()
     expect(wiring.showPrimary).toHaveBeenCalledOnce()
+    wiring.actions!.exit()
+    await running
+    expect(wiring.keyNotices.dispose).toHaveBeenCalledOnce()
+    wiring.keyNotices.report.mockClear()
+    toggle()
+    expect(wiring.keyNotices.report).not.toHaveBeenCalled()
   })
 
   it('rethemes the retained editor before its exact composition owner', async () => {
@@ -474,8 +493,13 @@ describe('standalone Remote runtime wiring', () => {
     expect(selected()).toMatchObject({ ref, binding, client, access: 'interactive', kind: 'primary' })
     expect(wiring.features!.hosts.active!()).toBe(client)
     expect(wiring.features!.hosts.list()).toEqual([client])
-    expect(wiring.keyActions.map(action => action.id)).toContain('mayfly.transcript.toggle-collapse')
-    expect(wiring.keyActions.some(action => action.id === 'mayfly.interaction.cycle-mode')).toBe(false)
+    expect(wiring.keyActions.map(action => action.id)).toEqual(['mayfly.interaction.toggle-agent-view', 'mayfly.interaction.close-agent-view', 'other', 'mayfly.transcript.toggle-collapse'])
+    const key = (id: string) => wiring.keyActions.find(action => action.id.endsWith(id))!.handler!()
+    key('toggle-agent-view')
+    expect(wiring.keyNotices.report).toHaveBeenCalledWith('toggle-agent-view', { kind: 'session', sessionId: ref.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+    wiring.back = true; wiring.keyNotices.report.mockClear(); key('toggle-agent-view'); expect(wiring.keyNotices.report).not.toHaveBeenCalled()
+    key('close-agent-view'); expect(wiring.closeChild).not.toHaveBeenCalled()
+    wiring.closeTarget = child; key('close-agent-view'); expect(wiring.closeChild).toHaveBeenCalledWith(child)
     wiring.side = { ref: child, binding, facts: { kind: 'subagent', access: 'readonly' } }
     expect(selected()).toMatchObject({ ref: child, binding, access: 'readonly', kind: 'subagent' })
     expect(wiring.operations!.primary!()).toEqual({ ref, binding, client })
@@ -514,14 +538,14 @@ describe('standalone Remote runtime wiring', () => {
     expect(wiring.editorState!()).toMatchObject({ view: { kind: 'primary', access: 'interactive' }, quietHints: false })
     wiring.side = { ref: child, binding, facts: { kind: 'btw', access: 'readonly', label: 'Cold leaf' } }
     wiring.navigation = { counterpart: 'primary', close: 'subagent' }
-    expect(wiring.editorState!()).toMatchObject({ view: wiring.side.facts, title: 'Cold leaf', toggle: '/back main · /close detach' })
+    expect(wiring.editorState!()).toMatchObject({ view: wiring.side.facts, title: 'Cold leaf', toggle: 'ctrl+p main · ctrl+l detach' })
     wiring.side = { ...wiring.side, facts: { ...wiring.side.facts, access: 'interactive' } }
     wiring.sideFacts = { ...wiring.defaultFacts, title: 'Native live title' }
     expect(wiring.editorState!()).toMatchObject({ view: wiring.side.facts, title: 'Native live title' })
     wiring.side = { ...wiring.side, facts: { kind: 'subagent', access: 'resumable' } }
     expect(wiring.editorState!()).toMatchObject({ title: 'Native live title' })
     wiring.navigation = { counterpart: 'btw', close: 'btw' }
-    expect(wiring.editorState!()).toMatchObject({ toggle: '/back btw · /close close' })
+    expect(wiring.editorState!()).toMatchObject({ toggle: 'ctrl+p btw · ctrl+l close' })
     wiring.editorOptions!.focusEditor!(); expect(wiring.focus).toHaveBeenCalled()
     wiring.editorOptions!.selection!(); const off = wiring.editorOptions!.subscribeSelection!(vi.fn()); off()
     wiring.editorOptions!.startupKey!('x', 'x'); expect(wiring.handleInput).toHaveBeenCalledWith('x', 'x')

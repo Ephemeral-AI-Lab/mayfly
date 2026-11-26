@@ -22,9 +22,9 @@ export const SPLIT_STARTUP_STEPS = Object.freeze([
 /** The model shortcut cycles through native provider models without consuming editor input. */
 export const SPLIT_MODEL_SHORTCUT_STEPS = Object.freeze([
   { step: 'until', text: 'Ask anything' },
-  { step: 'key', name: 'alt+m' },
+  { step: 'key', name: 'ctrl+n' },
   { step: 'checkpoint', name: 'model-shortcut' },
-  { step: 'type', text: '保留 draft 🪰' }, { step: 'key', name: 'alt+m' },
+  { step: 'type', text: '保留 draft 🪰' }, { step: 'key', name: 'ctrl+n' },
   { step: 'checkpoint', name: 'model-shortcut-draft' },
   { step: 'key', name: 'ctrl+u' }, { step: 'checkpoint', name: 'model-shortcut-cleared' },
 ])

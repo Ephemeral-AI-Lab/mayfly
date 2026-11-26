@@ -23,8 +23,6 @@ export const FRONTEND_COMMANDS: readonly (RemoteCommandDescriptor & Pick<RemoteF
   { name: 'detach', description: 'Detach the current Host without stopping it', scope: 'sessionless', group: 'remote' },
   { name: 'skills', description: 'List available skills (the # prompt invokes one)' },
   { name: 'paste', description: 'Paste a clipboard image into the prompt', scope: 'sessionless' },
-  { name: 'back', description: 'Return to the previous conversation', scope: 'sessionless' },
-  { name: 'close', description: 'Close the displayed side conversation', scope: 'sessionless' },
   { name: 'help', description: 'Show available commands and key bindings', scope: 'sessionless' },
   { name: 'host-status', description: 'Show current Host and Session diagnostics', scope: 'sessionless', group: 'remote' },
   { name: 'context', description: 'Show token usage and the context window' },

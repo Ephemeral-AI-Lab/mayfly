@@ -17,7 +17,7 @@ describe('actual Remote command catalog', () => {
       feature('agent-command', { scope: 'session' }),
     ], [{ name: 'native', description: 'requires an actual Session' }])
     expect(commands.map(command => command.name)).toEqual([
-      'attach', 'back', 'changelog', 'close', 'detach', 'help', 'host', 'host-status',
+      'attach', 'changelog', 'detach', 'help', 'host', 'host-status',
       'init', 'language', 'new', 'paste', 'quit', 'sessions', 'theme', 'version',
     ])
     expect(commands.find(command => command.name === 'theme')).not.toHaveProperty('execute')

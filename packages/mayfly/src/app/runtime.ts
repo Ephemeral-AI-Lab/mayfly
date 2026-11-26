@@ -8,6 +8,7 @@ import * as ThemeDark from '../core/theme-dark.ts'
 import * as Frontend from '../frontend/index.ts'
 import { currentMayflySettings } from '../frontend/settings.ts'
 import { INTERACTION_KEY_ACTIONS } from '../interaction/key-definitions.ts'
+import { displayKey } from '../core/key-actions.ts'
 import { interactionTranslator } from '../interaction/locale.ts'
 import { followPresentationSettings, TranscriptPresentationPolicy } from '../transcript/presentation-policy.ts'
 import { mountTranscriptLocale, observeTranscriptLocale, TRANSCRIPT_LOCALE, transcriptTranslator } from '../transcript/locale.ts'
@@ -92,9 +93,25 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     await ctx.plugin(Frontend)
     await ctx.plugin(ThemeDark)
     await ctx.plugin(Core)
+    const keyNotifications = ctx.mayflyUiInteraction.createNotificationOwner('mayfly.remote.keys')
+    ctx.effect(() => () => { keyNotifications.dispose() })
     let app: RemoteApp | undefined
     ctx.effect(() => ctx.mayflyKeymap.register(INTERACTION_KEY_ACTIONS
-      .filter(action => action.id !== 'mayfly.interaction.cycle-mode')))
+      .filter(action => action.id !== 'mayfly.interaction.cycle-mode' && action.id !== 'mayfly.interaction.cycle-model')
+      .map(action => action.id === 'mayfly.interaction.toggle-agent-view' ? {
+        ...action, handler: () => {
+          if (lifetime.signal.aborted) return
+          if (sideViews?.back() !== true) {
+            const ref = sideViews?.current() ?? app?.registry.current
+            keyNotifications.report('toggle-agent-view', ref === undefined ? { kind: 'app', targetId: 'agent-view' } : { kind: 'session', sessionId: ref.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+          }
+        },
+      } : action.id === 'mayfly.interaction.close-agent-view' ? {
+        ...action, handler: () => {
+          const target = sideViews?.closeTarget()
+          if (target !== undefined) operations?.closeChild(target)
+        },
+      } : action)))
     const screen = ctx.mayflyScreen
     const displayedFacts = () => sideViews?.presentation() ?? conversation!.presentation()
     const displayedSelection = () => {
@@ -285,6 +302,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       const settings = currentMayflySettings(ctx)
       const navigation = sideViews?.navigation()
       const t = interactionTranslator(ctx)
+      const keyHint = (id: string) => ctx.mayflyKeymap.getKeys(id).map(displayKey).join('/')
       return {
         view: side === undefined ? { kind: 'primary', access: 'interactive' } : side.facts,
         title: side !== undefined && side.facts.access !== 'interactive' ? side.facts.label ?? facts.title : facts.title,
@@ -292,7 +310,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
         quietHints: settings.quietHints,
         hostKey: facts.ref?.host,
         sessionId: facts.ref?.sessionId,
-        toggle: navigation === undefined ? undefined : `/back ${t(navigation.counterpart === 'primary' ? 'main' : navigation.counterpart)} · /close ${t(navigation.close === 'subagent' ? 'detach' : 'close')}`,
+        toggle: navigation === undefined ? undefined : `${keyHint('mayfly.interaction.toggle-agent-view')} ${t(navigation.counterpart === 'primary' ? 'main' : navigation.counterpart)} · ${keyHint('mayfly.interaction.close-agent-view')} ${t(navigation.close === 'subagent' ? 'detach' : 'close')}`,
         slashHint: editorComposition?.controller.slashHint(),
       }
     })
@@ -337,6 +355,13 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     apps.push(app)
     const mountedApp = app
     ctx.effect(() => () => { mountedApp.dispose() })
+    let notificationHost = app.activeClient
+    ctx.effect(() => app!.subscribeTopology(() => {
+      const next = app!.activeClient
+      if (next === notificationHost) return
+      notificationHost = next
+      keyNotifications.clearAll()
+    }))
     startup = new RemoteStartupController(ctx, screen, {
       client: () => app?.activeClient,
       current: () => app?.registry.current,
@@ -476,13 +501,6 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       selection: displayedSelection,
       subscribeSelection: listener => sideViews!.subscribe(listener),
       startupKey: (data, text) => startup!.handleInput(data, text),
-      sideBack: () => sideViews?.back() === true,
-      sideClose: () => {
-        const target = sideViews?.closeTarget()
-        if (target === undefined) return false
-        operations?.closeChild(target)
-        return true
-      },
       returnPrimary: () => { sideViews?.showPrimary() },
     })
     status = mountRemoteStatus(ctx, () => ({
