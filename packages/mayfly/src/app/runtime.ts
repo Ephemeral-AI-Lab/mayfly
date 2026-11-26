@@ -210,7 +210,11 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       tick: ctx.mayflyTick,
       focusMode: mode => { if (!lifetime.signal.aborted) ctx.emit('mayfly/focus-mode-changed', mode) },
       focusRow: row => { if (!lifetime.signal.aborted) ctx.emit('mayfly/focus-row-changed', row) },
-      context: () => ({ ...transcriptContext!.snapshot(), feedback: messageFeedback.ratings() }),
+      context: () => {
+        const snapshot = transcriptContext!.snapshot()
+        const ratings = messageFeedback.ratings()
+        return ratings === undefined || ratings.size === 0 ? snapshot : { ...snapshot, feedback: ratings }
+      },
       imageRefs,
       rows: {
         copy: (text, mode) => {

@@ -309,10 +309,12 @@ describe('RemoteMessageFeedbackController', () => {
     const env = await setup()
     cleanups.push(env.ctx)
 
-    // List rejection degrades without throwing
+    // List rejection degrades without throwing or spuriously republishing
     env.fake.list.mockRejectedValueOnce(new Error('offline'))
     env.controller.ratings()
-    await vi.waitFor(() => { expect(env.changed).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => { expect(env.fake.list).toHaveBeenCalledTimes(1) })
+    await Promise.resolve()
+    expect(env.changed).not.toHaveBeenCalled()
 
     // Reconnect bumps generation and starts a fresh load; stale earlier load is ignored
     const staleLoad = Promise.withResolvers<RemoteResult<MessageFeedbackListResult>>()
@@ -323,7 +325,8 @@ describe('RemoteMessageFeedbackController', () => {
     env.fake.list.mockResolvedValueOnce({ ok: false, error: { code: 'unavailable', message: 'no feedback' } as never })
     env.controller.ratings()
     staleLoad.resolve({ ok: true, value: { ok: true, value: { items: [item({ messageId: MessageId('stale') })] } } })
-    await vi.waitFor(() => { expect(env.changed).toHaveBeenCalledTimes(2) })
+    await vi.waitFor(() => { expect(env.fake.list).toHaveBeenCalledTimes(3) })
+    await Promise.resolve()
     expect(env.controller.ratings()?.has('stale')).toBe(false)
 
     // Dismiss closes the card; external overlay close cleans up too

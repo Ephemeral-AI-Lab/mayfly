@@ -116,7 +116,9 @@ export class RemoteMessageFeedbackController {
   private cardGeneration = 0
 
   constructor(private readonly ctx: Context, private readonly options: MessageFeedbackOptions) {
-    ctx.effect(() => ctx.mayflyLocale.register(NAMESPACE, MESSAGE_FEEDBACK_LOCALE))
+    ctx.inject(['mayflyLocale'], (localeCtx) => {
+      localeCtx.effect(() => localeCtx.mayflyLocale.register(NAMESPACE, MESSAGE_FEEDBACK_LOCALE))
+    })
     this.t = memoizedLocaleTranslator(ctx, NAMESPACE).translate
     ctx.effect(() => () => { this.dispose() })
   }
@@ -206,7 +208,7 @@ export class RemoteMessageFeedbackController {
     }
     // A Host without the feedback service, or a read that failed, keeps the stream unmarked; a write reports its own failure.
     entry.status = ready ? 'ready' : 'error'
-    this.options.changed()
+    if (ready) this.options.changed()
   }
 
   private replace(entry: FeedbackEntry, items: ReadonlyMap<string, MessageFeedbackItem>): void {
