@@ -34,13 +34,13 @@ Host runner 仍保留程序调用的生命周期；`code.host` 在 Host 运行�
 
 ## Remote 契约
 
-`capabilities()` 返回协议版本 1 和以下基础功能键：`mayflyConversation`、`presentTools`、`followWorkflow`、`gitStatus`、`mcpCatalog`、`toolCatalog`、`mayflySettings`、`skillCatalog`、`retractTurn`、`modelCatalogDetails`、`defaultModel`、`authorization`、`permissionCatalogDetails`、`providerBalance`、`settingsDocument`、`subagentTree`、`subagentStop`、`workspaceChanges`、`workspacePath`、`mcpResources`、`stats`、`trace`、`deliveredFiles`、`btwFork`。若组合提供可调用的原生 MCP 服务器目录，还会增加 `mcpTransportHealth`。Session 作用域方法接收 `{ sessionId }`；`presentTools` 接收 `{ entries }`，Gateway 在任何 Agent 查找或激活之前授权所有指定 Session。非 owner 拒绝使用 `remote-access/denied`。普通冷 Session 通过原生 Session Controller 恢复；活跃子 Session 使用其精确的注册 Agent。冷子 Session 无法使用这条普通恢复路径：依赖 Agent 的操作返回 `mayflyHost/agent-unavailable`，工具展示则使用通用的持久内容；两者都不会借用父 Agent 或全局工具视图。
+`capabilities()` 返回协议版本 1 和以下基础功能键：`mayflyConversation`、`presentTools`、`followWorkflow`、`gitStatus`、`mcpCatalog`、`toolCatalog`、`mayflySettings`、`skillCatalog`、`retractTurn`、`modelCatalogDetails`、`defaultModel`、`authorization`、`permissionCatalogDetails`、`providerBalance`、`settingsDocument`、`subagentTree`、`subagentStop`、`workspaceChanges`、`workspacePath`、`mcpResources`、`stats`、`trace`、`deliveredFiles`、`btwFork`。Session 作用域方法接收 `{ sessionId }`；`presentTools` 接收 `{ entries }`，Gateway 在任何 Agent 查找或激活之前授权所有指定 Session。非 owner 拒绝使用 `remote-access/denied`。普通冷 Session 通过原生 Session Controller 恢复；活跃子 Session 使用其精确的注册 Agent。冷子 Session 无法使用这条普通恢复路径：依赖 Agent 的操作返回 `mayflyHost/agent-unavailable`，工具展示则使用通用的持久内容；两者都不会借用父 Agent 或全局工具视图。
 
 - `btwFork(request, signal)` 接受 `{ sessionId, atSeq?, allowMigration? }`，返回 `{ sessionId, historyFloorSeq? }`。未显式指定截断点时，它观察当前完整的原生历史尾部，包括尚未完成的首个 turn，再由原生 Session Controller fork 完成配平和组合。完全为空的源使用其有效 Host 目录和 preset 通过原生 create 创建，因此没有继承历史的 floor。调用取消、精确 Agent/来源替换和服务卸载会抑制迟到结果，不会取消 Host 工作。
 - `presentTools(request, signal)` 接受发生变化的 `sessionId`、`callId`、`updatedSeq`、工具名、原始参数和可选结果内容，返回 `presentations[sessionId][callId] = { updatedSeq, call?, result? }`。重复条目对返回 `gateway/bad-request`。原生 `presentCall`/`presentResult` 输出会分离并通过 JSON 校验；未知工具、 presenter 抛错或非 JSON 视图只把对应视图降级为通用卡片。Tool Definition、回调、Agent、Session 或 Cordis 对象都不会跨越边界。
 - `followWorkflow(request, signal)` 返回 Remote 流。首帧是 `{ type: 'baseline', value }`；后续帧是 `{ type: 'replacement', value }`，每帧都携带完整的新 `MayflyWorkflowSnapshot`。`mayflyWorkflow` Session 投影折叠原生 `tool-workflow/*` 记录并提供重连基线；进程内 `workflow/*` 事件只补充阶段和活跃元数据，不形成第二个 workflow 引擎。子 id 始终是 Session id。新 turn 清理已结束 run；中断或恢复的 Session 生命周期把未完成 run 和成员标记为 `interrupted: true`。Client 释放、Peer 取消、服务卸载或精确 Agent 丢失会关闭流并移除监听器；Agent 丢失报告 `mayflyHost/session-stale`。
 - `gitStatus(request, signal)` 返回分支、dirty/ahead/behind 和增删行数；树探测失败时返回 `{ branch, unknown: true }`；不在仓库中或分支探测失败时返回 `null`。它只使用精确 Session 的有效 Host 目录。缓存按精确 Agent 和目录隔离，分支 TTL 为 5 秒、状态 TTL 为 15 秒、失败重试 TTL 为 5 秒。每个 Git 进程的超时为 500ms，输出上限为 4MiB。调用方取消会停止进程，而不会把取消转换为空结果。
-- `mcpCatalog(request, signal)` 返回 `servers`、`orphanCount` 和 `sessionLive: true`。每个服务器包含 `entryId`、`serverName`、派生的工具可见性 `status`、连接状态、`registeredCount`、可见 JSON 工具 schema 和脱敏 `config`。已发布的原生版本没有服务器目录，因此连接状态为 `unknown`，`config` 为 `{ transport: null, endpoint: null }`；可选目录可提供这些详情。`toolCatalog(request, signal)` 按稳定的名称顺序返回精确 Agent 的可见 schema。目录及其参数 JSON 在构造后冻结，不携带执行或展示回调。
+- `mcpCatalog(request, signal)` 返回 `servers` 和 `orphanCount`：精确 Session 的 MCP 工具可见性。每个服务器包含 `entryId`、`serverName`、`status`（Agent 至少能看到一个已注册工具时为 `synced`，预设或权限范围隐藏全部工具时为 `restricted`）、`registeredCount` 和可见 JSON 工具 schema。MCP 服务器配置、连接健康、重启和探测归原生 `mcpManager` Remote 与 `mcp-manager` 设置命名空间所有。`toolCatalog(request, signal)` 按稳定的名称顺序返回精确 Agent 的可见 schema。目录及其参数 JSON 在构造后冻结，不携带执行或展示回调。
 - Loader 条目 `mayfly` 向官方 settings 注册完整的 volatile Mayfly 首选项 schema，使 `remote.settings` 直接读写该命名空间。主题和语言应用仍由 TUI 本地负责。
 - `skillCatalog` 返回 `{ skills, complete }`，在官方列表数据之外附带原生 `source` 和 `provider` 字段。`modelCatalogDetails` 返回适配器解析的 `provider`、`id`、`name`、`providerLabel`、可选 `contextWindow`、`efforts` 和 `defaultEffort`。`defaultModel` 接受 `{ operation: 'read' }` 或 `{ operation: 'select', provider, model, reasoningEffort? }`，通过 `agentDefaultModel` 返回最终选择，无需 Session。
 - `permissionCatalogDetails` 返回官方选项/默认值以及每行 `sandbox` 和 `approval` 的 `specs` 映射，并为可选 `currentPreset` 计算 `yolo`。`providerBalance` 返回官方 API-key 钱包或 `network`/`rejected`/`no-key`；密钥和 Authorization 请求头始终留在 Host。
@@ -58,9 +58,9 @@ Host runner 仍保留程序调用的生命周期；`code.host` 在 Host 运行�
 
 冷子 Session 的历史和投影可通过官方 Session API 被动读取。没有活跃子 Agent 时，依赖 Agent 的专属 presenter 和控制仍不可用：`SubagentRuntime.startActivation` 需要精确活跃父 Agent 和初始任务，而普通 Session 路由会拒绝 subagent 所有的 Session。`presentTools` 对这些条目返回 `{ updatedSeq }`，让前端使用通用卡片，不影响同批次的活跃条目。其他依赖 Agent 的操作返回 `mayflyHost/agent-unavailable`。浏览历史不会恢复子 Agent，也不会借用父 Agent 或全局 Agent。
 
-握手的包版本和所需 Harness 版本取自发布 manifest。可选组合若提供脱敏原生 MCP 服务器目录，可声明 `mcpTransportHealth`；连接中、重连中和已断开服务器的工具可用性标为 `unknown`，不会误报为 `no-tools` 或 `synced`。
+握手的包版本和所需 Harness 版本取自发布 manifest。
 
-dsh `0.2.2-rc.1` 没有公开已配置 MCP 服务器或传输健康状态的目录：其 `ServerContext` 仅包含 resources 和 instructions。Mayfly 因此只列出可通过已注册工具名称发现的服务器，并将 transport/endpoint 保持为 `null`；不会读取 Loader 条目，也不会发出命令参数、环境变量、请求头、凭据或其他原始 MCP 配置。`synced`/`restricted`/`no-tools` 状态描述工具可见性，而不是连接健康。补充目录必须由 Mayfly Host composition 扩展通过公开 API 和脱敏 DTO 提供，内容限于服务器身份、传输、脱敏 endpoint 和连接状态，排除环境变量和请求头。本项目不向 dsh 上游补齐该能力，也不复制其私有实现。
+dsh `0.2.2-rc.5` 提供原生 `mcpManager` Remote（`watch`、`restart`、`probe`）和 `mcp-manager` 设置命名空间来管理已配置的 MCP 服务器，因此 Mayfly Host 不再报告传输、endpoint 或连接状态。`mcpCatalog` 不会读取 Loader 条目，也不会发出命令参数、环境变量、请求头、凭据或其他原始 MCP 配置；其 `status` 描述精确 Session 的工具可见性，而不是连接健康。
 
 ## 开发 profile
 

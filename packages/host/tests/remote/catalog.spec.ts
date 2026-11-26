@@ -1,6 +1,6 @@
 /**
  * Decision tests for the MCP and tool catalogs: the join of registered and
- * visible schemas with native health, status derivation, and the redaction of
+ * exact-Agent visible schemas, visibility status derivation, and the absence of
  * every connection detail the AGENTS contract names.
  * @module
  */
@@ -15,16 +15,14 @@ function schema(name: string, overrides: Partial<ToolSchema> = {}): ToolSchema {
   return { name, description: `${name} description`, parameters: { type: 'object', properties: {} }, ...overrides } as ToolSchema
 }
 
-/** A context answering global/visible tool schemas and an optional MCP health face. */
+/** A context answering global and exact-Agent visible tool schemas. */
 function ctx(overrides: Partial<{
   readonly global: readonly ToolSchema[]
   readonly visible: readonly ToolSchema[]
-  readonly health: readonly { serverName: string, transport: 'stdio' | 'streamable-http', endpoint: string | null, connection: 'connecting' | 'connected' | 'reconnecting' | 'disconnected', toolsVisible: boolean }[] | undefined
 }> = {}): { readonly ctx: Context, readonly agent: Agent } {
   const agent = { id: 'session-1' } as Agent
-  const face = overrides.health === undefined ? undefined : { listServers: (): unknown => overrides.health }
   const context = {
-    get: (name: string): unknown => name === 'mcpResources' ? face : undefined,
+    get: (): unknown => undefined,
     tools: {
       schemas: (forAgent?: Agent): readonly ToolSchema[] => forAgent === undefined
         ? overrides.global ?? []
@@ -45,98 +43,29 @@ describe('collectMcpCatalog', () => {
     expect(tools[0]).not.toHaveProperty('parameters')
     expect(Object.isFrozen(tools[0])).toBe(true)
   })
-  it('ignores ordinary tools and malformed visible MCP names', () => {
+
+  it('ignores ordinary tools and counts malformed MCP names as orphans', () => {
     const { ctx: context, agent } = ctx({ global: [schema('bash'), schema('mcp__broken!')], visible: [schema('bash'), schema('mcp__broken!')] })
-    expect(collectMcpCatalog(context, agent)).toEqual({ servers: [], orphanCount: 1, sessionLive: true })
+    expect(collectMcpCatalog(context, agent)).toEqual({ servers: [], orphanCount: 1 })
   })
 
-  it('keeps the first sanitized catalog observation for a duplicate server identity', () => {
-    const { ctx: context, agent } = ctx({ health: [
-      { serverName: 'docs', transport: 'stdio', endpoint: null, connection: 'connected', toolsVisible: false },
-      { serverName: 'docs', transport: 'streamable-http', endpoint: 'https://later.example', connection: 'disconnected', toolsVisible: false },
-    ] })
-    expect(collectMcpCatalog(context, agent).servers).toMatchObject([{ serverName: 'docs', config: { transport: 'stdio', endpoint: null }, connection: 'connected' }])
-  })
-
-  it('marks a server with no registered tools as no-tools, even when configured', () => {
+  it('derives synced and restricted visibility from the exact Agent view', () => {
     const { ctx: context, agent } = ctx({
-      health: [{ serverName: 'docs', transport: 'stdio', endpoint: null, connection: 'connected', toolsVisible: false }],
-    })
-    const catalog = collectMcpCatalog(context, agent)
-    expect(catalog.servers).toHaveLength(1)
-    expect(catalog.servers[0]).toMatchObject({ serverName: 'docs', status: 'no-tools', registeredCount: 0 })
-    // A configured-but-toolless server still carries its connection state.
-    expect(catalog.servers[0]).toHaveProperty('connection', 'connected')
-  })
-
-  it('derives restricted and synced from whether any registered tool is visible', () => {
-    // Restricted means the Agent sees none of the server's registered tools.
-    const restricted = ctx({
-      global: [schema('mcp__docs__read'), schema('mcp__docs__write')],
-      visible: [],
-    })
-    const servers = collectMcpCatalog(restricted.ctx, restricted.agent).servers
-    expect(servers[0]).toMatchObject({ status: 'restricted', registeredCount: 2 })
-    expect(servers[0]?.toolsVisible).toEqual([])
-    const synced = ctx({
-      global: [schema('mcp__docs__read'), schema('mcp__docs__write')],
+      global: [schema('mcp__docs__read'), schema('mcp__docs__write'), schema('mcp__hidden__run')],
       visible: [schema('mcp__docs__read')],
     })
-    expect(collectMcpCatalog(synced.ctx, synced.agent).servers[0]).toMatchObject({ status: 'synced', registeredCount: 2 })
-    expect(collectMcpCatalog(synced.ctx, synced.agent).servers[0]?.toolsVisible).toHaveLength(1)
-  })
-
-  it.each(['connecting', 'reconnecting', 'disconnected'] as const)('keeps %s servers unknown instead of claiming no tools or healthy tools', connection => {
-    const { ctx: context, agent } = ctx({ health: [
-      { serverName: 'empty', transport: 'stdio', endpoint: null, connection, toolsVisible: false },
-      { serverName: 'cached', transport: 'stdio', endpoint: null, connection, toolsVisible: true },
-    ], global: [schema('mcp__cached__read')] })
     const servers = collectMcpCatalog(context, agent).servers
-    expect(servers.map(server => server.status)).toEqual(['unknown', 'unknown'])
-    expect(servers.map(server => server.connection)).toEqual([connection, connection])
+    expect(servers).toEqual([
+      { entryId: 'docs', serverName: 'docs', status: 'synced', registeredCount: 2, toolsVisible: [expect.objectContaining({ name: 'mcp__docs__read' })] },
+      { entryId: 'hidden', serverName: 'hidden', status: 'restricted', registeredCount: 1, toolsVisible: [] },
+    ])
+    // Visibility carries schemas only: no transport, endpoint, or connection detail crosses the DTO.
+    for (const server of servers) expect(Object.keys(server).toSorted()).toEqual(['entryId', 'registeredCount', 'serverName', 'status', 'toolsVisible'])
   })
 
-  it('redacts userinfo and query from an endpoint and drops non-HTTP schemes', () => {
-    const { ctx: context, agent } = ctx({
-      health: [
-        { serverName: 'cloud', transport: 'streamable-http', endpoint: 'https://user:secret@corp.example/api?token=tok', connection: 'connected', toolsVisible: true },
-        { serverName: 'local', transport: 'stdio', endpoint: 'file:///etc/passwd', connection: 'disconnected', toolsVisible: false },
-      ],
-    })
-    const byName = new Map(collectMcpCatalog(context, agent).servers.map(server => [server.serverName, server]))
-    // Neither credentials nor the query cross the DTO.
-    expect(byName.get('cloud')?.config.endpoint).toBe('https://corp.example/api')
-    expect(byName.get('local')?.config.endpoint).toBeNull()
-  })
-
-  it('leaves config unresolved when the native runtime is absent', () => {
-    const { ctx: context, agent } = ctx({
-      global: [schema('mcp__docs__read')],
-      visible: [schema('mcp__docs__read')],
-    })
-    const server = collectMcpCatalog(context, agent).servers[0]
-    expect(server?.config).toEqual({ transport: null, endpoint: null })
-    expect(server).not.toHaveProperty('connection')
-  })
-
-  it('drops malformed endpoint URLs and rejects non-JSON tool schemas', () => {
-    const { ctx: context, agent } = ctx({ health: [
-      { serverName: 'bad', transport: 'streamable-http', endpoint: 'invalid URL', connection: 'connected', toolsVisible: true },
-      { serverName: 'empty', transport: 'streamable-http', endpoint: '', connection: 'connected', toolsVisible: true },
-    ] })
-    expect(collectMcpCatalog(context, agent).servers.every(server => server.config.endpoint === null)).toBe(true)
+  it('rejects non-JSON tool schemas', () => {
     const invalid = ctx({ visible: [schema('broken', { parameters: { callback: () => undefined } } as never)] })
     expect(() => collectToolCatalog(invalid.ctx, invalid.agent)).toThrow('parameters are not lossless JSON')
-  })
-
-  it('counts malformed mcp-prefixed names as orphans without a server row', () => {
-    const { ctx: context, agent } = ctx({
-      global: [schema('mcp__not-a-server-shape!')],
-    })
-    const catalog = collectMcpCatalog(context, agent)
-    expect(catalog.orphanCount).toBe(1)
-    expect(catalog.servers).toEqual([])
-    expect(catalog.sessionLive).toBe(true)
   })
 
   it('sorts servers and visible tools by name and freezes the catalog', () => {
@@ -185,7 +114,7 @@ describe('exact scoped catalog reads', () => {
   it('returns the exact live Agent catalogs', async () => {
     const context = fixture()
     const signal = new AbortController().signal
-    await expect(mcpCatalog(context, 's' as never, signal)).resolves.toMatchObject({ sessionLive: true, servers: [{ serverName: 'docs' }] })
+    await expect(mcpCatalog(context, 's' as never, signal)).resolves.toEqual({ orphanCount: 0, servers: [expect.objectContaining({ serverName: 'docs', status: 'synced' })] })
     await expect(toolCatalog(context, 's' as never, signal)).resolves.toMatchObject({ tools: [{ name: 'mcp__docs__read' }] })
   })
 

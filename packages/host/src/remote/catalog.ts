@@ -1,11 +1,10 @@
-/** Construction-frozen MCP and session-tool catalogs projected from native schemas and public transport health. @module */
+/** Construction-frozen Session MCP tool visibility and session-tool catalogs projected from native schemas. @module */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { ConversationJson } from '../conversation/types.ts'
-import type { MayflyMcpCatalog, MayflyMcpServer, MayflyMcpStatus, MayflyToolCatalog, MayflyToolSchema } from '../types.ts'
-import { mcpCatalogServers, type McpCatalogServerRow } from './mcp-catalog-face.ts'
+import type { MayflyMcpCatalog, MayflyMcpServer, MayflyToolCatalog, MayflyToolSchema } from '../types.ts'
 import { frozen, jsonSnapshot } from './json.ts'
 import { requireExactAgent, resolveExactAgent } from './session.ts'
 
@@ -15,26 +14,6 @@ function parseMcpToolName(name: string): { readonly serverName: string } | undef
   if (!name.startsWith('mcp__')) return undefined
   const match = MCP_TOOL_NAME.exec(name)
   return match === null ? undefined : { serverName: match[1]! }
-}
-
-function statusOf(visibleCount: number): MayflyMcpStatus {
-  return visibleCount === 0 ? 'restricted' : 'synced'
-}
-
-/**
- * Strip userinfo and query from one endpoint defensively: the native catalog
- * already redacts, but a composition must not leak credentials through this
- * DTO even when its face does not.
- */
-function sanitizeEndpoint(endpoint: string | null): string | null {
-  if (typeof endpoint !== 'string' || endpoint === '') return null
-  try {
-    const url = new URL(endpoint)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    return `${url.origin}${url.pathname}`
-  } catch {
-    return null
-  }
 }
 
 function schemaDtos(schemas: readonly ToolSchema[]): readonly MayflyToolSchema[] {
@@ -50,31 +29,15 @@ function schemaDtos(schemas: readonly ToolSchema[]): readonly MayflyToolSchema[]
   }).toSorted((left, right) => left.name.localeCompare(right.name))
 }
 
-/** Merge the registered/visible tool counts with one optional sanitized native health row. */
-function serverDto(serverName: string, registeredCount: number, toolsVisible: readonly MayflyToolSchema[], health: McpCatalogServerRow | undefined): MayflyMcpServer {
-  const configuredWithoutTools = health !== undefined && !health.toolsVisible
-  return {
-    entryId: serverName,
-    serverName,
-    status: health !== undefined && health.connection !== 'connected'
-      ? 'unknown'
-      : configuredWithoutTools || registeredCount === 0 ? 'no-tools' : statusOf(toolsVisible.length),
-    registeredCount,
-    toolsVisible,
-    config: health === undefined
-      ? { transport: null, endpoint: null }
-      : { transport: health.transport, endpoint: sanitizeEndpoint(health.endpoint) },
-    ...health === undefined ? {} : { connection: health.connection },
-  }
+/** One server's exact-Session visibility over its registered tool namespace. */
+function serverDto(serverName: string, registeredCount: number, toolsVisible: readonly MayflyToolSchema[]): MayflyMcpServer {
+  return { entryId: serverName, serverName, status: toolsVisible.length === 0 ? 'restricted' : 'synced', registeredCount, toolsVisible }
 }
 
-/** Read global and exact-Agent schema views once and join them, with optional native health, into the current MCP panel DTO. */
+/** Read global and exact-Agent schema views once and join them into the Session's MCP tool visibility DTO. */
 export function collectMcpCatalog(ctx: Context, agent: Agent): MayflyMcpCatalog {
   const globalSchemas = ctx.tools.schemas()
   const visibleSchemas = ctx.tools.schemas(agent)
-  const healthRows = mcpCatalogServers(ctx)
-  const health = new Map<string, McpCatalogServerRow>()
-  if (healthRows !== undefined) for (const row of healthRows) if (!health.has(row.serverName)) health.set(row.serverName, row)
   const registered = new Map<string, number>()
   let orphanCount = 0
   for (const name of new Set([...globalSchemas, ...visibleSchemas].map(schema => schema.name))) {
@@ -94,10 +57,10 @@ export function collectMcpCatalog(ctx: Context, agent: Agent): MayflyMcpCatalog 
     tools.push(schema)
     visible.set(parsed.serverName, tools)
   }
-  const servers = [...new Set([...registered.keys(), ...visible.keys(), ...health.keys()])]
+  const servers = [...registered.keys()]
     .toSorted((left, right) => left.localeCompare(right))
-    .map((serverName): MayflyMcpServer => serverDto(serverName, registered.get(serverName) ?? 0, schemaDtos(visible.get(serverName) ?? []), health.get(serverName)))
-  return frozen({ servers, orphanCount, sessionLive: true })
+    .map((serverName): MayflyMcpServer => serverDto(serverName, registered.get(serverName)!, schemaDtos(visible.get(serverName) ?? [])))
+  return frozen({ servers, orphanCount })
 }
 
 /** Read the exact Agent's visible tool schemas in stable name order. */

@@ -51,7 +51,7 @@ describe('MayflyHostService (built artifact)', () => {
     const capabilities = harness().service.capabilities()
     expect(capabilities.protocolVersion).toBe(1)
     expect(capabilities.hostVersion).toMatch(/^\d+\.\d+\.\d+/u)
-    // Without the optional native MCP face, transport health is not advertised.
+    // MCP health belongs to native mcpManager; the retired feature key is gone.
     expect(capabilities.features).not.toContain('mcpTransportHealth')
     expect(capabilities.features).toContain('mayflyConversation')
   })

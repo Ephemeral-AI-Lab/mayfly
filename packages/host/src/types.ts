@@ -65,7 +65,6 @@ export type MayflyHostFeature =
   | 'workspaceChanges'
   | 'workspacePath'
   | 'mcpResources'
-  | 'mcpTransportHealth'
   | 'stats'
   | 'trace'
   | 'deliveredFiles'
@@ -221,21 +220,18 @@ export interface MayflyGitUnknownStatus {
 /** Current Host working-copy state; `null` means no repository or a failed branch probe. */
 export type MayflyGitStatus = MayflyGitTreeStatus | MayflyGitUnknownStatus
 
-/** Public connection facts available without reading raw MCP configuration. */
-export interface MayflyMcpServerConfig {
-  /** `null` means the native public catalog does not resolve the transport. */
-  readonly transport: 'stdio' | 'streamable-http' | null
-  /** `null` means the native public catalog does not resolve the endpoint. */
-  readonly endpoint: string | null
-}
-
 /** Model-facing tool schema with lossless-JSON parameters and no callbacks. */
 export type MayflyToolSchema = Omit<ToolSchema, 'parameters'> & {
   readonly parameters?: Readonly<Record<string, ConversationJson>>
 }
 
-/** Tool availability is unknown until a configured server is connected. */
-export type MayflyMcpStatus = 'synced' | 'restricted' | 'no-tools' | 'unknown'
+/**
+ * Session-scoped MCP tool visibility: `synced` when the exact Agent sees at
+ * least one of the server's registered tools, `restricted` when its preset or
+ * permission scope hides them all. Connection health and configuration belong
+ * to the native `mcpManager` Remote.
+ */
+export type MayflyMcpStatus = 'synced' | 'restricted'
 
 /** One server discovered through its registered tool namespace. */
 export interface MayflyMcpServer {
@@ -244,16 +240,12 @@ export interface MayflyMcpServer {
   readonly status: MayflyMcpStatus
   readonly registeredCount: number
   readonly toolsVisible: readonly MayflyToolSchema[]
-  readonly config: MayflyMcpServerConfig
-  /** Sanitized native connection phase; absent when the Host cannot resolve transport health. */
-  readonly connection?: 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | undefined
 }
 
-/** Construction-frozen MCP tool catalog for the current panel. */
+/** Construction-frozen MCP tool visibility for the exact Session. */
 export interface MayflyMcpCatalog {
   readonly servers: readonly MayflyMcpServer[]
   readonly orphanCount: number
-  readonly sessionLive: true
 }
 
 /** Construction-frozen session-visible tool schemas. */

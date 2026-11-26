@@ -77,7 +77,7 @@ export class MayflyHostService extends TypertRemoteService {
    */
   @Remote('capabilities')
   capabilities(): MayflyHostCapabilities {
-    return mayflyHostCapabilities(this.ctx)
+    return mayflyHostCapabilities()
   }
 
   /** Fork the exact current native tail for a side question, including an unfinished first turn. */
