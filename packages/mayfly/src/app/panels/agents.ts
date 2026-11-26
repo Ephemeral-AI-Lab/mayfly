@@ -5,9 +5,11 @@
  * @module @ephemeral-ai/mayfly/app/panels/agents
  */
 
+import type { TeamProjection, TeamTaskView } from '@deepseek-ai/dsh-agent-team/types'
 import type { ConversationAgentCall } from '@ephemeral-ai/mayfly-host/types'
 import { ui, type MayflyInlineSpan, type MayflyListItem, type MayflyPaneSummary, type MayflyTranslate, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import type { MayflySubagentTreeEntry } from '../../hosts/host-contract.ts'
+import { TEAM_TASK_PREFIX, teamTaskBadges, teamTaskMark, teamTaskOwner } from '../../interaction/team-model.ts'
 import { compactElapsedMs } from '../../transcript/agent-presentation.ts'
 import { partialStrings } from '../../transcript/partial-json.ts'
 import { formatTokens } from '../../transcript/status-context-model.ts'
@@ -21,6 +23,8 @@ export const AGENTS_VIEW_LIST_ID = 'agents-view'
 export const AGENTS_VIEW_INTERRUPT_ID = 'agents-view-interrupt'
 /** The stop action of the panel. */
 export const AGENTS_VIEW_STOP_ID = 'agents-view-stop'
+/** The open `/team` action of the panel, shown while team mode is enabled or shared tasks exist. */
+export const AGENTS_VIEW_TEAM_ID = 'agents-view-team'
 
 type ChildEntry = Extract<MayflySubagentTreeEntry, { readonly kind: 'child' }>
 
@@ -67,18 +71,62 @@ export function agentsLive(members: readonly AgentMember[]): boolean {
   return members.some(isLive)
 }
 
+function summaryMark(members: readonly AgentMember[], team: TeamProjection | undefined): MayflyInlineSpan {
+  if (team?.failure !== undefined || team?.tasks.some(task => task.writeScopeWarnings.length > 0) === true) {
+    return { text: '⚠', tone: 'warning' }
+  }
+  if (agentsLive(members) || team?.tasks.some(task => task.status === 'in_progress') === true) {
+    return { text: '●', tone: 'accent' }
+  }
+  if (members.some(member => member.state === 'failed')) {
+    return { text: '✕', tone: 'danger' }
+  }
+  const tasks = team?.tasks ?? []
+  if (tasks.length > 0 && tasks.some(task => task.status !== 'completed')) {
+    return { text: '○', tone: 'muted' }
+  }
+  return { text: '✓', tone: 'success' }
+}
+
 /**
- * The item in the status row: `● agents 1/3`, settled over all; it stays for the conversation.
- * @param members - the members.
- * @param t - the translator.
- * @returns the summary, absent with no members.
+ * The item in the status row: `● agents 1/3`, or `● tasks 2/5 · agents 1/3` when shared team tasks exist.
+ * @param members - the subagent members.
+ * @param t - the agents translator.
+ * @param team - optional saved `agentTeam` projection.
+ * @param teamT - optional team translator (defaults to `t`).
+ * @returns the summary, absent with no members, tasks, or load failure.
  */
-export function agentsSummary(members: readonly AgentMember[], t: MayflyTranslate): MayflyPaneSummary | null {
-  if (members.length === 0) return null
+export function agentsSummary(
+  members: readonly AgentMember[],
+  t: MayflyTranslate,
+  team?: TeamProjection | undefined,
+  teamT: MayflyTranslate = t,
+): MayflyPaneSummary | null {
+  const tasks = team?.tasks ?? []
+  const hasTasks = tasks.length > 0
+  const hasFailure = team?.failure !== undefined
+  if (members.length === 0 && !hasTasks && !hasFailure) return null
+  const mark = summaryMark(members, team)
   const settled = members.filter(member => !isLive(member)).length
-  const mark: MayflyInlineSpan = agentsLive(members) ? { text: '●', tone: 'accent' }
-    : members.some(member => member.state === 'failed') ? { text: '✕', tone: 'danger' } : { text: '✓', tone: 'success' }
-  return { node: remoteItemSummary(mark, t('agents'), settled, members.length) }
+  if (!hasTasks) {
+    if (members.length > 0) return { node: remoteItemSummary(mark, t('agents'), settled, members.length) }
+    return { node: ui.richText([mark, { text: ' ' }, { text: teamT('team'), tone: 'muted' }]) }
+  }
+  const completed = tasks.filter(task => task.status === 'completed').length
+  if (members.length === 0) {
+    return { node: remoteItemSummary(mark, teamT('tasks'), completed, tasks.length) }
+  }
+  return {
+    node: ui.richText([
+      mark,
+      { text: ' ' },
+      { text: `${teamT('tasks')} `, tone: 'muted' },
+      { text: `${String(completed)}/${String(tasks.length)}` },
+      { text: ' · ', tone: 'muted' },
+      { text: `${t('agents')} `, tone: 'muted' },
+      { text: `${String(settled)}/${String(members.length)}` },
+    ]),
+  }
 }
 
 const MARKS: Readonly<Record<AgentMember['state'], MayflyInlineSpan>> = {
@@ -111,7 +159,14 @@ function figuresOf(member: AgentMember, entry: ChildEntry | undefined, now: numb
   return [{ text: [...counts.length === 0 ? [] : [counts.join('  ')], time].join(' · '), tone: 'muted' }]
 }
 
-function rowOf(member: AgentMember, entry: ChildEntry | undefined, blocked: string | undefined, now: number, t: MayflyTranslate): MayflyListItem {
+function rowOf(
+  member: AgentMember,
+  entry: ChildEntry | undefined,
+  blocked: string | undefined,
+  now: number,
+  t: MayflyTranslate,
+  group?: string | undefined,
+): MayflyListItem {
   const activity = activityOf(member, entry, t)
   const unavailableActions = {
     ...(isLive(member) ? {} : { [AGENTS_VIEW_INTERRUPT_ID]: t('Not running; there is nothing to interrupt') }),
@@ -120,6 +175,7 @@ function rowOf(member: AgentMember, entry: ChildEntry | undefined, blocked: stri
   return {
     id: member.childId ?? member.callId,
     label: member.label,
+    ...group === undefined ? {} : { group },
     labelSpans: [MARKS[member.state], { text: ' ' }],
     cells: [
       { spans: [{ text: member.label }], max: 32 },
@@ -131,21 +187,62 @@ function rowOf(member: AgentMember, entry: ChildEntry | undefined, blocked: stri
   }
 }
 
+function taskRow(task: TeamTaskView, t: MayflyTranslate, teamT: MayflyTranslate): MayflyListItem {
+  const owner = teamTaskOwner(task)
+  const badges = teamTaskBadges(task, teamT)
+  const subagentOnly = t('Select a subagent first')
+  return {
+    id: `${TEAM_TASK_PREFIX}${task.id}`,
+    label: task.subject,
+    group: teamT('Tasks'),
+    labelSpans: [teamTaskMark(task), { text: ' ' }],
+    cells: [
+      { spans: [{ text: task.subject, tone: task.status === 'completed' ? 'muted' : 'default' }], max: 32 },
+      { spans: badges.length === 0 ? [] : [{ text: badges.join(' '), tone: 'warning' }], shed: 1 },
+    ],
+    right: [{ text: owner === undefined ? teamT('unassigned') : `@${owner}`, tone: 'muted' }],
+    unavailableActions: {
+      [AGENTS_VIEW_INTERRUPT_ID]: subagentOnly,
+      [AGENTS_VIEW_STOP_ID]: subagentOnly,
+    },
+  }
+}
+
 /**
- * The panel: every subagent, live ones first, then the finished, each in spawn order.
- * @param members - the members.
+ * The unified Agents/Team panel: shared team tasks on top (when present), then every subagent below (live first, then
+ * finished, each in spawn order). Without shared tasks, subagents render ungrouped just as before.
+ * @param members - the subagent members.
  * @param tree - the last read of the native tree, for the figures.
  * @param blockedText - why the native stop would refuse a row, translated.
  * @param now - the time.
- * @param t - the translator.
- * @returns the panel, absent with no members.
+ * @param t - the agents translator.
+ * @param team - optional saved `agentTeam` projection.
+ * @param teamT - optional team translator (defaults to `t`).
+ * @returns the panel, absent with no members, tasks, or load failure.
  */
-export function agentsPanel(members: readonly AgentMember[], tree: readonly MayflySubagentTreeEntry[], blockedText: (entry: ChildEntry | undefined, member: AgentMember) => string | undefined, now: number, t: MayflyTranslate): MayflyUiNode | null {
-  if (members.length === 0) return null
+export function agentsPanel(
+  members: readonly AgentMember[],
+  tree: readonly MayflySubagentTreeEntry[],
+  blockedText: (entry: ChildEntry | undefined, member: AgentMember) => string | undefined,
+  now: number,
+  t: MayflyTranslate,
+  team?: TeamProjection | undefined,
+  teamT: MayflyTranslate = t,
+): MayflyUiNode | null {
+  const tasks = team?.tasks ?? []
+  const hasTasks = tasks.length > 0
+  const hasFailure = team?.failure !== undefined
+  if (members.length === 0 && !hasTasks && !hasFailure) return null
   const byId = new Map(tree.flatMap(entry => entry.kind === 'child' ? [[String(entry.id), entry] as const] : []))
   const entryOf = (member: AgentMember): ChildEntry | undefined => member.childId === undefined ? undefined : byId.get(member.childId)
   const ordered = [...members.filter(isLive), ...members.filter(member => !isLive(member))]
-  return remoteViewList(AGENTS_VIEW_LIST_ID, ordered.map(member => rowOf(member, entryOf(member), blockedText(entryOf(member), member), now, t)), ui.actions({
+  const agentGroup = hasTasks ? t('Subagents') : undefined
+  const items: MayflyListItem[] = [
+    ...tasks.map(task => taskRow(task, t, teamT)),
+    ...ordered.map(member => rowOf(member, entryOf(member), blockedText(entryOf(member), member), now, t, agentGroup)),
+  ]
+  const showTeamAction = team !== undefined && (team.enabled || hasTasks || hasFailure)
+  const actions = ui.actions({
     id: 'agents-view-actions',
     items: [
       {
@@ -165,6 +262,20 @@ export function agentsPanel(members: readonly AgentMember[], tree: readonly Mayf
         selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID }],
         confirm: { title: t('Stop selected subagent?'), detail: t('Its live Agent shuts down; the stored conversation stays browsable.'), confirmLabel: t('Stop'), tone: 'danger' },
       },
+      ...showTeamAction ? [{
+        id: AGENTS_VIEW_TEAM_ID,
+        key: 'o',
+        label: teamT('Open /team'),
+        hintLabel: teamT('open /team'),
+        hidden: true,
+      }] : [],
     ],
-  }))
+  })
+  const header = hasFailure
+    ? [ui.text(teamT('Team state failed to load: {failure}', { failure: team.failure! }), { tone: 'warning', overflow: 'wrap' })]
+    : []
+  if (items.length === 0) {
+    return ui.stack.column([...header, actions])
+  }
+  return remoteViewList(AGENTS_VIEW_LIST_ID, items, actions, header)
 }

@@ -5,27 +5,40 @@
  * @module @ephemeral-ai/mayfly/app/operations/agents-view
  */
 
+import type { TeamProjection } from '@deepseek-ai/dsh-agent-team/types'
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import type { ConversationFacts } from '@ephemeral-ai/mayfly-host/types'
 import type { MayflyPaneRegistration, MayflyTranslate, MayflyUiActionEvent, MayflyUiActionReply, MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
 import type { MayflySubagentTreeEntry } from '../../hosts/host-contract.ts'
+import { mountTeamLocale, readTeamProjection, TEAM_TASK_PREFIX } from '../../interaction/team-model.ts'
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import type { RemoteFeatureContext } from '../features.ts'
 import { isRemoteHostConnected, RemoteFeatureLifecycle } from '../features/lifecycle.ts'
-import { agentMembers, agentsLive, agentsPanel, agentsSummary, AGENTS_VIEW_INTERRUPT_ID, AGENTS_VIEW_LIST_ID, AGENTS_VIEW_STOP_ID, type AgentMember } from '../panels/agents.ts'
+import {
+  agentMembers,
+  agentsLive,
+  agentsPanel,
+  agentsSummary,
+  AGENTS_VIEW_INTERRUPT_ID,
+  AGENTS_VIEW_LIST_ID,
+  AGENTS_VIEW_STOP_ID,
+  AGENTS_VIEW_TEAM_ID,
+  type AgentMember,
+} from '../panels/agents.ts'
 
 const VIEW_ID = 'mayfly.view.agents'
 const POLL_MS = 1_000
 
 type StopBlocked = NonNullable<Extract<MayflySubagentTreeEntry, { readonly kind: 'child' }>['stopBlocked']>
 
-/** The calls the view shares with `/agents`, and the child states it shares with the stream. */
+/** The calls the view shares with `/agents` and `/team`, and the child states it shares with the stream. */
 export interface AgentsViewSeam {
   /** The native tree, absent when no Session is selected. */
   tree(signal: AbortSignal): Promise<readonly MayflySubagentTreeEntry[] | undefined>
   interrupt(id: string, signal: AbortSignal): Promise<MayflyUiActionReply>
   stop(id: string, signal: AbortSignal): Promise<MayflyUiActionReply>
   open(id: string, signal: AbortSignal): Promise<MayflyUiActionReply>
+  openTeam?(signal: AbortSignal): Promise<void>
   blocked(reason: StopBlocked): string
   children(): SpawnedChildren | undefined
   subscribeChildren(listener: () => void): () => void
@@ -33,13 +46,16 @@ export interface AgentsViewSeam {
 
 class RemoteAgentsViewController {
   private readonly t: MayflyTranslate
+  private readonly teamT: MayflyTranslate
   private readonly lifecycle: RemoteFeatureLifecycle
   private readonly pane: MayflyPaneRegistration
   private readonly offChildren: () => void
   private readonly offViews: () => void
-  private offFacts: (() => void) | undefined
+  private readonly offLocale: () => void
+  private offProjections: readonly (() => void)[] = []
   private reads = new AbortController()
   private calls: ConversationFacts['agentCalls'] = []
+  private team: TeamProjection | undefined
   private members: readonly AgentMember[] = []
   private tree: readonly MayflySubagentTreeEntry[] = []
   private timer: ReturnType<typeof setInterval> | undefined
@@ -49,10 +65,12 @@ class RemoteAgentsViewController {
 
   constructor(private readonly options: RemoteFeatureContext, private readonly seam: AgentsViewSeam) {
     this.t = memoizedLocaleTranslator(options.ctx, 'remote-operations-agents').translate
+    this.teamT = mountTeamLocale(options.ctx)
     this.lifecycle = new RemoteFeatureLifecycle(options, this.attach)
     this.pane = options.ctx.mayflyPanes.register({ id: VIEW_ID, placement: 'views', priority: 11, onEvent: { action: this.act } }, null)
     this.offChildren = seam.subscribeChildren(this.publish)
     this.offViews = options.screen.views.subscribe(this.followViews)
+    this.offLocale = options.subscribeLocale(this.publish)
     this.lifecycle.start()
     this.followViews()
   }
@@ -62,29 +80,38 @@ class RemoteAgentsViewController {
     this.disposed = true
     this.lifecycle.dispose()
     this.reads.abort()
-    this.offFacts?.()
+    this.releaseProjections()
     this.offChildren()
     this.offViews()
+    this.offLocale()
     this.stopPolling()
     this.pane.dispose()
+  }
+
+  private releaseProjections(): void {
+    for (const off of this.offProjections) off()
+    this.offProjections = []
   }
 
   private readonly attach = (generation: number): void => {
     this.reads.abort()
     this.reads = new AbortController()
-    this.offFacts?.()
-    this.offFacts = undefined
+    this.releaseProjections()
     this.calls = []
+    this.team = undefined
     this.tree = []
     const current = this.lifecycle.selection(generation)
     if (current !== undefined) {
-      const facts = current.binding.session.projections.faceOf('mayflyConversationFacts')
+      const projections = current.binding.session.projections
+      const facts = projections.faceOf('mayflyConversationFacts')
+      const teamFace = projections.faceOf('agentTeam')
       const update = (): void => {
         if (!this.lifecycle.owns(generation)) return
         this.calls = (facts.getSnapshot() as ConversationFacts | undefined)?.agentCalls ?? []
+        this.team = readTeamProjection(teamFace.getSnapshot())
         this.publish()
       }
-      this.offFacts = facts.subscribe(update)
+      this.offProjections = [facts.subscribe(update), teamFace.subscribe(update)]
       update()
     }
     this.publish()
@@ -135,16 +162,33 @@ class RemoteAgentsViewController {
   private readonly publish = (): void => {
     if (this.disposed) return
     this.members = agentMembers(this.calls, this.seam.children())
-    this.pane.setSummary(agentsSummary(this.members, this.t))
-    this.pane.set(agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t))
+    this.pane.setSummary(agentsSummary(this.members, this.t, this.team, this.teamT))
+    this.pane.set(agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT))
     this.syncPolling()
   }
 
   private readonly act = async (event: MayflyUiActionEvent, context: MayflyUiEventContext): Promise<MayflyUiActionReply> => {
     if (this.disposed || context.signal.aborted) return { kind: 'cancelled' }
+    if (event.kind === 'activate' && event.actionId === AGENTS_VIEW_TEAM_ID) {
+      await this.seam.openTeam?.(context.signal)
+      this.options.screen.leaveViews()
+      return { kind: 'completed' }
+    }
     if (event.kind === 'selection-accept' && event.controlId === AGENTS_VIEW_LIST_ID) {
       const id = event.selectedIds[0]
       if (id === undefined) return { kind: 'completed' }
+      if (id.startsWith(TEAM_TASK_PREFIX)) {
+        const taskId = id.slice(TEAM_TASK_PREFIX.length)
+        const task = this.team?.tasks.find(candidate => candidate.id === taskId)
+        if (task?.ownerId !== undefined) {
+          const reply = await this.seam.open(task.ownerId, context.signal)
+          if (reply.kind === 'completed') this.options.screen.leaveViews()
+          return reply
+        }
+        await this.seam.openTeam?.(context.signal)
+        this.options.screen.leaveViews()
+        return { kind: 'completed' }
+      }
       const reply = await this.seam.open(id, context.signal)
       if (reply.kind === 'completed') this.options.screen.leaveViews()
       return reply
@@ -153,7 +197,7 @@ class RemoteAgentsViewController {
       return { kind: 'completed' }
     }
     const id = event.inputs?.selections?.find(selection => selection.controlId === AGENTS_VIEW_LIST_ID)?.selectedIds[0]
-    if (id === undefined) return { kind: 'completed' }
+    if (id === undefined || id.startsWith(TEAM_TASK_PREFIX)) return { kind: 'completed' }
     const reply = event.actionId === AGENTS_VIEW_INTERRUPT_ID
       ? await this.seam.interrupt(id, context.signal)
       : await this.seam.stop(id, context.signal)

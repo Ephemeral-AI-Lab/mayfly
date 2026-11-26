@@ -200,6 +200,10 @@ class RemoteAgentsController extends RemoteFeatureController<RemoteOperationsCon
   /** Open one child from a view; the access comes from the child's own row in the native tree. */
   async viewOpen(id: string, signal: AbortSignal): Promise<MayflyUiActionReply> {
     return await this.onPrimary(signal, async (current, operation): Promise<MayflyUiActionReply> => {
+      if (id === String(current.ref.sessionId)) {
+        this.agentsContext.options.showPrimary?.()
+        return { kind: 'completed' }
+      }
       const entries = await this.tree(current, operation).catch((error: unknown) => remoteErrorMessage(error))
       if (typeof entries === 'string') return operation.valid() ? { kind: 'failed', message: entries } : { kind: 'cancelled' }
       if (!operation.valid()) return { kind: 'cancelled' }
@@ -252,6 +256,7 @@ export function mountRemoteAgentsOperations(context: RemoteOperationsContext): (
     interrupt: (id, signal) => controller.viewInterrupt(id, signal),
     stop: (id, signal) => controller.viewStop(id, signal),
     open,
+    openTeam: async (signal) => { await context.base.commands.execute('team', '', signal) },
     blocked: reason => controller.blocked(reason),
     children: () => context.options.children?.(),
     subscribeChildren: listener => context.options.subscribeChildren?.(listener) ?? (() => {}),

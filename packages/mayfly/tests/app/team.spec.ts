@@ -1,5 +1,5 @@
 /**
- * Agent Team operations and bottom view lifecycle: `/team [on|off]`, `/team` browser overlay, `mayfly.view.team`,
+ * Agent Team operations lifecycle: `/team [on|off]`, `/team` browser overlay,
  * Web-parity root-only gate + disable confirmation, owner subagent navigation, and stale-generation/unload fences.
  * @module @ephemeral-ai/mayfly/tests/app/team
  */
@@ -9,10 +9,8 @@ import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { DECISION_NO, DECISION_YES, type MayflyUiActionEvent, type MayflyUiEventContext } from '@ephemeral-ai/mayfly-ui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mountRemoteTeamOperations } from '../../src/app/operations/team.ts'
-import { mountTeamView, type TeamViewSeam } from '../../src/app/operations/team-view.ts'
 import { RemotePresentSlot, type RemoteOperationsContext } from '../../src/app/operations/support.ts'
 import type { RemoteBrowserOptions } from '../../src/app/panels/browser.ts'
-import { TEAM_VIEW_LIST_ID, TEAM_VIEW_OPEN_ACTION } from '../../src/app/panels/team.ts'
 import {
   TEAM_LIST_ID,
   TEAM_LIST_NARROW_ID,
@@ -53,31 +51,6 @@ const task = (overrides: Partial<TeamTaskView> = {}): TeamTaskView => ({
   writeScopeWarnings: [],
   ...overrides,
 })
-
-async function viewFixture(selected = true) {
-  const f = await taskFixture(selected)
-  const agentTeam = projection<TeamProjection | undefined>(undefined)
-  const subagentCatalog = projection<unknown>([])
-  Object.assign(f.state, { agentTeam, subagentCatalog })
-  const views = {
-    isEntered: false,
-    active: undefined as string | undefined,
-    listeners: new Set<() => void>(),
-    subscribe(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn) } },
-  }
-  const leaveViews = vi.fn()
-  Object.assign(f.options, { screen: { views, leaveViews } })
-  const seam: TeamViewSeam = {
-    openOwner: vi.fn(async () => ({ kind: 'completed' as const })),
-    openBrowser: vi.fn(async () => {}),
-  }
-  const stop = mountTeamView(f.options, seam)
-  cleanups.push(async () => { stop(); await f.dispose() })
-  const pane = () => f.pane('mayfly.view.team')
-  const act = (event: MayflyUiActionEvent, signal = new AbortController().signal) =>
-    f.registration.mock.calls.at(-1)![0].onEvent!.action!(event, { signal } as unknown as MayflyUiEventContext)
-  return { ...f, agentTeam, subagentCatalog, seam, stop, pane, leaveViews, act }
-}
 
 async function opsFixture(opts: {
   readonly selected?: boolean
@@ -194,81 +167,6 @@ async function opsFixture(opts: {
     closeDuringOpen: () => { closeOnOpen = true },
   }
 }
-
-describe('RemoteTeamViewController (mayfly.view.team)', () => {
-  it('stays hidden when disabled with zero tasks and shows summary/rows when enabled or tasks exist', async () => {
-    const f = await viewFixture(false)
-    expect(f.pane()?.summary).toBeNull()
-    expect(f.pane()?.node).toBeNull()
-
-    f.select(true)
-    expect(f.pane()?.summary).toBeNull()
-    expect(f.pane()?.node).toBeNull()
-
-    f.agentTeam.set({ enabled: true, tasks: [] })
-    expect(f.pane()?.summary).toBeNull()
-    expect(f.pane()?.node).toBeNull()
-
-    f.subagentCatalog.set([{ id: 'w1', mode: 'continuable', name: 'alpha', label: 'Review module boundaries' }])
-    expect(JSON.stringify(f.pane()?.summary)).toContain('team')
-    expect(JSON.stringify(f.pane()?.node)).toContain('member:w1')
-
-    f.agentTeam.set({
-      enabled: false,
-      tasks: [task({ id: 't1' as TeamTaskId, ownerId: SessionId('w1'), ownerName: 'alpha' }), task({ id: 't2' as TeamTaskId })],
-    })
-    expect(JSON.stringify(f.pane()?.summary)).toContain('0/2')
-    const panelJson = JSON.stringify(f.pane()?.node)
-    expect(panelJson).toContain('Implement module')
-    expect(panelJson).toContain('member:w1')
-    expect(panelJson).toContain('Review module boundaries')
-    expect(panelJson).toContain('"group":"Tasks"')
-    expect(panelJson).toContain('"group":"Members"')
-
-    await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['task:t1'], pagePath: [] })
-    expect(f.seam.openOwner).toHaveBeenCalledWith('w1', expect.any(AbortSignal))
-    expect(f.leaveViews).toHaveBeenCalledTimes(1)
-
-    await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['task:t2'], pagePath: [] })
-    expect(f.seam.openBrowser).toHaveBeenCalledTimes(1)
-    expect(f.leaveViews).toHaveBeenCalledTimes(2)
-
-    await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['member:w1'], pagePath: [] })
-    expect(f.seam.openOwner).toHaveBeenCalledTimes(2)
-
-    await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: [], pagePath: [] })
-    await f.act({ kind: 'activate', controlId: 'actions', actionId: TEAM_VIEW_OPEN_ACTION, pagePath: [] })
-    expect(f.seam.openBrowser).toHaveBeenCalledTimes(3)
-  })
-
-  it('ignores non-matching events, handles failed owner opens without leaving views, and fences stale/aborted/disposed states', async () => {
-    const f = await viewFixture()
-    f.agentTeam.set({ enabled: true, tasks: [task({ id: 't1' as TeamTaskId, ownerId: SessionId('w1') })] })
-    vi.mocked(f.seam.openOwner).mockResolvedValueOnce({ kind: 'failed', message: 'gone' })
-    expect(await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['task:t1'], pagePath: [] })).toEqual({ kind: 'failed', message: 'gone' })
-    expect(f.leaveViews).not.toHaveBeenCalled()
-
-    expect(await f.act({ kind: 'selection-accept', controlId: 'other', selectedIds: ['task:t1'], pagePath: [] })).toEqual({ kind: 'completed' })
-    expect(await f.act({ kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['task:missing'], pagePath: [] })).toEqual({ kind: 'completed' })
-
-    const aborted = new AbortController()
-    aborted.abort()
-    expect(await f.act({ kind: 'activate', controlId: 'actions', actionId: TEAM_VIEW_OPEN_ACTION, pagePath: [] }, aborted.signal)).toEqual({ kind: 'cancelled' })
-
-    const stale = [...f.agentTeam.listeners][0]!
-    f.reconnect()
-    f.agentTeam.listeners.delete(stale)
-    const rev = f.pane()!.revision
-    stale()
-    expect(f.pane()!.revision).toBe(rev)
-
-    f.stop()
-    f.stop()
-    expect(f.agentTeam.listeners.size).toBe(0)
-    expect(f.subagentCatalog.listeners.size).toBe(0)
-    expect(await f.act({ kind: 'activate', controlId: 'actions', actionId: TEAM_VIEW_OPEN_ACTION, pagePath: [] })).toEqual({ kind: 'cancelled' })
-  })
-})
 
 describe('RemoteTeamController (/team command, toggle, and browser overlay)', () => {
   it('validates arguments, supports sessionless startupTeam, readonly session, and root-only gates on /team', async () => {
@@ -478,15 +376,12 @@ describe('RemoteTeamController (/team command, toggle, and browser overlay)', ()
     for (const listener of f.catalogListeners) listener()
     expect(panel2.refresh).toHaveBeenCalled()
     panel2.close()
-    expect(f.agentTeam.listeners.size).toBe(1)
-    expect(f.subagentCatalog.listeners.size).toBe(1)
-    expect(f.subagent.listeners.size).toBe(0)
-    expect(f.modelSelection.listeners.size).toBe(0)
-    expect(f.catalogListeners.size).toBe(1)
-    f.stop()
     expect(f.agentTeam.listeners.size).toBe(0)
     expect(f.subagentCatalog.listeners.size).toBe(0)
+    expect(f.subagent.listeners.size).toBe(0)
+    expect(f.modelSelection.listeners.size).toBe(0)
     expect(f.catalogListeners.size).toBe(0)
+    f.stop()
   })
 
   it('opens owner subagent conversations through the shared side-view slot and handles external/unknown/primary owners', async () => {
@@ -503,30 +398,28 @@ describe('RemoteTeamController (/team command, toggle, and browser overlay)', ()
     })
     f.subagentCatalog.set([{ id: 'ext-1', mode: 'external', name: 'Ext' }])
 
-    // From bottom Team view seam:
-    const viewPane = f.pane('mayfly.view.team')!
-    const viewAct = (selectedId: string) => viewPane.definition.onEvent!.action!(
-      { kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: [selectedId], pagePath: [] },
-      eventContext(),
-    )
+    const openRow = async (selectedId: string) => {
+      await f.run('team')
+      return await f.act({ kind: 'selection-accept', controlId: TEAM_LIST_ID, selectedIds: [selectedId], pagePath: [] })
+    }
 
     // External subagent refused
-    expect(await viewAct('task:t3')).toEqual({ kind: 'failed', message: 'External subagents have no local conversation' })
+    expect(await openRow('task:t3')).toEqual({ kind: 'failed', message: 'External subagents have no local conversation' })
     // Lead self-owner returns to primary
-    expect(await viewAct('task:t4')).toEqual({ kind: 'completed' })
+    expect(await openRow('task:t4')).toEqual({ kind: 'completed' })
     expect(f.showPrimary).toHaveBeenCalledOnce()
     // Missing address refreshes projections and still reports unavailable
-    expect(await viewAct('task:t5')).toEqual({ kind: 'failed', message: 'Owner subagent conversation is unavailable' })
+    expect(await openRow('task:t5')).toEqual({ kind: 'failed', message: 'Owner subagent conversation is unavailable' })
     expect(f.refreshProjections).toHaveBeenCalledWith(SessionId('session'))
     // Continuable live child opens interactive
-    expect(await viewAct('task:t1')).toEqual({ kind: 'completed' })
+    expect(await openRow('task:t1')).toEqual({ kind: 'completed' })
     expect(f.present).toHaveBeenLastCalledWith(
       { host: f.client.key, sessionId: SessionId('child-1') },
       { sessionId: SessionId('child-1') },
       expect.objectContaining({ kind: 'subagent', access: 'interactive', label: 'Alpha Worker', cwd: '/repo/alpha' }),
     )
     // One-shot child opens readonly
-    expect(await viewAct('task:t2')).toEqual({ kind: 'completed' })
+    expect(await openRow('task:t2')).toEqual({ kind: 'completed' })
     expect(f.present).toHaveBeenLastCalledWith(
       { host: f.client.key, sessionId: SessionId('cold-1') },
       { sessionId: SessionId('child-1') },
@@ -542,14 +435,7 @@ describe('RemoteTeamController (/team command, toggle, and browser overlay)', ()
       pagePath: [],
       inputs: { actionId: TEAM_OPEN_ACTION, draftRevision: 1, source: [], forms: [], selections: [{ pagePath: [], controlId: TEAM_LIST_ID, selectedIds: ['task:t1'] }] },
     })).toEqual({ kind: 'completed' })
-    expect(f.panels[0]!.closed).toBe(true)
-
-    // Opening `/team` via `o` from bottom view
-    await viewPane.definition.onEvent!.action!(
-      { kind: 'activate', actionId: TEAM_VIEW_OPEN_ACTION, controlId: 'actions', pagePath: [] },
-      eventContext(),
-    )
-    expect(f.panels).toHaveLength(2)
+    expect(f.panels.at(-1)!.closed).toBe(true)
   })
 
   it('fences stale-generation/aborted/disposed RPC results and handles missing sessions service', async () => {
@@ -627,23 +513,12 @@ describe('RemoteTeamController (/team command, toggle, and browser overlay)', ()
     toggleGate.resolve(good(undefined))
     expect(await toggling).toEqual({ kind: 'cancelled' })
 
-    // Detached client / deselected view seam guards
+    // Detached client guard: client absent from hosts.list() while hosts.current() still references it -> sessionOperation returns undefined
     const f4 = await opsFixture()
-    const viewPane = f4.pane('mayfly.view.team')!
     f4.agentTeam.set({ enabled: true, tasks: [task({ id: 't1' as TeamTaskId, ownerId: SessionId('child-1') })] })
-    // Client absent from hosts.list() while hosts.current() still references it -> sessionOperation returns undefined
     vi.spyOn(f4.options.hosts, 'list').mockReturnValue([])
     await f4.run('team', 'on')
     await f4.run('team')
-    expect(await viewPane.definition.onEvent!.action!(
-      { kind: 'selection-accept', controlId: TEAM_VIEW_LIST_ID, selectedIds: ['task:t1'], pagePath: [] },
-      eventContext(),
-    )).toEqual({ kind: 'cancelled' })
-    f4.silentlyDeselect()
-    await viewPane.definition.onEvent!.action!(
-      { kind: 'activate', actionId: TEAM_VIEW_OPEN_ACTION, controlId: 'actions', pagePath: [] },
-      eventContext(),
-    )
     expect(f4.panels).toHaveLength(0)
   })
 })

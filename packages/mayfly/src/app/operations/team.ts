@@ -26,7 +26,6 @@ import type { RemoteFeatureSelection } from '../features.ts'
 import { RemoteFeatureController, type RemoteFeatureOperation, remoteErrorMessage, remoteValue } from '../features/official.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
 import type { RemoteOperationsContext } from './support.ts'
-import { mountTeamView } from './team-view.ts'
 
 const COLD_ROLE = 'remote-agents-cold'
 
@@ -283,20 +282,6 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
     }
   }
 
-  /** Open a teammate conversation from the bottom Team view pane. */
-  async viewOpenOwner(id: string, signal: AbortSignal): Promise<MayflyUiActionReply> {
-    const current = this.context.hosts.current()
-    const operation = current === undefined ? undefined : this.sessionOperation(current, signal)
-    if (current === undefined || operation === undefined) return { kind: 'cancelled' }
-    return await this.openOwner(current, id, operation)
-  }
-
-  /** Open the full `/team` browser from the bottom Team view pane. */
-  async viewOpenBrowser(signal: AbortSignal): Promise<void> {
-    const current = this.context.hosts.current()
-    if (current !== undefined && !signal.aborted && !this.stopped) await this.open(current, signal)
-  }
-
   private openSessionless(caller: AbortSignal): void {
     this.browserOperation?.dispose()
     this.sessionlessClose?.()
@@ -388,9 +373,9 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
 }
 
 /**
- * Mount the `/team [on|off]` command and the bottom `mayfly.view.team` pane.
+ * Mount the `/team [on|off]` command and browser overlay.
  * @param context - shared operations context and side-view lease owner.
- * @returns disposer releasing command registration, pane, and active panels.
+ * @returns disposer releasing command registration and active panels.
  */
 export function mountRemoteTeamOperations(context: RemoteOperationsContext): () => void {
   const controller = new RemoteTeamController(context)
@@ -401,9 +386,5 @@ export function mountRemoteTeamOperations(context: RemoteOperationsContext): () 
     input: { hint: '[on|off]' },
     execute: controller.execute,
   })
-  const offView = mountTeamView(context.base, {
-    openOwner: (id, signal) => controller.viewOpenOwner(id, signal),
-    openBrowser: signal => controller.viewOpenBrowser(signal),
-  })
-  return () => { offView(); unregister(); controller.dispose() }
+  return () => { unregister(); controller.dispose() }
 }

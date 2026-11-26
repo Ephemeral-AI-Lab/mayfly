@@ -9,7 +9,6 @@ import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { describe, expect, it } from 'vitest'
 import * as frontend from '../../src/frontend/index.ts'
 import { interpolateLocaleMessage as t } from '../../src/frontend/locale.ts'
-import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
 import {
   TEAM_LOCALE,
   TEAM_LOCALE_NAMESPACE,
@@ -31,14 +30,8 @@ import {
   teamTaskBadges,
   teamTaskMark,
   teamTaskOwner,
-  teamVisible,
 } from '../../src/interaction/team-model.ts'
-import {
-  TEAM_VIEW_OPEN_ACTION,
-  teamPanel,
-  teamSummary,
-} from '../../src/app/panels/team.ts'
-import { fakeMayflyComponents, plain, plainColors } from '../app/render-fixture.ts'
+import { agentsPanel } from '../../src/app/panels/agents.ts'
 import { ADVERSARIAL, SCAN_WIDTHS, expectLinesFit } from '../core/width-scan.ts'
 import { createRealSurface, probeComponents } from '../design/probe.ts'
 
@@ -174,14 +167,6 @@ describe('Agent Team locale and wire projections', () => {
   it('enforces Web-parity root-only gate and disable confirmation conditions', () => {
     const enabledTeam: TeamProjection = { enabled: true, tasks: [] }
     const disabledTeam: TeamProjection = { enabled: false, tasks: [] }
-    const member = { id: 'w1', name: 'alpha', running: false, active: 0, completed: 0, total: 0 }
-    expect(teamVisible(undefined)).toBe(false)
-    expect(teamVisible(disabledTeam)).toBe(false)
-    expect(teamVisible(disabledTeam, [member])).toBe(false)
-    expect(teamVisible(enabledTeam)).toBe(false)
-    expect(teamVisible(enabledTeam, [member])).toBe(true)
-    expect(teamVisible({ enabled: false, tasks: [task()] })).toBe(true)
-    expect(teamVisible({ enabled: false, tasks: [], failure: 'bad' })).toBe(true)
 
     expect(teamModeFacts({ kind: 'primary', subagent: null, origin: undefined, team: enabledTeam, modelSelection: { lastUsed: null } }))
       .toEqual({ root: true, enabled: true, confirmDisable: false })
@@ -321,93 +306,8 @@ describe('Agent Team members, badges, and browser presentation', () => {
     expect(nonRootView).not.toContain(TEAM_TOGGLE_ACTION)
   })
 
-  it('builds the bottom Team view summary and panel across empty, member-only, active, warning, completed, and idle states', () => {
-    expect(teamSummary(undefined, [], t)).toBeNull()
-    expect(teamPanel(undefined, [], t)).toBeNull()
-    expect(teamSummary({ enabled: false, tasks: [] }, [], t)).toBeNull()
-    expect(teamPanel({ enabled: false, tasks: [] }, [], t)).toBeNull()
-    expect(teamSummary({ enabled: true, tasks: [] }, [], t)).toBeNull()
-    expect(teamPanel({ enabled: true, tasks: [] }, [], t)).toBeNull()
-
-    const membersOnlySummary = teamSummary(
-      { enabled: true, tasks: [] },
-      [{ id: 'w1', name: 'alpha', running: true, active: 0, completed: 0, total: 0 }],
-      t,
-    )
-    expect(JSON.stringify(membersOnlySummary)).toContain('●')
-    expect(JSON.stringify(membersOnlySummary)).toContain('team')
-    expect(JSON.stringify(membersOnlySummary)).not.toContain('0/0')
-
-    const failureOnlySummary = teamSummary({ enabled: true, tasks: [], failure: 'corrupt' }, [], t)
-    expect(JSON.stringify(failureOnlySummary)).toContain('⚠')
-    const failureOnlyPanel = teamPanel({ enabled: true, tasks: [], failure: 'corrupt' }, [], t)!
-    expect(JSON.stringify(failureOnlyPanel)).toContain('Team state failed to load: corrupt')
-    expect(JSON.stringify(failureOnlyPanel)).toContain(TEAM_VIEW_OPEN_ACTION)
-
-    const idle = teamSummary({ enabled: true, tasks: [task({ status: 'pending' })] }, [], t)
-    expect(JSON.stringify(idle)).toContain('○')
-    expect(JSON.stringify(idle)).toContain('0/1')
-
-    const completed = teamSummary({ enabled: true, tasks: [task({ status: 'completed' })] }, [], t)
-    expect(JSON.stringify(completed)).toContain('✓')
-    expect(JSON.stringify(completed)).toContain('1/1')
-
-    const active = teamSummary({ enabled: true, tasks: [task({ status: 'in_progress' })] }, [], t)
-    expect(JSON.stringify(active)).toContain('●')
-    expect(JSON.stringify(active)).toContain('0/1')
-
-    const liveMember = teamSummary(
-      { enabled: true, tasks: [task({ status: 'pending' })] },
-      [{ id: 'w1', name: 'alpha', running: true, active: 0, completed: 0, total: 0 }],
-      t,
-    )
-    expect(JSON.stringify(liveMember)).toContain('●')
-
-    const warned = teamSummary({ enabled: true, failure: 'oops', tasks: [task({ writeScopeWarnings: ['conflict'] })] }, [], t)
-    expect(JSON.stringify(warned)).toContain('⚠')
-    const panelNode = teamPanel({
-      enabled: true,
-      failure: 'oops',
-      tasks: [
-        task({ id: tid('t1'), status: 'completed', ownerId: sid('w1'), ownerName: 'alpha' }),
-        task({ id: tid('t2'), status: 'pending', blockedBy: [tid('t1')], writeScopeWarnings: ['overlap'] }),
-      ],
-    }, [
-      { id: 'w1', name: 'alpha', label: 'Boundary scanner', running: false, active: 0, completed: 1, total: 1 },
-      { id: 'w2', name: 'beta', running: true, active: 0, completed: 0, total: 0 },
-    ], t)!
-    for (const width of [50, 120]) {
-      const compiled = compileMayflyUiNode(panelNode, {
-        components: fakeMayflyComponents(),
-        colors: plainColors(),
-        getViewport: () => ({ columns: width, rows: 24 }),
-        screenMode: 'alternate',
-        emit: () => {},
-      })
-      if (!compiled.ok) throw new Error(compiled.message)
-      const rendered = plain(compiled.value.component.render(width)).join('\n')
-      expect(rendered).toContain('Team state failed to load: oops')
-      expect(rendered).toContain('Tasks')
-      expect(rendered).toContain('Members')
-      expect(rendered).toContain('Implement parser')
-      expect(rendered).toContain('@alpha')
-      expect(rendered).toContain('unassigned')
-      expect(rendered).toContain('alpha')
-      expect(rendered).toContain('beta')
-      expect(rendered).toContain('idle · 1/1')
-      expect(rendered).toContain('running')
-      expect(rendered).not.toContain('0/0')
-      expect(rendered).not.toContain('more')
-      if (width === 120) {
-        expect(rendered).toContain('[blocked]')
-        expect(rendered).toContain('[scope conflict]')
-        expect(rendered).toContain('Boundary scanner')
-      }
-    }
-  })
-
   for (const { name, text } of ADVERSARIAL) {
-    it(`survives ${name} at all scan widths in list, detail, and confirm states`, () => {
+    it(`survives ${name} at all scan widths in unified view, list, detail, and confirm states`, () => {
       const t1 = task({
         id: tid('t1'),
         subject: text,
@@ -423,9 +323,13 @@ describe('Agent Team members, badges, and browser presentation', () => {
       const team: TeamProjection = { enabled: true, failure: text, tasks: [t1, t2] }
       const members = teamMembers(team, [{ id: 'w1', mode: 'continuable', name: text, label: `${text} role` }], { w1: { running: true } })
       for (const width of SCAN_WIDTHS) {
-        const viewSurface = createRealSurface(teamPanel(team, members, t)!, width, { components: probeComponents() })
+        const viewSurface = createRealSurface(
+          agentsPanel([{ callId: 'c1', childId: 'w1', label: text, state: 'running', startedAt: 0 }], [], () => undefined, 5_000, t, team, t)!,
+          width,
+          { components: probeComponents() },
+        )
         try {
-          expectLinesFit(`team-view/${name}`, viewSurface.render(), width)
+          expectLinesFit(`agents-team-view/${name}`, viewSurface.render(), width)
         } finally {
           viewSurface.dispose()
         }

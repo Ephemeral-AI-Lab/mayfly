@@ -64,6 +64,7 @@ const TEAM_ZH: Readonly<Record<string, string>> = {
   'No owner yet': '尚无负责人',
   'no session is live yet': '尚无运行中的会话',
   'team': '团队',
+  'tasks': '任务',
   'Open /team': '打开 /team',
   'open /team': '打开 /team',
   'on': '开',
@@ -145,12 +146,6 @@ export function readTeamProjection(value: unknown): TeamProjection | undefined {
 export function readSubagentIdentity(value: unknown): unknown {
   if (!isRecord(value)) return null
   return value['mode'] === 'one-shot' || value['mode'] === 'continuable' ? value : null
-}
-
-/** Whether the bottom Team view has content to show: tasks, a load failure, or teammates while team mode is on. */
-export function teamVisible(team: TeamProjection | undefined, members: readonly TeamMember[] = []): team is TeamProjection {
-  if (team === undefined) return false
-  return team.tasks.length > 0 || team.failure !== undefined || (team.enabled && members.length > 0)
 }
 
 /** The facts the team mode toggle decides from. */

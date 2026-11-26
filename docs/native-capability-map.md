@@ -101,7 +101,7 @@ fallback only when no working-directory service is composed.
 | Goal | `ctx.goals` / `/goal` | display projection; write through service/command |
 | Jobs | `ctx.jobs` | list/get/readAt/kill; durable `job/registered`/`job/settled` |
 | Subagents | `ctx.subagents` | `startActivation`, `listChildren`/`listDescendants`, `interruptByUser` (`i` in `/agents` and Agents view), catalog/control |
-| Agent Teams | `ctx.agentTeams` | `remote.agentTeams.setEnabled` (root-only toggle in `/model`, `/team on|off`, `/team`) and `agentTeam` projection (`mayfly.view.team`, `/team`) |
+| Agent Teams | `ctx.agentTeams` | `remote.agentTeams.setEnabled` (root-only toggle in `/model`, `/mode`, `/team on|off`, `/team`) and `agentTeam` projection (merged into `mayfly.view.agents`, `/team`) |
 | Schedule | `ctx.schedule` | `catalog`, `list`, `create`, `edit`, `run`, `history`, `deleteInactive`, `deliveryLimits`, `schedule/changed` (`/schedule` `This session`/`All tasks` + `mayfly.view.schedule`) |
 | Settings | `ctx.settings` / `ctx.settingsController` | describe/mutate; `session-log-deepseek` consent labels; atomic `subagent-model-selection-settings` (`enabled` + `allowedModels`); never patch YAML |
 | Web providers | `ctx.web` | `remote.web.listProviders()` + `web/providers-changed` dynamic choices in `/settings` |
