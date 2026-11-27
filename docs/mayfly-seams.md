@@ -66,6 +66,8 @@ Session but suppresses that resource on purpose.
 | `workspacePath` | host | workspaceRegistry has no Remote lookup by canonical path that never creates a workspace. |
 | `listMcpResources` | session | mcpResources has no Remote face for listing resources and templates. |
 | `readMcpResource` | session | mcpResources has no Remote face for reading a resource body. |
+| `sandboxStatus` | session | No native Remote reads a Session's cloud sandbox lease state, storage tier, and LayerFS branch status passively. |
+| `sandboxAction` | session | No native Remote dispatches explicit cloud sandbox lifecycle and Import/Export actions. |
 
 `statsHistory` requires global Host authorization before any catalog or history
 read, including requests limited to the current workspace. `statsSession`

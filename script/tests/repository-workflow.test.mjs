@@ -261,7 +261,7 @@ describe('agent documentation drift', () => {
     assert.deepEqual(auditAgentDocs(root, { packageDirs: [], checkPreset: false }), [])
   })
 
-  test('audits shipped creative skills in the Host payload', () => {
+  test('audits shipped preset skills in the Host payload', () => {
     const root = fixture('Use `pnpm run check` and `pnpm run check:agent-docs`.\n')
     const preset = join(root, 'packages', 'host', 'presets')
     const skills = join(preset, 'mayfly-cordis', 'skills')
@@ -270,9 +270,26 @@ describe('agent documentation drift', () => {
       writeFileSync(join(skills, name, 'SKILL.md'), `---\nname: ${name}\n---\n`)
     }
     writeFileSync(join(preset, 'mayfly-cordis.patch.yml'), 'Do not load either plugin-development skill for ordinary or repository work.\n')
+    const cloudSkills = join(preset, 'mayfly-cloud', 'skills')
+    for (const name of ['cloud-sandbox-environment', 'layerfs-branch-workflows']) {
+      mkdirSync(join(cloudSkills, name), { recursive: true })
+      writeFileSync(join(cloudSkills, name, 'SKILL.md'), `---\nname: ${name}\n---\n`)
+    }
+    writeFileSync(
+      join(preset, 'mayfly-cloud.patch.yml'),
+      'Load cloud-sandbox-environment and layerfs-branch-workflows. Do not load either cloud-sandbox skill for ordinary unrelated questions.\n',
+    )
     assert.deepEqual(auditAgentDocs(root, { packageDirs: [] }), [])
     writeFileSync(join(skills, 'cordis-plugin-development', 'SKILL.md'), '---\nname: wrong\n---\n')
     assert.ok(auditAgentDocs(root, { packageDirs: [] }).some(problem => problem.includes('frontmatter name differs')))
+    writeFileSync(join(skills, 'cordis-plugin-development', 'SKILL.md'), '---\nname: cordis-plugin-development\n---\n')
+    writeFileSync(join(cloudSkills, 'cloud-sandbox-environment', 'SKILL.md'), '---\nname: wrong\n---\n')
+    assert.ok(auditAgentDocs(root, { packageDirs: [] }).some(problem => problem.includes('frontmatter name differs')))
+    writeFileSync(join(cloudSkills, 'cloud-sandbox-environment', 'SKILL.md'), '---\nname: cloud-sandbox-environment\n---\n')
+    writeFileSync(join(preset, 'mayfly-cloud.patch.yml'), 'Load cloud-sandbox-environment.\n')
+    const cloudProblems = auditAgentDocs(root, { packageDirs: [] })
+    assert.ok(cloudProblems.some(problem => problem.includes('layerfs-branch-workflows')))
+    assert.ok(cloudProblems.some(problem => problem.includes('cloud-sandbox')))
   })
 
   test('rejects expiring snapshots, dead links, and project skills', () => {

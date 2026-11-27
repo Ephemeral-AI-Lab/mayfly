@@ -8,6 +8,7 @@ export default defineConfig({
     index: 'src/index.ts',
     startup: 'src/startup.ts',
     settings: 'src/settings.ts',
+    'sandbox-preset': 'src/sandbox-preset.ts',
     'types/types': 'src/types.ts',
     conversation: 'src/conversation.ts',
   },

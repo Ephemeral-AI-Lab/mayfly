@@ -1,0 +1,1324 @@
+/**
+ * Shared configuration, secret-redaction, CubeSandbox control-plane safety,
+ * Host/Headless execution, and `.v4.jsonl.zstd` trace auditing helpers for
+ * the Mayfly real-benchmark A/B evaluation harness.
+ *
+ * @module script/benchmark/common
+ */
+
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+export const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
+export const CACHE_DIR = resolve(ROOT, '.artifacts/benchmarks/cache')
+export const PROTECTED_SANDBOX_ID = 'c77696cefa664bff9693406db109404a'
+export const DEFAULT_E2B_API_URL = 'http://127.0.0.1:30030'
+export const DEFAULT_E2B_SANDBOX_URL = 'http://127.0.0.1:30080'
+export const DEFAULT_TEMPLATE = 'tpl-5c49a2dd3f984519ac73b4fc'
+export const DEFAULT_PROFILE = 'mayfly-e2b'
+
+const HOST_READY_TIMEOUT_MS = 90_000
+const SANDBOX_API_TIMEOUT_MS = 20_000
+const DEFAULT_HEADLESS_TIMEOUT_MS = 240_000
+const DEFAULT_RPC_TIMEOUT_MS = 60_000
+
+const SUBAGENT_FORBIDDEN_TOOLS = new Set([
+  'sandbox_import',
+  'sandbox_export',
+  'branch_publish',
+])
+
+const BRANCH_TOOL_RE = /^branch_/u
+const CONFLICT_SIGNAL_RE = /\bSANDBOX_CONFLICT\b|"status"\s*:\s*"conflict"|"code"\s*:\s*"SANDBOX_CONFLICT"/iu
+const SUBAGENT_BRANCH_RE = /\bsubagent-[a-z0-9-]+\b/gu
+
+// ---------------------------------------------------------------------------
+// Secret collection & redaction
+// ---------------------------------------------------------------------------
+
+/**
+ * Collect exact secret strings (API keys, startup URLs, query tokens, and
+ * caller-supplied values) sorted longest-first for safe substring redaction.
+ */
+export function collectSecrets(startupUrl, extraSecrets = []) {
+  const secrets = new Set()
+  const add = value => {
+    if (typeof value === 'string' && value.trim().length > 0) {
+      secrets.add(value)
+      const trimmed = value.trim()
+      if (trimmed !== value) secrets.add(trimmed)
+    }
+  }
+
+  add(process.env.E2B_API_KEY)
+  if (typeof extraSecrets === 'string') {
+    add(extraSecrets)
+  } else if (Array.isArray(extraSecrets) || extraSecrets instanceof Set) {
+    for (const extra of extraSecrets) add(extra)
+  }
+
+  if (typeof startupUrl === 'string' && startupUrl.length > 0) {
+    add(startupUrl)
+    try {
+      const parsed = new URL(startupUrl)
+      add(parsed.href)
+      for (const token of parsed.searchParams.getAll('token')) {
+        add(token)
+        add(encodeURIComponent(token))
+        add(new URLSearchParams({ token }).toString().slice(6))
+      }
+    } catch {
+      // Ignore malformed URL; the raw string was already added.
+    }
+  }
+
+  return [...secrets].sort((a, b) => b.length - a.length)
+}
+
+/** Redact explicit secrets and credential-shaped tokens from text. */
+export function redactText(text, secrets = []) {
+  if (typeof text !== 'string') return ''
+  let sanitized = text
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      sanitized = sanitized.replaceAll(secret, '<redacted>')
+    }
+  }
+  return sanitized
+    .replace(/([?&](?:token|cookie)=)[^\s\u001b"'<>]+/giu, '$1<redacted>')
+    .replace(/\b(x-api-key|x-access-token|authorization)\s*[:=]\s*([^\s,;\r\n]+)/giu, '$1: <redacted>')
+    .replace(/\b(E2B_API_KEY)\s*[:=]\s*([^\s,;\r\n"']+)/gu, '$1=<redacted>')
+}
+
+/** Recursively redact strings inside arbitrary JSON-shaped values. */
+export function redactObject(value, secrets = []) {
+  if (typeof value === 'string') return redactText(value, secrets)
+  if (Array.isArray(value)) return value.map(item => redactObject(item, secrets))
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = redactObject(entry, secrets)
+    }
+    return out
+  }
+  return value
+}
+
+// ---------------------------------------------------------------------------
+// YAML config & credential parsing (zero-dependency, non-logging)
+// ---------------------------------------------------------------------------
+
+function stripYamlScalar(raw) {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return ''
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2)
+    || (trimmed.startsWith('\'') && trimmed.endsWith('\'') && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim()
+  }
+  return trimmed.replace(/\s+#.*$/u, '').trim()
+}
+
+function readProfileSandboxDefaults(patchPath) {
+  if (!existsSync(patchPath)) return {}
+  let text = ''
+  try {
+    text = readFileSync(patchPath, 'utf8')
+  } catch {
+    return {}
+  }
+
+  const lines = text.split(/\r?\n/u)
+  const result = {}
+  let sandboxIndent = -1
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue
+    const indent = line.length - line.trimStart().length
+
+    if (sandboxIndent >= 0) {
+      if (indent <= sandboxIndent) {
+        sandboxIndent = -1
+      } else {
+        const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/u.exec(trimmed)
+        if (kv) {
+          const key = kv[1]
+          const val = stripYamlScalar(kv[2])
+          if (val.length > 0 && (key === 'apiUrl' || key === 'sandboxUrl' || key === 'template' || key === 'domain')) {
+            result[key] = val
+          }
+        }
+        continue
+      }
+    }
+
+    if (/^sandbox\s*:\s*$/u.test(trimmed)) {
+      sandboxIndent = indent
+    }
+  }
+
+  return result
+}
+
+function readApiKeyFromCredentialsYaml(credentialsPath) {
+  if (!existsSync(credentialsPath)) return ''
+  let text = ''
+  try {
+    text = readFileSync(credentialsPath, 'utf8')
+  } catch {
+    return ''
+  }
+
+  const lines = text.split(/\r?\n/u)
+  let inE2bBlock = false
+  let blockIndent = -1
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue
+    const indent = line.length - line.trimStart().length
+
+    if (inE2bBlock) {
+      if (indent <= blockIndent) {
+        inE2bBlock = false
+      } else {
+        const kv = /^(?:value|secret|token|key|apiKey|payload)\s*:\s*(.+)$/u.exec(trimmed)
+        if (kv) {
+          const candidate = stripYamlScalar(kv[1])
+          if (candidate.length > 0 && !candidate.startsWith('{') && !candidate.startsWith('[')) {
+            return candidate
+          }
+        }
+        continue
+      }
+    }
+
+    const direct = /^["']?E2B_API_KEY["']?\s*:\s*(.*)$/u.exec(trimmed)
+    if (direct) {
+      const inlineVal = stripYamlScalar(direct[1])
+      if (inlineVal.length > 0 && !inlineVal.startsWith('{') && !inlineVal.startsWith('[')) {
+        return inlineVal
+      }
+      inE2bBlock = true
+      blockIndent = indent
+    }
+  }
+
+  return ''
+}
+
+function trimTrailingSlashes(value) {
+  return typeof value === 'string' ? value.trim().replace(/\/+$/u, '') : ''
+}
+
+/**
+ * Resolve E2B / CubeSandbox configuration with precedence:
+ * explicit arguments -> environment variables -> dsh profile `cordis.patch.yml` -> defaults.
+ * Reads `E2B_API_KEY` from env or `$DSH_HOME/.credentials.yaml` without logging.
+ */
+export function resolveE2bConfig({
+  apiUrl,
+  sandboxUrl,
+  template,
+  profile = DEFAULT_PROFILE,
+  dshHome,
+} = {}) {
+  const effectiveDshHome = (dshHome ?? process.env.DSH_HOME ?? join(homedir(), '.dsh')).trim()
+  const patchPath = join(effectiveDshHome, 'profiles', profile, 'cordis.patch.yml')
+  const profileDefaults = readProfileSandboxDefaults(patchPath)
+
+  const resolvedApiUrl = trimTrailingSlashes(
+    apiUrl
+    || process.env.E2B_API_URL
+    || profileDefaults.apiUrl
+    || DEFAULT_E2B_API_URL,
+  ) || DEFAULT_E2B_API_URL
+
+  const resolvedSandboxUrl = trimTrailingSlashes(
+    sandboxUrl
+    || process.env.E2B_SANDBOX_URL
+    || profileDefaults.sandboxUrl
+    || DEFAULT_E2B_SANDBOX_URL,
+  ) || DEFAULT_E2B_SANDBOX_URL
+
+  const resolvedTemplate = (
+    template
+    || process.env.E2B_TEMPLATE
+    || profileDefaults.template
+    || DEFAULT_TEMPLATE
+  ).trim() || DEFAULT_TEMPLATE
+
+  const envKey = (process.env.E2B_API_KEY ?? '').trim()
+  const apiKey = envKey.length > 0
+    ? envKey
+    : readApiKeyFromCredentialsYaml(join(effectiveDshHome, '.credentials.yaml'))
+
+  return {
+    apiUrl: resolvedApiUrl,
+    sandboxUrl: resolvedSandboxUrl,
+    template: resolvedTemplate,
+    apiKey,
+  }
+}
+
+/**
+ * Dynamically load `E2bCompatibleDriver` from `@ephemeral-ai/mayfly-host`
+ * (`packages/host/lib/index.js`, falling back to `packages/host/src/sandbox/e2b-driver.ts`)
+ * and instantiate a configured driver instance.
+ */
+export async function createE2bDriver(config) {
+  const hostIndexPath = resolve(ROOT, 'packages/host/lib/index.js')
+  const driverSourcePath = resolve(ROOT, 'packages/host/src/sandbox/e2b-driver.ts')
+
+  let DriverCtor = null
+  if (existsSync(hostIndexPath)) {
+    try {
+      const hostMod = await import(pathToFileURL(hostIndexPath).href)
+      if (typeof hostMod?.E2bCompatibleDriver === 'function') {
+        DriverCtor = hostMod.E2bCompatibleDriver
+      }
+    } catch {
+      // Fall through to source module import below.
+    }
+  }
+
+  if (DriverCtor === null && existsSync(driverSourcePath)) {
+    const driverMod = await import(pathToFileURL(driverSourcePath).href)
+    if (typeof driverMod?.E2bCompatibleDriver === 'function') {
+      DriverCtor = driverMod.E2bCompatibleDriver
+    }
+  }
+
+  if (DriverCtor === null) {
+    throw new Error('Could not load E2bCompatibleDriver from packages/host/lib/index.js or packages/host/src/sandbox/e2b-driver.ts')
+  }
+
+  return new DriverCtor({
+    apiKey: config?.apiKey ?? '',
+    template: config?.template ?? DEFAULT_TEMPLATE,
+    apiUrl: config?.apiUrl ?? DEFAULT_E2B_API_URL,
+    sandboxUrl: config?.sandboxUrl ?? DEFAULT_E2B_SANDBOX_URL,
+    ...(config?.domain ? { domain: config.domain } : {}),
+    ...(config?.defaultTimeoutSec !== undefined ? { defaultTimeoutSec: config.defaultTimeoutSec } : {}),
+    ...(config?.requestTimeoutMs !== undefined ? { requestTimeoutMs: config.requestTimeoutMs } : {}),
+  })
+}
+
+// ---------------------------------------------------------------------------
+// CubeSandbox HTTP health, listing, and protected cleanup
+// ---------------------------------------------------------------------------
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = SANDBOX_API_TIMEOUT_MS, fetchImpl = globalThis.fetch) {
+  const controller = new AbortController()
+  const timer = setTimeout(
+    () => controller.abort(new Error(`HTTP request timed out after ${String(timeoutMs)}ms`)),
+    timeoutMs,
+  )
+  try {
+    const response = await fetchImpl(url, { ...options, signal: controller.signal })
+    const text = await response.text()
+    return { status: response.status, ok: response.ok, text }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function extractSandboxId(item) {
+  if (item === null || typeof item !== 'object') return undefined
+  const raw = item.sandboxID ?? item.sandboxId ?? item.id
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined
+}
+
+/** Check whether the E2B / CubeSandbox control plane is reachable without creating a sandbox. */
+export async function checkE2bHealth({
+  apiUrl = DEFAULT_E2B_API_URL,
+  apiKey = '',
+  secrets = [],
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = trimTrailingSlashes(apiUrl) || DEFAULT_E2B_API_URL
+  const effectiveSecrets = collectSecrets(undefined, [...secrets, apiKey])
+
+  if (apiKey && apiKey.trim().length > 0) {
+    try {
+      const res = await fetchJsonWithTimeout(
+        `${base}/v2/sandboxes?state=running,paused`,
+        {
+          method: 'GET',
+          headers: {
+            'X-API-Key': apiKey.trim(),
+            Accept: 'application/json',
+          },
+        },
+        SANDBOX_API_TIMEOUT_MS,
+        fetchImpl,
+      )
+      if (res.ok) return { reachable: true, status: res.status }
+      return {
+        reachable: false,
+        status: res.status,
+        error: redactText(`GET /v2/sandboxes returned HTTP ${String(res.status)}: ${res.text.slice(0, 240)}`, effectiveSecrets),
+      }
+    } catch (error) {
+      return {
+        reachable: false,
+        error: redactText(error instanceof Error ? error.message : String(error), effectiveSecrets),
+      }
+    }
+  }
+
+  try {
+    const healthRes = await fetchJsonWithTimeout(
+      `${base}/health`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      SANDBOX_API_TIMEOUT_MS,
+      fetchImpl,
+    )
+    if (healthRes.ok) return { reachable: true, status: healthRes.status }
+
+    const probeRes = await fetchJsonWithTimeout(
+      `${base}/v2/sandboxes?state=running,paused`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      SANDBOX_API_TIMEOUT_MS,
+      fetchImpl,
+    )
+    if (probeRes.ok || probeRes.status === 401 || probeRes.status === 403) {
+      return {
+        reachable: true,
+        status: probeRes.status,
+        ...(probeRes.ok ? {} : { error: 'Control plane reachable; E2B_API_KEY required for authenticated operations' }),
+      }
+    }
+    return {
+      reachable: false,
+      status: probeRes.status,
+      error: redactText(`Control plane probe returned HTTP ${String(probeRes.status)}`, effectiveSecrets),
+    }
+  } catch (error) {
+    return {
+      reachable: false,
+      error: redactText(error instanceof Error ? error.message : String(error), effectiveSecrets),
+    }
+  }
+}
+
+/** List running and paused CubeSandbox instances. */
+export async function listCubeSandboxes({
+  apiUrl = DEFAULT_E2B_API_URL,
+  apiKey = '',
+  secrets = [],
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = trimTrailingSlashes(apiUrl) || DEFAULT_E2B_API_URL
+  const effectiveSecrets = collectSecrets(undefined, [...secrets, apiKey])
+
+  if (!apiKey || apiKey.trim().length === 0) {
+    return { available: false, reason: 'E2B_API_KEY is not set in harness environment', sandboxes: [] }
+  }
+  try {
+    const res = await fetchJsonWithTimeout(
+      `${base}/v2/sandboxes?state=running,paused`,
+      {
+        method: 'GET',
+        headers: {
+          'X-API-Key': apiKey.trim(),
+          Accept: 'application/json',
+        },
+      },
+      SANDBOX_API_TIMEOUT_MS,
+      fetchImpl,
+    )
+    if (!res.ok) {
+      return {
+        available: false,
+        reason: redactText(`GET /v2/sandboxes failed with HTTP ${String(res.status)}: ${res.text.slice(0, 300)}`, effectiveSecrets),
+        sandboxes: [],
+      }
+    }
+    const parsed = JSON.parse(res.text)
+    const items = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.sandboxes)
+        ? parsed.sandboxes
+        : Array.isArray(parsed?.items)
+          ? parsed.items
+          : []
+    const sandboxes = items
+      .map(item => ({
+        id: extractSandboxId(item),
+        state: typeof item?.state === 'string' ? item.state : 'unknown',
+      }))
+      .filter(entry => entry.id !== undefined)
+    return { available: true, sandboxes }
+  } catch (error) {
+    return {
+      available: false,
+      reason: redactText(error instanceof Error ? error.message : String(error), effectiveSecrets),
+      sandboxes: [],
+    }
+  }
+}
+
+/**
+ * Clean up newly created CubeSandbox instances while unconditionally protecting
+ * `PROTECTED_SANDBOX_ID` and every ID in `preExistingIds`.
+ */
+export async function cleanupNewCubeSandboxes({
+  apiUrl = DEFAULT_E2B_API_URL,
+  apiKey = '',
+  preExistingIds = [],
+  observedIds = [],
+  keepSandboxes = false,
+  secrets = [],
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = trimTrailingSlashes(apiUrl) || DEFAULT_E2B_API_URL
+  const effectiveSecrets = collectSecrets(undefined, [...secrets, apiKey])
+  const protectedIds = new Set([PROTECTED_SANDBOX_ID, ...preExistingIds])
+
+  if (keepSandboxes) {
+    const after = await listCubeSandboxes({ apiUrl: base, apiKey, secrets: effectiveSecrets, fetchImpl })
+    return {
+      skipped: true,
+      reason: '--keep-sandboxes enabled',
+      protectedIds: [...protectedIds],
+      killed: [],
+      failed: [],
+      remaining: after.sandboxes,
+      protectedIntact: !after.available || after.sandboxes.some(s => s.id === PROTECTED_SANDBOX_ID) || !preExistingIds?.includes?.(PROTECTED_SANDBOX_ID),
+    }
+  }
+
+  if (!apiKey || apiKey.trim().length === 0) {
+    return {
+      skipped: true,
+      reason: 'E2B_API_KEY not present in harness environment; skipped CubeSandbox API cleanup',
+      protectedIds: [...protectedIds],
+      killed: [],
+      failed: [],
+      remaining: [],
+      protectedIntact: true,
+    }
+  }
+
+  const current = await listCubeSandboxes({ apiUrl: base, apiKey, secrets: effectiveSecrets, fetchImpl })
+  const candidates = new Set(observedIds)
+  for (const sbx of current.sandboxes) candidates.add(sbx.id)
+
+  const killed = []
+  const failed = []
+
+  for (const id of candidates) {
+    if (!id || id === PROTECTED_SANDBOX_ID || protectedIds.has(id)) continue
+    try {
+      const res = await fetchJsonWithTimeout(
+        `${base}/sandboxes/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-API-Key': apiKey.trim(),
+            Accept: 'application/json',
+          },
+        },
+        SANDBOX_API_TIMEOUT_MS,
+        fetchImpl,
+      )
+      if (res.ok || res.status === 404) {
+        killed.push(id)
+      } else {
+        failed.push({
+          id,
+          error: redactText(`DELETE /sandboxes/${id} HTTP ${String(res.status)}: ${res.text.slice(0, 300)}`, effectiveSecrets),
+        })
+      }
+    } catch (error) {
+      failed.push({
+        id,
+        error: redactText(error instanceof Error ? error.message : String(error), effectiveSecrets),
+      })
+    }
+  }
+
+  const remainingList = await listCubeSandboxes({ apiUrl: base, apiKey, secrets: effectiveSecrets, fetchImpl })
+  const protectedWasKilled = killed.includes(PROTECTED_SANDBOX_ID)
+  return {
+    skipped: false,
+    protectedIds: [...protectedIds],
+    killed,
+    failed,
+    remaining: remainingList.sandboxes,
+    protectedIntact: !protectedWasKilled,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// dsh Host lifecycle, Mayfly headless CLI, and Host Remote RPC
+// ---------------------------------------------------------------------------
+
+function resolveDshBin() {
+  if (process.env.MAYFLY_DSH_BIN) return process.env.MAYFLY_DSH_BIN
+  if (process.env.DSH_BIN) return process.env.DSH_BIN
+  return createRequire(resolve(ROOT, 'packages/cli/package.json')).resolve('@deepseek-ai/dsh/lib/bin.js')
+}
+
+/** Spawn a real local `dsh` Host process on an ephemeral localhost port and wait for readiness. */
+export async function startDshHost({
+  profile = DEFAULT_PROFILE,
+  cwd = ROOT,
+  secretsRef = { secrets: collectSecrets(undefined) },
+} = {}) {
+  const dshBin = resolveDshBin()
+  const child = spawn(
+    process.execPath,
+    [dshBin, '--profile', profile, '--host', '127.0.0.1', '--port', '0', '--no-open'],
+    {
+      cwd,
+      env: { ...process.env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
+
+  let rawBuffer = ''
+  let startupUrl
+  let origin
+  let spawnError
+
+  child.on('error', err => {
+    spawnError = err
+  })
+
+  const onChunk = chunk => {
+    const text = chunk.toString('utf8')
+    rawBuffer = (rawBuffer + text).slice(-40_000)
+    if (startupUrl === undefined) {
+      const match = /mayfly host:\s*(https?:\/\/[^\s\u001b]+)/u.exec(rawBuffer)
+      if (match?.[1] !== undefined) {
+        startupUrl = match[1]
+        try {
+          origin = new URL(startupUrl).origin
+        } catch {
+          origin = '<unknown-origin>'
+        }
+        secretsRef.secrets = collectSecrets(startupUrl, secretsRef.secrets ?? [])
+      }
+    }
+  }
+
+  child.stdout.on('data', onChunk)
+  child.stderr.on('data', onChunk)
+
+  const stop = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    child.kill('SIGTERM')
+    for (let tick = 0; tick < 100 && child.exitCode === null && child.signalCode === null; tick += 1) {
+      await sleep(50)
+    }
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL')
+    }
+  }
+
+  const started = performance.now()
+  for (;;) {
+    if (startupUrl !== undefined) {
+      return {
+        dshBin,
+        child,
+        startupUrl,
+        origin,
+        stop,
+        diagnostics: () => redactText(rawBuffer, secretsRef.secrets),
+      }
+    }
+    if (spawnError !== undefined || child.exitCode !== null || child.signalCode !== null) {
+      await stop()
+      const reason = spawnError !== undefined
+        ? spawnError.message
+        : `exited with code ${String(child.exitCode)} signal ${String(child.signalCode)}`
+      throw new Error(`dsh Host failed before readiness (${reason}):\n${redactText(rawBuffer, secretsRef.secrets)}`)
+    }
+    if (performance.now() - started > HOST_READY_TIMEOUT_MS) {
+      await stop()
+      throw new Error(`dsh Host did not emit "mayfly host: http://..." within ${String(HOST_READY_TIMEOUT_MS)}ms:\n${redactText(rawBuffer, secretsRef.secrets)}`)
+    }
+    await sleep(50)
+  }
+}
+
+/**
+ * Run one non-TTY headless turn through `packages/mayfly/lib/bin.js`, feeding the
+ * task prompt over piped stdin so arbitrary benchmark URLs/prompts bypass CLI argv checks.
+ */
+export async function runMayflyHeadless({
+  startupUrl,
+  cwd,
+  preset = 'mayfly-cloud',
+  task,
+  prompt,
+  timeoutMs = DEFAULT_HEADLESS_TIMEOUT_MS,
+  resumeSessionId,
+  autoApprove = true,
+  questions = 'recommended',
+  permissionMode,
+  secrets = [],
+} = {}) {
+  const effectiveTask = typeof task === 'string' && task.trim().length > 0
+    ? task
+    : typeof prompt === 'string' && prompt.trim().length > 0
+      ? prompt
+      : ''
+  if (effectiveTask.length === 0) {
+    throw new Error('runMayflyHeadless requires a non-empty task string')
+  }
+
+  const mayflyBin = resolve(ROOT, 'packages/mayfly/lib/bin.js')
+  if (!existsSync(mayflyBin)) {
+    throw new Error(`Built Mayfly CLI not found at ${mayflyBin}; run pnpm run build first`)
+  }
+
+  const effectiveSecrets = collectSecrets(startupUrl, secrets)
+  const args = [
+    mayflyBin,
+    '--headless',
+    ...(resumeSessionId
+      ? ['--resume', resumeSessionId]
+      : [...(preset ? ['--preset', preset] : []), ...(cwd ? ['--cwd', cwd] : [])]),
+    '--output-format', 'jsonl',
+    ...(autoApprove ? ['--auto-approve'] : []),
+    ...(questions ? ['--questions', questions] : []),
+    ...(permissionMode ? ['--permission-mode', permissionMode] : []),
+    '--timeout', String(timeoutMs),
+  ]
+
+  const env = {
+    ...process.env,
+    MAYFLY_DSH_STARTUP_URL: startupUrl,
+  }
+  delete env.MAYFLY_SESSION_ID
+  delete env.MAYFLY_TASK
+  delete env.MAYFLY_CWD
+
+  const startedAt = performance.now()
+  const child = spawn(process.execPath, args, {
+    cwd: cwd || ROOT,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+
+  let stdoutRaw = ''
+  let stderrRaw = ''
+  let timedOut = false
+  let spawnError
+
+  child.on('error', err => {
+    spawnError = err
+  })
+  child.stdout.on('data', chunk => {
+    stdoutRaw += chunk.toString('utf8')
+  })
+  child.stderr.on('data', chunk => {
+    stderrRaw += chunk.toString('utf8')
+  })
+
+  child.stdin.on('error', () => {
+    // Ignore EPIPE if child exits before consuming stdin.
+  })
+  child.stdin.end(effectiveTask, 'utf8')
+
+  const killAfterMs = timeoutMs + 30_000
+  const killTimer = setTimeout(() => {
+    timedOut = true
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM')
+      setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      }, 5_000).unref()
+    }
+  }, killAfterMs)
+
+  const exitInfo = await new Promise(resolveExit => {
+    child.once('close', (code, signal) => resolveExit({ code, signal }))
+    child.once('error', () => resolveExit({ code: null, signal: null }))
+  })
+  clearTimeout(killTimer)
+
+  const durationMs = Math.round(performance.now() - startedAt)
+  const events = []
+  const nonJsonLines = []
+
+  for (const rawLine of stdoutRaw.split(/\r?\n/u)) {
+    const line = rawLine.trim()
+    if (line.length === 0) continue
+    try {
+      events.push(JSON.parse(line))
+    } catch {
+      nonJsonLines.push(redactText(line, effectiveSecrets))
+    }
+  }
+
+  let sessionId = resumeSessionId
+  let doneEvent = null
+  let lastSandboxStatus = null
+  const assistantTexts = []
+  const sandboxIds = new Set()
+
+  for (const event of events) {
+    if (event === null || typeof event !== 'object') continue
+    if (event.type === 'session') {
+      const id = event.sessionId ?? event.session_id
+      if (typeof id === 'string' && id.length > 0) sessionId = id
+    } else if (event.type === 'sandbox') {
+      if (event.status && typeof event.status === 'object') {
+        lastSandboxStatus = event.status
+        if (typeof event.status.sandboxId === 'string' && event.status.sandboxId.length > 0) {
+          sandboxIds.add(event.status.sandboxId)
+        }
+      }
+    } else if (event.type === 'assistant') {
+      if (typeof event.text === 'string' && event.text.length > 0) {
+        assistantTexts.push(event.text)
+      }
+    } else if (event.type === 'done') {
+      doneEvent = event
+      const id = event.sessionId ?? event.session_id
+      if (typeof id === 'string' && id.length > 0) sessionId = id
+      const sbx = event.sandboxStatus ?? event.sandbox_status
+      if (sbx && typeof sbx === 'object') {
+        lastSandboxStatus = sbx
+        if (typeof sbx.sandboxId === 'string' && sbx.sandboxId.length > 0) {
+          sandboxIds.add(sbx.sandboxId)
+        }
+      }
+    }
+  }
+
+  return {
+    exitCode: exitInfo.code,
+    signal: exitInfo.signal,
+    timedOut,
+    spawnError: spawnError ? redactText(spawnError.message, effectiveSecrets) : null,
+    durationMs,
+    sessionId: sessionId ?? null,
+    doneEvent: redactObject(doneEvent, effectiveSecrets),
+    lastSandboxStatus: redactObject(lastSandboxStatus, effectiveSecrets),
+    sandboxIds: [...sandboxIds],
+    assistantText: redactText(assistantTexts.join('\n'), effectiveSecrets),
+    eventCount: events.length,
+    events: redactObject(events, effectiveSecrets),
+    nonJsonLines,
+    stderr: redactText(stderrRaw.trim(), effectiveSecrets),
+    rawStdoutForSecretScan: stdoutRaw,
+    rawStderrForSecretScan: stderrRaw,
+  }
+}
+
+/**
+ * Invoke a `mayflyHost.sandboxStatus` (when `action === 'status'`) or
+ * `mayflyHost.sandboxAction` Remote call through the official Host client.
+ */
+export async function callHostSandboxAction({
+  startupUrl,
+  sessionId,
+  action,
+  confirm,
+  allowDirty,
+  branch,
+  paths,
+  targetDir,
+  onConflict,
+  includeDiff,
+  includeIgnored,
+  extraExcludes,
+  workspaceConfig,
+  timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+  secrets = [],
+} = {}) {
+  const effectiveSecrets = collectSecrets(startupUrl, secrets)
+  const clientEntry = resolve(ROOT, 'packages/mayfly/lib/client.js')
+  const remoteEntry = resolve(ROOT, 'packages/host/lib/typert.remote-client.js')
+  if (!existsSync(clientEntry)) {
+    throw new Error(`Built client library not found at ${clientEntry}; run pnpm run build first`)
+  }
+  if (!existsSync(remoteEntry)) {
+    throw new Error(`Built host remote artifact not found at ${remoteEntry}; run pnpm run build first`)
+  }
+
+  const { createHostClient, HostKey } = await import(pathToFileURL(clientEntry).href)
+  const { TYPERT_REMOTE } = await import(pathToFileURL(remoteEntry).href)
+  const client = await createHostClient({
+    key: HostKey(`bench-rpc-${Date.now().toString(36)}`),
+    startupUrl,
+    mayflyHost: TYPERT_REMOTE,
+  })
+
+  const controller = new AbortController()
+  const timer = setTimeout(
+    () => controller.abort(new Error(`Host RPC timed out after ${String(timeoutMs)}ms`)),
+    timeoutMs,
+  )
+
+  try {
+    let result
+    if (action === 'status') {
+      result = await client.remote.mayflyHost.sandboxStatus({ sessionId }, controller.signal)
+    } else {
+      const request = {
+        sessionId,
+        action,
+        ...(confirm !== undefined ? { confirm } : {}),
+        ...(allowDirty !== undefined ? { allowDirty } : {}),
+        ...(branch !== undefined ? { branch } : {}),
+        ...(paths !== undefined ? { paths } : {}),
+        ...(targetDir !== undefined ? { targetDir } : {}),
+        ...(onConflict !== undefined ? { onConflict } : {}),
+        ...(includeDiff !== undefined ? { includeDiff } : {}),
+        ...(includeIgnored !== undefined ? { includeIgnored } : {}),
+        ...(extraExcludes !== undefined ? { extraExcludes } : {}),
+        ...(workspaceConfig !== undefined ? { workspaceConfig } : {}),
+      }
+      result = await client.remote.mayflyHost.sandboxAction(request, controller.signal)
+    }
+
+    if (result?.ok === true) {
+      return redactObject(result.value, effectiveSecrets)
+    }
+    const code = result?.error?.code ?? 'unknown'
+    const message = result?.error?.message ?? 'Remote call failed'
+    const error = new Error(redactText(`mayflyHost.sandboxAction(${String(action)}) failed (${String(code)}): ${String(message)}`, effectiveSecrets))
+    error.code = code
+    throw error
+  } finally {
+    clearTimeout(timer)
+    await client.detach().catch(() => {})
+  }
+}
+
+// ---------------------------------------------------------------------------
+// `.v4.jsonl.zstd` Trace decompression & auditing
+// ---------------------------------------------------------------------------
+
+function decompressZstdJsonl(filePath) {
+  const stdout = execFileSync('zstd', ['-dc', filePath], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  const events = []
+  for (const rawLine of stdout.split(/\r?\n/u)) {
+    const line = rawLine.trim()
+    if (line.length === 0) continue
+    try {
+      events.push(JSON.parse(line))
+    } catch {
+      // Ignore incomplete trailing lines if any.
+    }
+  }
+  return { rawText: stdout, events }
+}
+
+function findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs }) {
+  if (!sessionsDir || !existsSync(sessionsDir) || !mainSessionId) return []
+
+  const workspaceDirs = []
+  for (const entry of readdirSync(sessionsDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) workspaceDirs.push(join(sessionsDir, entry.name))
+  }
+
+  let mainWorkspaceDir = null
+  const candidateFiles = new Set()
+
+  for (const wsDir of workspaceDirs) {
+    let sessionDirs
+    try {
+      sessionDirs = readdirSync(wsDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const sDir of sessionDirs) {
+      if (!sDir.isDirectory()) continue
+      const tracePath = join(wsDir, sDir.name, 'session.v4.jsonl.zstd')
+      if (!existsSync(tracePath)) continue
+      if (sDir.name === mainSessionId) {
+        mainWorkspaceDir = wsDir
+        candidateFiles.add(tracePath)
+        continue
+      }
+      if (typeof startedAtMs === 'number' && startedAtMs > 0) {
+        try {
+          const stats = statSync(tracePath)
+          if (stats.mtimeMs >= startedAtMs - 10_000) {
+            candidateFiles.add(tracePath)
+          }
+        } catch {
+          // Ignore transient stat failures.
+        }
+      }
+    }
+  }
+
+  if (mainWorkspaceDir !== null) {
+    try {
+      for (const sDir of readdirSync(mainWorkspaceDir, { withFileTypes: true })) {
+        if (!sDir.isDirectory()) continue
+        const tracePath = join(mainWorkspaceDir, sDir.name, 'session.v4.jsonl.zstd')
+        if (existsSync(tracePath)) candidateFiles.add(tracePath)
+      }
+    } catch {
+      // Ignore read errors.
+    }
+  }
+
+  const parsedSessions = []
+  for (const tracePath of candidateFiles) {
+    try {
+      const { rawText, events } = decompressZstdJsonl(tracePath)
+      const header = events.find(ev => ev?.type === 'session') ?? null
+      const descriptor = events.find(ev => ev?.type === 'subagent/descriptor')?.data ?? null
+      parsedSessions.push({
+        tracePath,
+        id: header?.id ?? null,
+        parentSession: header?.parentSession ?? null,
+        header,
+        descriptor,
+        rawText,
+        events,
+      })
+    } catch {
+      // Ignore unreadable/corrupt trace files.
+    }
+  }
+
+  const matchedIds = new Set([mainSessionId])
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const session of parsedSessions) {
+      if (session.id && session.parentSession && matchedIds.has(session.parentSession) && !matchedIds.has(session.id)) {
+        matchedIds.add(session.id)
+        grew = true
+      }
+    }
+  }
+
+  return parsedSessions
+    .filter(session => session.id !== null && matchedIds.has(session.id))
+    .sort((a, b) => {
+      if (a.id === mainSessionId) return -1
+      if (b.id === mainSessionId) return 1
+      return (a.header?.createdAt ?? 0) - (b.header?.createdAt ?? 0)
+    })
+}
+
+function extractMessageText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts = []
+  for (const block of content) {
+    if (typeof block === 'string') {
+      parts.push(block)
+    } else if (block && typeof block === 'object') {
+      if (typeof block.text === 'string') parts.push(block.text)
+      else if (typeof block.content === 'string') parts.push(block.content)
+    }
+  }
+  return parts.join('\n')
+}
+
+function parseJsonObjectSafe(raw) {
+  if (raw && typeof raw === 'object') return raw
+  if (typeof raw !== 'string') return null
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function analyzeSingleSessionTrace(session) {
+  const callsById = new Map()
+  const toolExecutions = []
+  const assistantTexts = []
+
+  for (const ev of session.events) {
+    if (!ev || typeof ev !== 'object') continue
+    if (ev.type === 'tool/call') {
+      const data = ev.data ?? {}
+      const callId = data.callId ?? data.id ?? `seq-${String(ev.seq)}`
+      const name = typeof data.name === 'string' ? data.name : 'unknown'
+      const record = {
+        callId,
+        name,
+        seq: ev.seq ?? null,
+        time: typeof ev.time === 'number' ? ev.time : null,
+        argumentsRaw: typeof data.arguments === 'string' ? data.arguments : JSON.stringify(data.arguments ?? {}),
+        argumentsParsed: parseJsonObjectSafe(data.arguments) ?? {},
+        resultSeen: false,
+        isError: false,
+        outputText: '',
+      }
+      callsById.set(callId, record)
+      toolExecutions.push(record)
+    } else if (ev.type === 'tool/result') {
+      const data = ev.data ?? {}
+      const message = data.message ?? {}
+      const callId = message.toolCallId ?? message.source?.callId ?? data.callId ?? null
+      const outputParts = []
+      const bodyText = extractMessageText(message.content)
+      if (bodyText) outputParts.push(bodyText)
+      if (data.error) {
+        const errText = typeof data.error === 'string'
+          ? data.error
+          : [data.error.name, data.error.code, data.error.message].filter(Boolean).join(': ')
+        if (errText && !bodyText.includes(errText)) outputParts.push(errText)
+      }
+      const outputText = outputParts.join('\n')
+      const isError = Boolean(data.isError || message.isError || data.error)
+      let record = callId !== null ? callsById.get(callId) : undefined
+      if (!record) {
+        record = {
+          callId: callId ?? `result-seq-${String(ev.seq)}`,
+          name: 'unknown',
+          seq: ev.seq ?? null,
+          time: typeof ev.time === 'number' ? ev.time : null,
+          argumentsRaw: '',
+          argumentsParsed: {},
+          resultSeen: true,
+          isError,
+          outputText,
+        }
+        toolExecutions.push(record)
+      } else {
+        record.resultSeen = true
+        record.isError = isError
+        record.outputText = outputText
+      }
+    } else if (ev.type === 'assistant/message') {
+      const content = ev.data?.message?.content
+      if (Array.isArray(content)) {
+        const textOnly = content
+          .filter(block => block?.type === 'text' && typeof block.text === 'string')
+          .map(block => block.text)
+          .join('\n')
+        if (textOnly) assistantTexts.push(textOnly)
+      }
+    }
+  }
+
+  return {
+    sessionId: session.id,
+    parentSession: session.parentSession,
+    role: session.parentSession ? 'subagent' : 'main',
+    label: session.descriptor?.label ?? null,
+    tracePath: session.tracePath,
+    eventCount: session.events.length,
+    toolExecutions,
+    assistantText: assistantTexts.join('\n'),
+    rawText: session.rawText,
+  }
+}
+
+/**
+ * Decompress and audit main + descendant subagent `.v4.jsonl.zstd` traces for
+ * tool inventory, transfer/conflict/branch activity, subagent isolation, and secret leaks.
+ */
+export function auditSessionTraces({
+  sessionsDir = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'sessions'),
+  mainSessionId,
+  startedAtMs = 0,
+  secrets = [],
+} = {}) {
+  const effectiveSecrets = collectSecrets(undefined, secrets)
+  const matched = findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs })
+  const analyzed = matched.map(analyzeSingleSessionTrace)
+
+  const toolCounts = {}
+  let totalToolCalls = 0
+  let toolErrorCount = 0
+  let sandboxImportCalls = 0
+  let sandboxExportCalls = 0
+  let conflictDenials = 0
+  let subagentForbiddenToolSuccessCount = 0
+  const branchCalls = {}
+  const sandboxImportEvents = []
+  const sandboxExportEvents = []
+  const conflictDenialEvents = []
+  const branchEvents = []
+  const subagentBranchSet = new Set()
+  const subagentSessions = []
+  const secretLeaks = []
+
+  const scanBranches = text => {
+    if (typeof text !== 'string' || text.length === 0) return
+    for (const match of text.matchAll(SUBAGENT_BRANCH_RE)) {
+      subagentBranchSet.add(match[0])
+    }
+  }
+
+  for (const session of analyzed) {
+    // Secret leak check across raw decompressed trace (never record raw secret value!)
+    for (const secret of effectiveSecrets) {
+      if (secret.length >= 6 && session.rawText.includes(secret)) {
+        secretLeaks.push({
+          sessionId: session.sessionId,
+          role: session.role,
+          kind: 'matched-configured-secret',
+          secretLength: secret.length,
+        })
+      }
+    }
+
+    scanBranches(session.assistantText)
+
+    const sessionToolCounts = {}
+    const forbiddenToolCalls = []
+
+    for (const exec of session.toolExecutions) {
+      toolCounts[exec.name] = (toolCounts[exec.name] ?? 0) + 1
+      sessionToolCounts[exec.name] = (sessionToolCounts[exec.name] ?? 0) + 1
+      totalToolCalls += 1
+      if (exec.isError) toolErrorCount += 1
+
+      const parsedOutput = parseJsonObjectSafe(exec.outputText)
+      const redactedArgs = redactObject(exec.argumentsParsed, effectiveSecrets)
+      const redactedOut = redactText(exec.outputText.slice(0, 1200), effectiveSecrets)
+
+      scanBranches(exec.argumentsRaw)
+      scanBranches(exec.outputText)
+      if (parsedOutput) {
+        if (Array.isArray(parsedOutput.branches)) {
+          for (const b of parsedOutput.branches) {
+            if (typeof b?.name === 'string' && b.name.startsWith('subagent-')) {
+              subagentBranchSet.add(b.name)
+            }
+          }
+        }
+        if (typeof parsedOutput.currentBranch === 'string' && parsedOutput.currentBranch.startsWith('subagent-')) {
+          subagentBranchSet.add(parsedOutput.currentBranch)
+        }
+        if (typeof parsedOutput.branch === 'string' && parsedOutput.branch.startsWith('subagent-')) {
+          subagentBranchSet.add(parsedOutput.branch)
+        }
+      }
+
+      if (session.role === 'subagent' && SUBAGENT_FORBIDDEN_TOOLS.has(exec.name)) {
+        const succeeded = !exec.isError
+        if (succeeded) subagentForbiddenToolSuccessCount += 1
+        forbiddenToolCalls.push({
+          name: exec.name,
+          callId: exec.callId,
+          isError: exec.isError,
+          succeeded,
+          outputExcerpt: redactedOut.slice(0, 300),
+        })
+      }
+
+      if (exec.name === 'sandbox_import') {
+        sandboxImportCalls += 1
+        sandboxImportEvents.push({
+          sessionId: session.sessionId,
+          role: session.role,
+          callId: exec.callId,
+          argumentsParsed: redactedArgs,
+          isError: exec.isError,
+          unchangedCount: typeof parsedOutput?.unchangedCount === 'number' ? parsedOutput.unchangedCount : null,
+          conflictCount: typeof parsedOutput?.conflictCount === 'number' ? parsedOutput.conflictCount : null,
+          excludedSecretsCount: typeof parsedOutput?.excludedSecretsCount === 'number' ? parsedOutput.excludedSecretsCount : null,
+          importedFiles: typeof parsedOutput?.importedFiles === 'number' ? parsedOutput.importedFiles : null,
+          outputExcerpt: redactedOut,
+        })
+      } else if (exec.name === 'sandbox_export') {
+        sandboxExportCalls += 1
+        sandboxExportEvents.push({
+          sessionId: session.sessionId,
+          role: session.role,
+          callId: exec.callId,
+          argumentsParsed: redactedArgs,
+          branch: typeof redactedArgs?.branch === 'string' ? redactedArgs.branch : (typeof parsedOutput?.branch === 'string' ? parsedOutput.branch : null),
+          isError: exec.isError,
+          conflictCount: typeof parsedOutput?.conflictCount === 'number' ? parsedOutput.conflictCount : null,
+          appliedFiles: Array.isArray(parsedOutput?.appliedFiles) ? parsedOutput.appliedFiles : null,
+          deletedFiles: Array.isArray(parsedOutput?.deletedFiles) ? parsedOutput.deletedFiles : null,
+          skippedFiles: Array.isArray(parsedOutput?.skippedFiles) ? parsedOutput.skippedFiles : null,
+          outputExcerpt: redactedOut,
+        })
+      } else if (BRANCH_TOOL_RE.test(exec.name)) {
+        branchCalls[exec.name] = (branchCalls[exec.name] ?? 0) + 1
+        branchEvents.push({
+          sessionId: session.sessionId,
+          role: session.role,
+          callId: exec.callId,
+          name: exec.name,
+          argumentsParsed: redactedArgs,
+          isError: exec.isError,
+          outputExcerpt: redactedOut,
+        })
+      }
+
+      const isConflictEligibleTool = exec.name === 'sandbox_import'
+        || exec.name === 'sandbox_export'
+        || BRANCH_TOOL_RE.test(exec.name)
+      if (
+        isConflictEligibleTool
+        && (
+          CONFLICT_SIGNAL_RE.test(exec.outputText)
+          || (typeof parsedOutput?.conflictCount === 'number' && parsedOutput.conflictCount > 0)
+        )
+      ) {
+        conflictDenials += 1
+        conflictDenialEvents.push({
+          sessionId: session.sessionId,
+          role: session.role,
+          tool: exec.name,
+          callId: exec.callId,
+          isError: exec.isError,
+          outputExcerpt: redactedOut,
+        })
+      }
+    }
+
+    if (session.role === 'subagent') {
+      subagentSessions.push({
+        sessionId: session.sessionId,
+        parentSession: session.parentSession,
+        label: session.label,
+        toolCounts: sessionToolCounts,
+        forbiddenToolCalls,
+      })
+    }
+  }
+
+  return {
+    traceCount: analyzed.length,
+    toolCounts,
+    totalToolCalls,
+    toolErrorCount,
+    sandboxImportCalls,
+    sandboxExportCalls,
+    conflictDenials,
+    branchCalls,
+    subagentBranches: [...subagentBranchSet].sort(),
+    subagentForbiddenToolSuccessCount,
+    subagentSessions,
+    sandboxImportEvents,
+    sandboxExportEvents,
+    conflictDenialEvents,
+    branchEvents,
+    secretLeakDetected: secretLeaks.length > 0,
+    secretLeaks,
+    sessions: analyzed.map(s => ({
+      sessionId: s.sessionId,
+      parentSession: s.parentSession,
+      role: s.role,
+      label: s.label,
+      eventCount: s.eventCount,
+    })),
+  }
+}

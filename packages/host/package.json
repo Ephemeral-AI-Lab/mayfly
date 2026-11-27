@@ -29,6 +29,10 @@
       "types": "./lib/types/settings.d.ts",
       "default": "./lib/settings.js"
     },
+    "./sandbox-preset": {
+      "types": "./lib/types/sandbox-preset.d.ts",
+      "default": "./lib/sandbox-preset.js"
+    },
     "./types": {
       "types": "./lib/types/types.d.ts",
       "default": "./lib/types/types.js"
@@ -56,6 +60,7 @@
     "lib/index.js",
     "lib/startup.js",
     "lib/settings.js",
+    "lib/sandbox-preset.js",
     "lib/conversation.js",
     "lib/chunks/*.js",
     "lib/types/**/*.js",
@@ -85,7 +90,8 @@
     "bundle": {
       "patch": [
         "./cordis.patch.yml",
-        "./presets/mayfly-cordis.patch.yml"
+        "./presets/mayfly-cordis.patch.yml",
+        "./presets/mayfly-cloud.patch.yml"
       ]
     }
   },
@@ -93,6 +99,7 @@
     "@deepseek-ai/dsh-agent-instructions": "0.2.2-rc.5",
     "@deepseek-ai/dsh-agent-preset": "0.2.2-rc.5",
     "@deepseek-ai/dsh-atomic-write": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-bash-local": "0.2.2-rc.5",
     "@deepseek-ai/dsh-command-compact": "0.2.2-rc.5",
     "@deepseek-ai/dsh-command-goal": "0.2.2-rc.5",
     "@deepseek-ai/dsh-compaction-basic": "0.2.2-rc.5",
@@ -139,9 +146,11 @@
     "@deepseek-ai/dsh-compaction": "0.2.2-rc.5",
     "@deepseek-ai/dsh-credentials": "0.2.2-rc.5",
     "@deepseek-ai/dsh-fs": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-fs-patch": "0.2.2-rc.5",
     "@deepseek-ai/dsh-goal": "0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
     "@deepseek-ai/dsh-permission-presets": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-sandbox": "0.2.2-rc.5",
     "@deepseek-ai/dsh-sandbox-policy": "0.2.2-rc.5",
     "@deepseek-ai/dsh-session": "0.2.2-rc.5",
     "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
@@ -150,6 +159,7 @@
     "@deepseek-ai/dsh-shell": "0.2.2-rc.5",
     "@deepseek-ai/dsh-skill": "0.2.2-rc.5",
     "@deepseek-ai/dsh-subagent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-workflow": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
@@ -173,9 +183,11 @@
     "@deepseek-ai/dsh-compaction": "0.2.2-rc.5",
     "@deepseek-ai/dsh-credentials": "0.2.2-rc.5",
     "@deepseek-ai/dsh-fs": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-fs-patch": "0.2.2-rc.5",
     "@deepseek-ai/dsh-goal": "0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
     "@deepseek-ai/dsh-permission-presets": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-sandbox": "0.2.2-rc.5",
     "@deepseek-ai/dsh-sandbox-policy": "0.2.2-rc.5",
     "@deepseek-ai/dsh-session": "0.2.2-rc.5",
     "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
@@ -184,6 +196,7 @@
     "@deepseek-ai/dsh-shell": "0.2.2-rc.5",
     "@deepseek-ai/dsh-skill": "0.2.2-rc.5",
     "@deepseek-ai/dsh-subagent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-workflow": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/dsh-typert-generator": "0.2.2-rc.5",

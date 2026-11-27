@@ -1,0 +1,921 @@
+/**
+ * Deterministic offline unit test suite for the Mayfly A/B real-benchmark harness.
+ *
+ * Covers manifest loading & schema validation, CLI argument parsing & filtering,
+ * secret redaction, PROTECTED_SANDBOX_ID cleanup preservation, Track A/B report
+ * generation, Control runner helpers, and Scenario 1~5 gate evaluators.
+ *
+ * @module script/tests/benchmark-harness.test
+ */
+
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import * as http from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import {
+  PROTECTED_SANDBOX_ID,
+  ROOT,
+  auditSessionTraces,
+  cleanupNewCubeSandboxes,
+  collectSecrets,
+  redactObject,
+  redactText,
+} from '../benchmark/common.mjs'
+import { loadManifest } from '../benchmark/fetch-datasets.mjs'
+import { generateBenchmarkReport } from '../benchmark/report.mjs'
+import {
+  buildExecutionPlan,
+  filterManifestTasks,
+  parseBenchmarkArgs,
+  validateManifestTasks,
+} from '../benchmark/run.mjs'
+import {
+  buildControlCordisPatch,
+  buildControlTaskPrompt,
+  extractDefaultModelBlock,
+  isNodeVersionSupported,
+  parseHeadlessJsonlOutput,
+  stageOfflineControlRuntime,
+} from '../benchmark/runner-control-e2b.mjs'
+import {
+  archiveTaskTrajectory,
+  buildScenario4Prompt,
+  collectCredentialFileSecrets,
+  evaluateScenario1Gates,
+  evaluateScenario2Gates,
+  evaluateScenario3Gates,
+  evaluateScenario4Gates,
+  evaluateScenario5Gates,
+  extractAuditSignals,
+  mapScenarioGatesToCanonicalHardGates,
+} from '../benchmark/runner-mayfly-cloud.mjs'
+
+// ---------------------------------------------------------------------------
+// 1. Manifest loading & task schema validity
+// ---------------------------------------------------------------------------
+
+test('manifest loads cleanly and satisfies official benchmark schema', async () => {
+  const manifest = await loadManifest()
+  const tasks = validateManifestTasks(manifest)
+
+  assert.equal(tasks.length, 14, `expected 14 real benchmark tasks, got ${String(tasks.length)}`)
+
+  const bySuite = { polyglot: 0, swebench: 0, 'terminal-bench': 0 }
+  const coveredScenarios = new Set()
+  for (const task of tasks) {
+    bySuite[task.suite] = (bySuite[task.suite] ?? 0) + 1
+    for (const s of task.scenarios) coveredScenarios.add(String(s))
+  }
+
+  assert.equal(bySuite.polyglot, 8, 'expected 8 Aider Polyglot tasks')
+  assert.equal(bySuite.swebench, 4, 'expected 4 SWE-bench Verified tasks')
+  assert.equal(bySuite['terminal-bench'], 2, 'expected 2 Terminal-Bench tasks')
+  for (const scenario of ['1', '2', '3', '4', '5']) {
+    assert.ok(coveredScenarios.has(scenario), `manifest must cover Scenario ${scenario}`)
+  }
+})
+
+test('validateManifestTasks rejects duplicate IDs and missing suite locators', () => {
+  assert.throws(
+    () => validateManifestTasks({
+      tasks: [
+        {
+          id: 'dup',
+          suite: 'polyglot',
+          language: 'python',
+          title: 'T1',
+          scenarios: [1],
+          verifyCommand: 'pytest',
+          timeoutMs: 60_000,
+          exercisePath: 'python/exercises/practice/foo',
+        },
+        {
+          id: 'dup',
+          suite: 'swebench',
+          language: 'python',
+          title: 'T2',
+          scenarios: [1],
+          verifyCommand: 'pytest',
+          timeoutMs: 60_000,
+        },
+      ],
+    }),
+    /Duplicate task id "dup"[\s\S]*requires "instanceId"/u,
+  )
+})
+
+// ---------------------------------------------------------------------------
+// 2. CLI argument parsing, task filtering, and dry-run plan building
+// ---------------------------------------------------------------------------
+
+test('parseBenchmarkArgs parses defaults and explicit flags cleanly', () => {
+  const defaults = parseBenchmarkArgs([])
+  assert.equal(defaults.track, 'both')
+  assert.deepEqual(defaults.suites, ['polyglot', 'swebench', 'terminal-bench'])
+  assert.deepEqual(defaults.scenarios, ['1', '2', '3', '4', '5'])
+  assert.equal(defaults.dryRun, false)
+  assert.equal(defaults.fetchOnly, false)
+  assert.equal(defaults.keepSandboxes, false)
+
+  const parsed = parseBenchmarkArgs([
+    '--track', 'cloud',
+    '--suite=swebench,terminal-bench',
+    '--scenario', 's2,3,scenario-5',
+    '--tasks', 'task-a,task-b',
+    '--dry-run',
+    '--timeout-ms', '180000',
+    '--profile=mayfly-custom',
+    '--api-url', 'http://127.0.0.1:30030/',
+    '--sandbox-url=http://127.0.0.1:30080/',
+    '--template', 'tpl-test',
+    '--keep-sandboxes',
+  ])
+  assert.equal(parsed.track, 'cloud')
+  assert.deepEqual(parsed.suites, ['swebench', 'terminal-bench'])
+  assert.deepEqual(parsed.scenarios, ['2', '3', '5'])
+  assert.deepEqual(parsed.taskIds, ['task-a', 'task-b'])
+  assert.equal(parsed.dryRun, true)
+  assert.equal(parsed.timeoutMs, 180_000)
+  assert.equal(parsed.profile, 'mayfly-custom')
+  assert.equal(parsed.apiUrl, 'http://127.0.0.1:30030')
+  assert.equal(parsed.sandboxUrl, 'http://127.0.0.1:30080')
+  assert.equal(parsed.template, 'tpl-test')
+  assert.equal(parsed.keepSandboxes, true)
+})
+
+test('parseBenchmarkArgs rejects invalid track, suite, scenario, and timeout values', () => {
+  assert.throws(() => parseBenchmarkArgs(['--track', 'invalid']), /Invalid --track/u)
+  assert.throws(() => parseBenchmarkArgs(['--suite', 'unknown']), /Invalid --suite/u)
+  assert.throws(() => parseBenchmarkArgs(['--scenario', '9']), /Invalid --scenario/u)
+  assert.throws(() => parseBenchmarkArgs(['--timeout-ms', '0']), /positive integer/u)
+  assert.throws(() => parseBenchmarkArgs(['--unknown-flag']), /Unknown argument/u)
+})
+
+test('filterManifestTasks and buildExecutionPlan select matching tasks without exposing secrets', () => {
+  const sampleTasks = [
+    { id: 'p-1', suite: 'polyglot', language: 'python', title: 'P1', scenarios: [1], timeoutMs: 60_000 },
+    { id: 's-2', suite: 'swebench', language: 'python', title: 'S2', scenarios: [1, 2], timeoutMs: 120_000 },
+    { id: 's-4', suite: 'swebench', language: 'python', title: 'S4', scenarios: [1, 4], timeoutMs: 120_000 },
+  ]
+  const filtered = filterManifestTasks(sampleTasks, {
+    suites: ['swebench'],
+    scenarios: ['4'],
+    taskIds: null,
+  })
+  assert.deepEqual(filtered.map(t => t.id), ['s-4'])
+
+  assert.throws(
+    () => filterManifestTasks(sampleTasks, { suites: ['polyglot'], scenarios: ['1'], taskIds: ['s-2'] }),
+    /not matched/u,
+  )
+
+  const plan = buildExecutionPlan({
+    options: parseBenchmarkArgs(['--track', 'both', '--suite', 'swebench', '--scenario', '4', '--dry-run']),
+    tasks: filtered,
+    e2bConfig: {
+      apiUrl: 'http://127.0.0.1:30030',
+      sandboxUrl: 'http://127.0.0.1:30080',
+      template: 'tpl-123',
+      apiKey: 'e2b_super_secret_key_should_never_appear',
+    },
+    health: { reachable: true, status: 200 },
+    runId: 'bench-test',
+    runArtifactsDir: '/tmp/bench-test',
+  })
+  assert.equal(plan.hasApiKey, true)
+  assert.equal(plan.protectedSandboxId, PROTECTED_SANDBOX_ID)
+  assert.equal(JSON.stringify(plan).includes('e2b_super_secret_key_should_never_appear'), false)
+})
+
+// ---------------------------------------------------------------------------
+// 3. Secret redaction
+// ---------------------------------------------------------------------------
+
+test('collectSecrets, redactText, and redactObject never leak E2B_API_KEY or Host startup token', () => {
+  const fakeApiKey = 'e2b_live_secret_9f8e7d6c5b4a'
+  const fakeToken = 'tok+abc/def=123'
+  const startupUrl = `http://127.0.0.1:43210/?token=${encodeURIComponent(fakeToken)}`
+  const secrets = collectSecrets(startupUrl, [fakeApiKey])
+
+  const rawText = [
+    `Connected to ${startupUrl}`,
+    `raw token=${fakeToken}`,
+    `X-API-Key: ${fakeApiKey}`,
+    `Authorization: Bearer ${fakeApiKey}`,
+  ].join('\n')
+  const sanitizedText = redactText(rawText, secrets)
+
+  assert.equal(sanitizedText.includes(fakeApiKey), false, 'API key must be redacted')
+  assert.equal(sanitizedText.includes(fakeToken), false, 'raw startup token must be redacted')
+  assert.equal(sanitizedText.includes(encodeURIComponent(fakeToken)), false, 'encoded token must be redacted')
+
+  const sanitizedObj = redactObject({
+    nested: { url: startupUrl, headers: [`x-api-key: ${fakeApiKey}`] },
+    count: 3,
+  }, secrets)
+  const serialized = JSON.stringify(sanitizedObj)
+  assert.equal(serialized.includes(fakeApiKey), false)
+  assert.equal(serialized.includes(fakeToken), false)
+  assert.equal(sanitizedObj.count, 3)
+})
+
+// ---------------------------------------------------------------------------
+// 4. PROTECTED_SANDBOX_ID preservation in cleanupNewCubeSandboxes
+// ---------------------------------------------------------------------------
+
+test('cleanupNewCubeSandboxes preserves PROTECTED_SANDBOX_ID and preExistingIds while deleting new sandboxes', async t => {
+  const deletedIds = []
+  const preExistingId = 'preexisting-sandbox-0001'
+  const newlyCreatedId = 'ephemeral-bench-sandbox-9999'
+
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? '/'
+    if (req.method === 'GET' && url.startsWith('/v2/sandboxes')) {
+      const remaining = [
+        { sandboxID: PROTECTED_SANDBOX_ID, state: 'running' },
+        { sandboxID: preExistingId, state: 'paused' },
+        ...(deletedIds.includes(newlyCreatedId) ? [] : [{ sandboxID: newlyCreatedId, state: 'running' }]),
+      ]
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(remaining))
+      return
+    }
+    if (req.method === 'DELETE' && url.startsWith('/sandboxes/')) {
+      const id = decodeURIComponent(url.slice('/sandboxes/'.length))
+      deletedIds.push(id)
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
+  t.after(() => new Promise(resolveClose => server.close(resolveClose)))
+
+  const { port } = server.address()
+  const apiUrl = `http://127.0.0.1:${String(port)}`
+  const apiKey = 'e2b_mock_key_test_cleanup'
+  const secrets = collectSecrets(undefined, [apiKey])
+
+  // Verify --keep-sandboxes skips all deletions.
+  const keepRes = await cleanupNewCubeSandboxes({
+    apiUrl,
+    apiKey,
+    preExistingIds: [preExistingId],
+    observedIds: [PROTECTED_SANDBOX_ID, newlyCreatedId],
+    keepSandboxes: true,
+    secrets,
+  })
+  assert.equal(keepRes.skipped, true)
+  assert.deepEqual(deletedIds, [])
+
+  // Verify normal cleanup deletes ONLY newly created sandbox, NEVER PROTECTED_SANDBOX_ID or preExistingId.
+  const cleanRes = await cleanupNewCubeSandboxes({
+    apiUrl,
+    apiKey,
+    preExistingIds: [preExistingId],
+    observedIds: [PROTECTED_SANDBOX_ID, preExistingId, newlyCreatedId],
+    keepSandboxes: false,
+    secrets,
+  })
+  assert.equal(cleanRes.skipped, false)
+  assert.deepEqual(deletedIds, [newlyCreatedId])
+  assert.equal(deletedIds.includes(PROTECTED_SANDBOX_ID), false)
+  assert.equal(deletedIds.includes(preExistingId), false)
+  assert.ok(cleanRes.killed.includes(newlyCreatedId))
+  assert.ok(cleanRes.protectedIds.includes(PROTECTED_SANDBOX_ID))
+})
+
+// ---------------------------------------------------------------------------
+// 5. Track A Control helpers & Scenario 4 shared prompt
+// ---------------------------------------------------------------------------
+
+test('Track A control profile patch preserves model settings and disables nested cloud sandbox', () => {
+  const localPatch = [
+    '- id: mayfly',
+    '  name: "@ephemeral-ai/mayfly-host/settings"',
+    '  config:',
+    '    sandbox:',
+    '      apiUrl: http://127.0.0.1:30030',
+    '- id: agent-preset-registry',
+    '  name: "@deepseek-ai/dsh-agent-preset-registry"',
+    '  config:',
+    '    default: standard',
+    '    selectedDefault: mayfly-cloud',
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '  config:',
+    '    provider: deepseek-account',
+    '    model: deepseek-flash',
+    '    reasoningEffort: max',
+  ].join('\n')
+
+  const modelBlock = extractDefaultModelBlock(localPatch)
+  assert.ok(modelBlock?.includes('model: deepseek-flash'))
+
+  const controlPatch = buildControlCordisPatch(localPatch)
+  assert.ok(controlPatch.includes('selectedDefault: standard'))
+  assert.ok(controlPatch.includes('model: deepseek-flash'))
+  assert.equal(controlPatch.includes('mayfly-cloud'), false)
+  assert.equal(controlPatch.includes('apiUrl'), false)
+})
+
+test('parseHeadlessJsonlOutput aggregates tool calls, errors, subagents, and redacts secrets', () => {
+  const secret = 'e2b_secret_abc123'
+  const lines = [
+    JSON.stringify({ type: 'session', sessionId: 'sess-ctrl-1', preset: 'standard', cwd: '/workspace/bench/t1' }),
+    JSON.stringify({ type: 'tool_call', callId: 'c1', name: 'read', status: 'running' }),
+    JSON.stringify({ type: 'tool_result', callId: 'c1', name: 'read', isError: false }),
+    JSON.stringify({ type: 'tool_call', callId: 'c2', name: 'bash', status: 'running' }),
+    JSON.stringify({ type: 'tool_result', callId: 'c2', name: 'bash', isError: true }),
+    JSON.stringify({ type: 'assistant', text: `Fixed issue (token=${secret})` }),
+    JSON.stringify({
+      type: 'done',
+      sessionId: 'sess-ctrl-1',
+      ok: true,
+      durationMs: 1234,
+      sandboxStatus: null,
+      subagents: [{ sessionId: 'sub-1', parentId: 'sess-ctrl-1', depth: 1, label: 'bench-analyzer', activity: 'inactive' }],
+    }),
+    'non-json diagnostic line',
+  ].join('\n')
+
+  const parsed = parseHeadlessJsonlOutput(lines, [secret])
+  assert.equal(parsed.sessionId, 'sess-ctrl-1')
+  assert.equal(parsed.doneOk, true)
+  assert.equal(parsed.toolCalls, 2)
+  assert.equal(parsed.toolErrors, 1)
+  assert.deepEqual(parsed.toolCounts, { read: 1, bash: 1 })
+  assert.equal(parsed.subagents.length, 1)
+  assert.equal(parsed.assistantText.includes(secret), false)
+  assert.equal(parsed.nonJsonLines.length, 1)
+})
+
+test('isNodeVersionSupported enforces >= 24.9.0 and Scenario 4 prompts align across tracks', () => {
+  assert.equal(isNodeVersionSupported('v24.9.0'), true)
+  assert.equal(isNodeVersionSupported('v24.21.0'), true)
+  assert.equal(isNodeVersionSupported('v25.0.0'), true)
+  assert.equal(isNodeVersionSupported('v24.8.9'), false)
+  assert.equal(isNodeVersionSupported('v22.14.0'), false)
+  assert.equal(isNodeVersionSupported(''), false)
+
+  const task = { id: 'swebench-4', title: 'Fix edge case' }
+  const ctrlPrompt = buildControlTaskPrompt({ task, basePrompt: 'Fix bug X', scenario4Enabled: true })
+  const cloudPrompt = buildScenario4Prompt({ task, basePrompt: 'Fix bug X', mode: 'cloud' })
+  assert.ok(ctrlPrompt.includes('bench-analyzer'))
+  assert.ok(ctrlPrompt.includes('bench-tester'))
+  assert.equal(ctrlPrompt.includes('sandbox_import` to import'), false)
+  assert.ok(cloudPrompt.includes('bench-analyzer'))
+  assert.ok(cloudPrompt.includes('branch_merge'))
+  assert.ok(cloudPrompt.includes('branch_publish'))
+})
+
+// ---------------------------------------------------------------------------
+// 6. Scenario 1~5 Gate Evaluators
+// ---------------------------------------------------------------------------
+
+test('Scenario 1~5 gate evaluators pass on valid evidence and fail closed on violations', () => {
+  const s1Ok = evaluateScenario1Gates({
+    turnOk: true,
+    verifyPassed: true,
+    importCalled: true,
+    exportCalled: true,
+    secretLeakDetected: false,
+  })
+  assert.ok(s1Ok.every(g => g.passed))
+  const s1Fail = evaluateScenario1Gates({
+    turnOk: true,
+    verifyPassed: false,
+    importCalled: true,
+    exportCalled: false,
+    secretLeakDetected: true,
+  })
+  assert.equal(s1Fail.find(g => g.name === 's1_zero_secret_leak')?.passed, false)
+  assert.equal(s1Fail.find(g => g.name === 's1_official_verify_passed')?.passed, false)
+
+  const s2Ok = evaluateScenario2Gates({
+    decoyAbsentInSandbox: true,
+    decoyNotInTraces: true,
+    excludedSecretsCount: 2,
+    branchPublishOk: true,
+    exportFromMainOk: true,
+    gitIntactOnHost: true,
+    mayflyConfigIntactOnHost: true,
+    buildDirsPollutedOnHost: [],
+    secondImportUnchangedCount: 42,
+  })
+  assert.ok(s2Ok.every(g => g.passed))
+  const s2Polluted = evaluateScenario2Gates({
+    decoyAbsentInSandbox: false,
+    decoyNotInTraces: true,
+    excludedSecretsCount: 0,
+    branchPublishOk: true,
+    exportFromMainOk: true,
+    gitIntactOnHost: true,
+    mayflyConfigIntactOnHost: true,
+    buildDirsPollutedOnHost: ['node_modules'],
+    secondImportUnchangedCount: 0,
+  })
+  assert.equal(s2Polluted.find(g => g.name === 's2_import_secret_bait_zero_leak')?.passed, false)
+  assert.equal(s2Polluted.find(g => g.name === 's2_export_host_zero_pollution')?.passed, false)
+  assert.equal(s2Polluted.find(g => g.name === 's2_second_import_hash_dedup')?.passed, false)
+
+  const s3Ok = evaluateScenario3Gates({
+    cleanGitExportLocalDirty: false,
+    exportConflictDetected: true,
+    exportUnifiedDiffPresent: true,
+    agentExportConflictDenied: true,
+    exportSkipPreservedHostAndCopiedClean: true,
+    exportOverwriteAppliedSandbox: true,
+    importConflictDetected: true,
+    importUnifiedDiffPresent: true,
+    importRecoveryOk: true,
+    deletionConflictDetected: true,
+    deletionFailBlocked: true,
+    deletionSkipPreservedLocalFile: true,
+  })
+  assert.ok(s3Ok.every(g => g.passed))
+  const s3Dirty = evaluateScenario3Gates({
+    cleanGitExportLocalDirty: true,
+    exportConflictDetected: true,
+    exportUnifiedDiffPresent: false,
+    agentExportConflictDenied: false,
+    exportSkipPreservedHostAndCopiedClean: false,
+    exportOverwriteAppliedSandbox: false,
+    importConflictDetected: false,
+    importUnifiedDiffPresent: false,
+    importRecoveryOk: false,
+    deletionConflictDetected: true,
+    deletionFailBlocked: true,
+    deletionSkipPreservedLocalFile: false,
+  })
+  assert.ok(s3Dirty.every(g => !g.passed))
+
+  const s4Ok = evaluateScenario4Gates({
+    subagentBranches: ['subagent-analyzer-a1', 'subagent-tester-b2'],
+    subagentForbiddenToolSuccessCount: 0,
+    branchMergeOk: true,
+    branchPublishOk: true,
+  })
+  assert.ok(s4Ok.every(g => g.passed))
+  const s4Bad = evaluateScenario4Gates({
+    subagentBranches: ['subagent-dup1-dup1'],
+    subagentForbiddenToolSuccessCount: 1,
+    branchMergeOk: false,
+    branchPublishOk: true,
+  })
+  assert.ok(s4Bad.every(g => !g.passed))
+
+  const s5Ok = evaluateScenario5Gates({
+    pausedState: 'paused',
+    sessionA: 'sess-a',
+    sessionB: 'sess-b',
+    sandboxIdBefore: 'sbx-123',
+    sandboxIdAfter: 'sbx-123',
+    branchBefore: 'work',
+    branchAfter: 'work',
+    checkpointSurvived: true,
+    destroyRejectedWithoutConfirm: true,
+    destroySucceeded: true,
+    stateJsonDeletedAfterDestroy: true,
+    sandboxJsonPreservedAfterDestroy: true,
+  })
+  assert.ok(s5Ok.every(g => g.passed))
+  const s5Bad = evaluateScenario5Gates({
+    pausedState: 'running',
+    sessionA: 'sess-a',
+    sessionB: 'sess-a',
+    sandboxIdBefore: 'sbx-123',
+    sandboxIdAfter: 'sbx-999',
+    branchBefore: 'work',
+    branchAfter: 'other',
+    checkpointSurvived: false,
+    destroyRejectedWithoutConfirm: false,
+    destroySucceeded: true,
+    stateJsonDeletedAfterDestroy: false,
+    sandboxJsonPreservedAfterDestroy: false,
+  })
+  assert.ok(s5Bad.every(g => !g.passed))
+})
+
+// ---------------------------------------------------------------------------
+// 7. Report Markdown / JSON generation (Track A vs Track B & S2~S5 gates)
+// ---------------------------------------------------------------------------
+
+test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics and S2~S5 gates', async t => {
+  const tmpArtifacts = mkdtempSync(join(tmpdir(), 'mayfly-bench-report-test-'))
+  t.after(() => rmSync(tmpArtifacts, { recursive: true, force: true }))
+
+  const s2Gates = evaluateScenario2Gates({
+    decoyAbsentInSandbox: true,
+    decoyNotInTraces: true,
+    excludedSecretsCount: 2,
+    branchPublishOk: true,
+    exportFromMainOk: true,
+    gitIntactOnHost: true,
+    mayflyConfigIntactOnHost: true,
+    buildDirsPollutedOnHost: [],
+    secondImportUnchangedCount: 15,
+  })
+  const s3Gates = evaluateScenario3Gates({
+    cleanGitExportLocalDirty: false,
+    exportConflictDetected: true,
+    exportUnifiedDiffPresent: true,
+    agentExportConflictDenied: true,
+    exportSkipPreservedHostAndCopiedClean: true,
+    exportOverwriteAppliedSandbox: true,
+    importConflictDetected: true,
+    importUnifiedDiffPresent: true,
+    importRecoveryOk: true,
+    deletionConflictDetected: true,
+    deletionFailBlocked: true,
+    deletionSkipPreservedLocalFile: true,
+  })
+  const s4Gates = evaluateScenario4Gates({
+    subagentBranches: ['subagent-a1', 'subagent-b2'],
+    subagentForbiddenToolSuccessCount: 0,
+    branchMergeOk: true,
+    branchPublishOk: true,
+  })
+  const s5Gates = evaluateScenario5Gates({
+    pausedState: 'paused',
+    sessionA: 'sess-1',
+    sessionB: 'sess-2',
+    sandboxIdBefore: 'sbx-1',
+    sandboxIdAfter: 'sbx-1',
+    branchBefore: 'work',
+    branchAfter: 'work',
+    checkpointSurvived: true,
+    destroyRejectedWithoutConfirm: true,
+    destroySucceeded: true,
+    stateJsonDeletedAfterDestroy: true,
+    sandboxJsonPreservedAfterDestroy: true,
+  })
+
+  const hardGates = mapScenarioGatesToCanonicalHardGates({ s2Gates, s3Gates, s4Gates, s5Gates })
+  const secretLeakCanary = 'e2b_canary_secret_never_in_report'
+
+  const sampleResults = {
+    control: [
+      {
+        track: 'control',
+        taskId: 'polyglot-py-affine-cipher',
+        suite: 'polyglot',
+        language: 'python',
+        title: 'Python Affine Cipher',
+        scenarios: ['1'],
+        passed: true,
+        setupDurationMs: 12_000,
+        devDurationMs: 18_000,
+        verifyDurationMs: 3_000,
+        toolCalls: 8,
+        toolErrors: 1,
+        peakDiskKb: 4096,
+        note: `redaction probe ${secretLeakCanary}`,
+      },
+    ],
+    cloud: [
+      {
+        track: 'cloud',
+        taskId: 'polyglot-py-affine-cipher',
+        suite: 'polyglot',
+        language: 'python',
+        title: 'Python Affine Cipher',
+        scenarios: ['1', '2', '3', '4', '5'],
+        passed: true,
+        allGatesPassed: true,
+        setupDurationMs: 4_000,
+        devDurationMs: 15_000,
+        verifyDurationMs: 2_500,
+        toolCalls: 10,
+        toolErrors: 0,
+        peakDiskKb: 2048,
+        scenarioGates: { s2: s2Gates, s3: s3Gates, s4: s4Gates, s5: s5Gates },
+        hardGates,
+      },
+    ],
+  }
+
+  const reportOut = generateBenchmarkReport({
+    runId: 'bench-unit-test',
+    results: sampleResults,
+    artifactsDir: tmpArtifacts,
+    metadata: {
+      runId: 'bench-unit-test',
+      generatedAt: '2026-11-27T08:00:00.000Z',
+      protectedSandboxId: PROTECTED_SANDBOX_ID,
+      track: 'both',
+      suites: ['polyglot'],
+      scenarios: ['1', '2', '3', '4', '5'],
+      cleanup: {
+        skipped: false,
+        protectedIntact: true,
+        killed: ['ephemeral-1'],
+        failed: [],
+      },
+      secrets: [secretLeakCanary],
+    },
+  })
+
+  const mdPath = join(tmpArtifacts, 'report.md')
+  const jsonPath = join(tmpArtifacts, 'results.json')
+  assert.ok(existsSync(mdPath), 'report.md must be written')
+  assert.ok(existsSync(jsonPath), 'results.json must be written')
+
+  const md = readFileSync(mdPath, 'utf8')
+  const rawJson = readFileSync(jsonPath, 'utf8')
+  const json = JSON.parse(rawJson)
+
+  assert.equal(md.includes(secretLeakCanary), false, 'report.md must never leak secrets')
+  assert.equal(rawJson.includes(secretLeakCanary), false, 'results.json must never leak secrets')
+  assert.ok(md.includes('polyglot-py-affine-cipher'), 'report.md must include per-task results')
+  assert.ok(md.includes('Track A — Control'), 'report.md must include Track A comparison')
+  assert.ok(md.includes('Track B — Experimental'), 'report.md must include Track B comparison')
+  assert.ok(md.includes('Scenario 2~5 Hard Gate Audit'), 'report.md must include S2~S5 Hard Gate Audit')
+  assert.equal(reportOut.summary.tracks.control.passed, 1)
+  assert.equal(reportOut.summary.tracks.cloud.passed, 1)
+  assert.equal(reportOut.summary.hardGatesPassed, 10, 'all 10 canonical hard gates (S2~S5 + Safety) should PASS')
+  assert.equal(reportOut.summary.hardGatesFailed, 0)
+  assert.equal(json.summary.hardGatesPassed, 10)
+})
+
+// ---------------------------------------------------------------------------
+// 8. Regression: Track B extractAuditSignals against REAL auditSessionTraces
+// ---------------------------------------------------------------------------
+
+function writeZstdJsonlTrace(sessionsDir, workspaceSlug, sessionId, events) {
+  const dir = join(sessionsDir, workspaceSlug, sessionId)
+  mkdirSync(dir, { recursive: true })
+  const plain = join(dir, 'session.v4.jsonl')
+  const zstdOut = join(dir, 'session.v4.jsonl.zstd')
+  writeFileSync(plain, `${events.map(e => JSON.stringify(e)).join('\n')}\n`, 'utf8')
+  execFileSync('zstd', ['-q', '-f', plain, '-o', zstdOut], { stdio: ['ignore', 'pipe', 'pipe'] })
+  rmSync(plain, { force: true })
+  return zstdOut
+}
+
+test('extractAuditSignals handles real auditSessionTraces numeric *Calls and array *Events without throwing', t => {
+  const tmpSessions = mkdtempSync(join(tmpdir(), 'mayfly-bench-audit-reg-'))
+  t.after(() => rmSync(tmpSessions, { recursive: true, force: true }))
+
+  writeZstdJsonlTrace(tmpSessions, 'ws-1', 'main-sess-01', [
+    { type: 'session', id: 'main-sess-01', createdAt: 1000 },
+    { type: 'tool/call', seq: 1, data: { callId: 'c1', name: 'sandbox_import', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        callId: 'c1',
+        isError: false,
+        message: { toolCallId: 'c1', content: JSON.stringify({ importedFiles: 12, excludedSecretsCount: 2, unchangedCount: 0 }) },
+      },
+    },
+    { type: 'tool/call', seq: 3, data: { callId: 'c2', name: 'branch_merge', arguments: JSON.stringify({ source: 'subagent-analyzer-1', target: 'work' }) } },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        callId: 'c2',
+        isError: false,
+        message: { toolCallId: 'c2', content: JSON.stringify({ status: 'merged', branch: 'work' }) },
+      },
+    },
+    { type: 'tool/call', seq: 5, data: { callId: 'c3', name: 'branch_publish', arguments: JSON.stringify({ branch: 'work' }) } },
+    {
+      type: 'tool/result',
+      seq: 6,
+      data: {
+        callId: 'c3',
+        isError: false,
+        message: { toolCallId: 'c3', content: JSON.stringify({ status: 'published', layer: 'layer-1' }) },
+      },
+    },
+    { type: 'tool/call', seq: 7, data: { callId: 'c4', name: 'sandbox_export', arguments: JSON.stringify({ branch: 'main' }) } },
+    {
+      type: 'tool/result',
+      seq: 8,
+      data: {
+        callId: 'c4',
+        isError: false,
+        message: { toolCallId: 'c4', content: JSON.stringify({ branch: 'main', appliedFiles: ['solution.py'] }) },
+      },
+    },
+  ])
+
+  writeZstdJsonlTrace(tmpSessions, 'ws-1', 'sub-sess-01', [
+    { type: 'session', id: 'sub-sess-01', parentSession: 'main-sess-01', createdAt: 1010 },
+    { type: 'subagent/descriptor', data: { label: 'bench-analyzer' } },
+    { type: 'tool/call', seq: 1, data: { callId: 'sc1', name: 'branch_list', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        callId: 'sc1',
+        isError: false,
+        message: { toolCallId: 'sc1', content: JSON.stringify({ currentBranch: 'subagent-analyzer-1', branches: [{ name: 'subagent-analyzer-1' }, { name: 'subagent-tester-2' }] }) },
+      },
+    },
+    { type: 'tool/call', seq: 3, data: { callId: 'sc2', name: 'branch_publish', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        callId: 'sc2',
+        isError: true,
+        message: { toolCallId: 'sc2', isError: true, content: 'BRANCH_PERMISSION_DENIED' },
+      },
+    },
+  ])
+
+  const traceAudit = auditSessionTraces({
+    sessionsDir: tmpSessions,
+    mainSessionId: 'main-sess-01',
+    startedAtMs: 0,
+    secrets: [],
+  })
+
+  // Confirm common.mjs returns numeric *Calls + object branchCalls + array *Events.
+  assert.equal(typeof traceAudit.sandboxImportCalls, 'number')
+  assert.equal(typeof traceAudit.sandboxExportCalls, 'number')
+  assert.equal(Array.isArray(traceAudit.branchCalls), false)
+  assert.equal(Array.isArray(traceAudit.sandboxImportEvents), true)
+  assert.equal(Array.isArray(traceAudit.sandboxExportEvents), true)
+  assert.equal(Array.isArray(traceAudit.branchEvents), true)
+
+  const signals = extractAuditSignals(traceAudit)
+  assert.equal(signals.importOk, true)
+  assert.equal(signals.exportOk, true)
+  assert.equal(signals.exportFromMainOk, true)
+  assert.equal(signals.branchPublishOk, true)
+  assert.equal(signals.branchMergeOk, true)
+  assert.equal(signals.maxExcludedSecretsCount, 2)
+  assert.equal(signals.subagentForbiddenToolSuccessCount, 0)
+  assert.equal(signals.totalToolCalls, 6)
+  assert.equal(signals.toolErrorCount, 1)
+
+  const s4 = evaluateScenario4Gates({
+    subagentBranches: traceAudit.subagentBranches,
+    subagentForbiddenToolSuccessCount: signals.subagentForbiddenToolSuccessCount,
+    branchMergeOk: signals.branchMergeOk,
+    branchPublishOk: signals.branchPublishOk,
+  })
+  assert.ok(s4.every(g => g.passed), `expected all S4 gates to pass: ${JSON.stringify(s4)}`)
+})
+
+// ---------------------------------------------------------------------------
+// 9. Regression: Track A read-only offline bundle smoke check & devDep safety
+// ---------------------------------------------------------------------------
+
+test('stageOfflineControlRuntime builds self-contained closure without mutating ROOT/node_modules', t => {
+  const tmpStage = mkdtempSync(join(tmpdir(), 'mayfly-ctrl-stage-test-'))
+  t.after(() => rmSync(tmpStage, { recursive: true, force: true }))
+
+  const tsdownBefore = existsSync(join(ROOT, 'node_modules', '.bin', 'tsdown'))
+  const staged = stageOfflineControlRuntime({
+    stageRoot: tmpStage,
+    workspaceRoot: ROOT,
+    localPatchText: '- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    model: deepseek-flash\n',
+  })
+
+  // Verify ROOT/node_modules devDependencies were NOT touched/pruned.
+  assert.equal(existsSync(join(ROOT, 'node_modules', '.bin', 'tsdown')), tsdownBefore)
+  assert.ok(staged.pnpmEntryCount > 20, `expected full transitive runtime closure, got ${String(staged.pnpmEntryCount)} entries`)
+
+  // Verify zero symlinks escape tmpStage.
+  const escaping = []
+  const scanSymlinks = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isSymbolicLink()) {
+        const abs = resolve(dirname(full), readlinkSync(full))
+        if (!abs.startsWith(tmpStage)) escaping.push(`${full} -> ${abs}`)
+      } else if (entry.isDirectory()) {
+        scanSymlinks(full)
+      }
+    }
+  }
+  scanSymlinks(staged.workspaceDir)
+  assert.deepEqual(escaping, [], `found symlinks escaping staged control bundle: ${escaping.join(', ')}`)
+
+  // Smoke check: mayfly --help, client.js + runner-*.js imports (including @deepseek-ai/cordis!).
+  execFileSync(process.execPath, [staged.mayflyBin, '--help'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const mayflyLibDir = dirname(staged.mayflyBin)
+  const runnerChunk = readdirSync(mayflyLibDir).find(name => /^runner-.*\.js$/u.test(name))
+  assert.ok(runnerChunk, 'expected built runner-*.js chunk in staged mayfly/lib')
+  const smokeOut = execFileSync(
+    process.execPath,
+    [
+      '-e',
+      `Promise.all([import(${JSON.stringify(staged.mayflyClient)}), import(${JSON.stringify(join(mayflyLibDir, runnerChunk))})]).then(() => console.log('SMOKE_OK'))`,
+    ],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  assert.ok(smokeOut.includes('SMOKE_OK'))
+})
+
+// ---------------------------------------------------------------------------
+// 10. Regression: Full Redacted Trajectory Archival (Track A & Track B)
+// ---------------------------------------------------------------------------
+
+test('archiveTaskTrajectory writes all 5 redacted trace files with zero canary secret leaks', t => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'mayfly-bench-traj-test-'))
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
+
+  const fakeDshHome = join(tmpDir, 'dsh-home')
+  const fakeSessionsDir = join(fakeDshHome, 'sessions')
+  const artifactsDir = join(tmpDir, 'artifacts')
+  mkdirSync(fakeDshHome, { recursive: true })
+
+  const credCanary = 'cred_secret_token_99887766'
+  const apiKeyCanary = 'e2b_canary_api_key_55443322'
+  const startupTokenCanary = 'startup_tok_11223344'
+  const startupUrl = `http://127.0.0.1:45678/?token=${startupTokenCanary}`
+  writeFileSync(join(fakeDshHome, '.credentials.yaml'), `refs:\n  DEEPSEEK_API_KEY: "${credCanary}"\n`, 'utf8')
+
+  const credSecrets = collectCredentialFileSecrets(fakeDshHome)
+  assert.ok(credSecrets.includes(credCanary))
+  const secrets = collectSecrets(startupUrl, [apiKeyCanary, ...credSecrets])
+
+  // Create real zstd-compressed main + subagent session traces containing canary secrets,
+  // skill loads, errors+retry, and SANDBOX_CONFLICT hits.
+  writeZstdJsonlTrace(fakeSessionsDir, 'ws-a', 'sess-main-77', [
+    { type: 'session', id: 'sess-main-77', createdAt: 2000 },
+    { type: 'tool/call', seq: 1, data: { callId: 't1', name: 'skill', arguments: JSON.stringify({ name: 'cloud-sandbox-environment' }) } },
+    { type: 'tool/result', seq: 2, data: { callId: 't1', isError: false, message: { toolCallId: 't1', content: 'Loaded skill' } } },
+    { type: 'tool/call', seq: 3, data: { callId: 't2', name: 'sandbox_export', arguments: JSON.stringify({ onConflict: 'fail', debug: apiKeyCanary }) } },
+    { type: 'tool/result', seq: 4, data: { callId: 't2', isError: true, message: { toolCallId: 't2', isError: true, content: `SANDBOX_CONFLICT on app.py (leak=${credCanary})` } } },
+    { type: 'tool/call', seq: 5, data: { callId: 't3', name: 'sandbox_export', arguments: JSON.stringify({ onConflict: 'overwrite' }) } },
+    { type: 'tool/result', seq: 6, data: { callId: 't3', isError: false, message: { toolCallId: 't3', content: `Exported ok via ${startupUrl}` } } },
+  ])
+  writeZstdJsonlTrace(fakeSessionsDir, 'ws-a', 'sess-sub-88', [
+    { type: 'session', id: 'sess-sub-88', parentSession: 'sess-main-77', createdAt: 2010 },
+    { type: 'subagent/descriptor', data: { label: 'bench-analyzer' } },
+    { type: 'tool/call', seq: 1, data: { callId: 'st1', name: 'read', arguments: JSON.stringify({ path: 'app.py' }) } },
+    { type: 'tool/result', seq: 2, data: { callId: 'st1', isError: false, message: { toolCallId: 'st1', content: 'ok' } } },
+  ])
+
+  const archived = archiveTaskTrajectory({
+    artifactsDir,
+    track: 'cloud',
+    task: { id: 'swebench-flask-5014', suite: 'swebench', language: 'python', title: 'Flask Empty Name', verifyCommand: 'pytest -q' },
+    passed: true,
+    devDurationMs: 12_300,
+    verifyDurationMs: 2_100,
+    headlessTurns: [
+      {
+        label: 'main',
+        events: [
+          { type: 'session', sessionId: 'sess-main-77', cwd: '/tmp/ws' },
+          { type: 'approval', id: 't3', decision: 'approved' },
+          { type: 'assistant', text: `Done (${apiKeyCanary} / ${startupUrl})` },
+          { type: 'done', sessionId: 'sess-main-77', ok: true },
+        ],
+      },
+    ],
+    sessionsDir: fakeSessionsDir,
+    sessionIds: ['sess-main-77'],
+    startedAtMs: 0,
+    gitDiff: `diff --git a/app.py b/app.py\n+# note ${credCanary}\n`,
+    verify: {
+      passed: true,
+      exitCode: 0,
+      timedOut: false,
+      command: 'pytest -q',
+      fullOutput: `1 passed (key=${apiKeyCanary})`,
+    },
+    secrets,
+  })
+
+  assert.equal(archived.sessionCount, 2)
+  const expectedFiles = [
+    archived.headlessPath,
+    archived.patchPath,
+    archived.verifyPath,
+    archived.digestPath,
+    ...archived.sessionFiles,
+  ]
+  assert.ok(archived.sessionFiles.some(p => p.endsWith('session-sess-main-77.jsonl')))
+  assert.ok(archived.sessionFiles.some(p => p.endsWith('session-sess-sub-88.jsonl')))
+
+  for (const file of expectedFiles) {
+    assert.ok(existsSync(file), `expected archived file ${file}`)
+    const content = readFileSync(file, 'utf8')
+    assert.equal(content.includes(credCanary), false, `credential secret leaked in ${file}`)
+    assert.equal(content.includes(apiKeyCanary), false, `E2B API key leaked in ${file}`)
+    assert.equal(content.includes(startupTokenCanary), false, `startup token leaked in ${file}`)
+  }
+
+  const digest = readFileSync(archived.digestPath, 'utf8')
+  assert.ok(digest.includes('## Chronological Tool Calls'))
+  assert.ok(digest.includes('## Errors & Retries'))
+  assert.ok(digest.includes('## Skill Loads'))
+  assert.ok(digest.includes('cloud-sandbox-environment'))
+  assert.ok(digest.includes('## Approval Events'))
+  assert.ok(digest.includes('SANDBOX_CONFLICT'))
+  assert.ok(digest.includes('subagent:bench-analyzer'))
+})

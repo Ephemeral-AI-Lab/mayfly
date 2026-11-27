@@ -22,6 +22,7 @@ import { mountGitFeature } from './features/git.ts'
 import { mountGoalFeature } from './features/goal.ts'
 import { mountJobsFeature } from './features/jobs.ts'
 import { mountPlanFeature } from './features/plan.ts'
+import { mountSandboxFeature } from './features/sandbox.ts'
 import { mountScheduleFeature } from './features/schedule.ts'
 import { mountTodoFeature } from './features/todo.ts'
 import { mountRemoteProductivityLocales } from './features/locales.ts'
@@ -112,6 +113,7 @@ const MOUNTS: readonly RemoteFeatureMount[] = [
   mountScheduleFeature,
   mountJobsFeature,
   mountGitFeature,
+  mountSandboxFeature,
   mountCatalogFeature,
 ]
 

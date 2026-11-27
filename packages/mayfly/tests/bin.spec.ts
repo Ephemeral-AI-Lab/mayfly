@@ -1,11 +1,14 @@
 import { readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempTracked, registerTempDirCleanup } from './core/temp-dir.ts'
 
 const runRemoteFrontend = vi.hoisted(() => vi.fn())
+const runHeadless = vi.hoisted(() => vi.fn())
 vi.mock('../src/app/runtime.ts', () => ({ runRemoteFrontend }))
+vi.mock('../src/headless/runner.ts', () => ({ runHeadless }))
 vi.mock('../src/app/features/version.ts', async original => {
   const actual = await original<typeof import('../src/app/features/version.ts')>()
   return { ...actual, mayflyVersion: vi.fn(actual.mayflyVersion) }
@@ -24,6 +27,7 @@ beforeEach(() => {
   process.argv = originalArgv.slice(0, 2)
   process.env = { MAYFLY_DSH_STARTUP_URL: startupUrl() }
   runRemoteFrontend.mockReset()
+  runHeadless.mockReset()
 })
 
 function startupUrl(): string {
@@ -89,6 +93,74 @@ describe('remote-bin environment entry', () => {
     expect(runRemoteFrontend).toHaveBeenLastCalledWith({ startupUrl: startupUrl(), task: '-dash-task --literal' })
   })
 
+  it('dispatches headless mode flags, MAYFLY_TASK, and piped stdin while rejecting invalid headless input', async () => {
+    const stdout = vi.fn()
+    for (const flag of ['--headless', '-p', '--print']) {
+      await main([flag, 'solve', 'task'], { stdout })
+      expect(runHeadless).toHaveBeenLastCalledWith({ startupUrl: startupUrl(), task: 'solve task', stdout })
+    }
+    await main([
+      '--headless',
+      '--preset', 'mayfly-cloud',
+      '--output-format', 'jsonl',
+      '--permission-mode', 'accept-edits',
+      '--auto-approve',
+      '--questions', 'recommended',
+      '--timeout', '45000',
+      '--resume', 'sess-9',
+      '--cwd', '/repo',
+      '--', 'run', 'tests',
+    ], { stdout })
+    expect(runHeadless).toHaveBeenLastCalledWith({
+      startupUrl: startupUrl(),
+      task: 'run tests',
+      sessionId: 'sess-9',
+      cwd: '/repo',
+      preset: 'mayfly-cloud',
+      outputFormat: 'jsonl',
+      permissionMode: 'accept-edits',
+      autoApprove: true,
+      questions: 'recommended',
+      timeoutMs: 45_000,
+      stdout,
+    })
+
+    await main([
+      '-p',
+      '--preset=mayfly-cloud',
+      '--output-format=text',
+      '--permission-mode=default',
+      '--questions=fail',
+      '--timeout=12000',
+      'inline',
+    ])
+    expect(runHeadless).toHaveBeenLastCalledWith({
+      startupUrl: startupUrl(),
+      task: 'inline',
+      preset: 'mayfly-cloud',
+      outputFormat: 'text',
+      permissionMode: 'default',
+      questions: 'fail',
+      timeoutMs: 12_000,
+    })
+
+    process.env.MAYFLY_TASK = 'env task'
+    await main(['--headless'])
+    expect(runHeadless).toHaveBeenLastCalledWith({ startupUrl: startupUrl(), task: 'env task' })
+    delete process.env.MAYFLY_TASK
+
+    const piped = Readable.from(['piped ', Buffer.from('prompt\n')])
+    await main(['-p'], { stdin: piped })
+    expect(runHeadless).toHaveBeenLastCalledWith({ startupUrl: startupUrl(), task: 'piped prompt' })
+
+    const emptyPiped = Readable.from(['   \n'])
+    await expect(main(['--headless'], { stdin: emptyPiped })).rejects.toThrow('Headless mode requires a task')
+    const ttyStdin = Object.assign(Readable.from(['ignored']), { isTTY: true })
+    await expect(main(['--print'], { stdin: ttyStdin })).rejects.toThrow('Headless mode requires a task')
+    await expect(main(['--preset', 'mayfly-cloud', 'hi'])).rejects.toThrow('Headless flags')
+    expect(runRemoteFrontend).not.toHaveBeenCalled()
+  })
+
   it('refuses credentials in every argv position without echoing their values', async () => {
     for (const input of ['--token=SECRET', '--cookie', 'http://host/?token=SECRET', 'http://host/?cookie=SECRET', 'token=SECRET', 'task cookie=SECRET', 'Cookie: SECRET', 'Authorization: SECRET', 'http://user:SECRET@host/']) {
       process.argv = [...originalArgv.slice(0, 2), '--help', '--', input]
@@ -97,12 +169,17 @@ describe('remote-bin environment entry', () => {
     expect(runRemoteFrontend).not.toHaveBeenCalled()
   })
 
-  it('rejects missing option values and unknown flags before admission', async () => {
-    for (const name of ['--host', '--resume', '--session', '--cwd']) {
-      for (const flags of [[name], [name, ''], [name, '--help'], [`${name}=`]]) {
+  it('rejects missing option values, invalid headless options, and unknown flags before admission', async () => {
+    for (const name of ['--host', '--resume', '--session', '--cwd', '--preset', '--output-format', '--permission-mode', '--questions', '--timeout']) {
+      for (const flags of [[name], [name, ''], [name, '   '], [name, '--help'], [`${name}=`], [`${name}=   `]]) {
         process.argv = [...originalArgv.slice(0, 2), ...flags]
         await expect(main()).rejects.toThrow(`${name} requires a value`)
       }
+    }
+    await expect(main(['--headless', '--output-format', 'xml', 'hi'])).rejects.toThrow('--output-format must be "text" or "jsonl"')
+    await expect(main(['--headless', '--questions', 'ask', 'hi'])).rejects.toThrow('--questions must be "recommended" or "fail"')
+    for (const bad of ['0', '-5', '1.5', 'abc']) {
+      await expect(main(['--headless', `--timeout=${bad}`, 'hi'])).rejects.toThrow('--timeout must be a positive integer in milliseconds')
     }
     process.argv = [...originalArgv.slice(0, 2), '--unknown']
     await expect(main()).rejects.toThrow('Unknown option; run mayfly --help')

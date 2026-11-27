@@ -95,4 +95,69 @@ describe('MayflyHostService (built artifact)', () => {
     const healthy = await service.modelCatalogDetails({ provider: undefined } as never, new AbortController().signal)
     expect(healthy.items).toEqual([{ provider: 'p', id: 'm', name: 'M', providerLabel: 'P' }])
   })
+
+  it('exposes passive sandboxStatus, guarded sandboxAction, and zero-wake gitStatus bypass', async () => {
+    const { ctx, service } = harness({ cwd: '/work' })
+    const sig = new AbortController().signal
+    // Without mayflySandbox mounted
+    expect(await service.sandboxStatus({ sessionId: 'session-1' as never }, sig)).toMatchObject({
+      enabled: false, state: 'cold', sandboxId: null,
+    })
+    await expect(service.sandboxAction({ sessionId: 'session-1' as never, action: 'wake' }, sig))
+      .rejects.toMatchObject({ code: 'mayflyHost/sandbox-unavailable' })
+
+    // With mayflySandbox mounted: paused session bypasses Git probe with zero wake
+    const cached = { branch: 'main', dirty: false, ahead: 0, behind: 0, diffAdded: 0, diffDeleted: 0 }
+    let bypassed = true
+    const cachedRef: { value: unknown } = { value: cached }
+    ctx.provide('mayflySandbox', {
+      shouldBypassGitProbe: () => bypassed,
+      getCachedGitStatus: () => cachedRef.value,
+      isSessionBound: () => true,
+      setCachedGitStatus: (_id: string, value: unknown) => { cachedRef.value = value },
+      getStatus: () => ({
+        enabled: true, state: 'paused', sandboxId: 'sbx-1', storageTier: 'loop-ext4',
+        activeLeases: 0, currentBranch: 'main', publishedLayer: null, lastWakeMs: 400, lastPauseMs: 900, lastError: null,
+      }),
+      performAction: async (_id: string, req: { action: string }) => ({
+        action: req.action,
+        status: {
+          enabled: true, state: 'running', sandboxId: 'sbx-1', storageTier: 'loop-ext4',
+          activeLeases: 0, currentBranch: 'main', publishedLayer: null, lastWakeMs: 400, lastPauseMs: 900, lastError: null,
+        },
+        message: 'ok',
+      }),
+    })
+    expect(await service.gitStatus({ sessionId: 'session-1' as never }, sig)).toEqual(cached)
+    expect(await service.sandboxStatus({ sessionId: 'session-1' as never }, sig)).toMatchObject({
+      enabled: true, state: 'paused', sandboxId: 'sbx-1',
+    })
+    expect(await service.sandboxAction({ sessionId: 'session-1' as never, action: 'wake' }, sig)).toMatchObject({
+      action: 'wake', message: 'ok',
+    })
+    const performCalls: unknown[] = []
+    const sandboxMock = ctx.get('mayflySandbox') as unknown as { performAction: (id: string, req: unknown, signal: AbortSignal) => Promise<unknown> }
+    const origPerform = sandboxMock.performAction
+    sandboxMock.performAction = async (id: string, req: unknown, s: AbortSignal) => {
+      performCalls.push(req)
+      return origPerform(id, req, s)
+    }
+    expect(await service.sandboxAction({
+      sessionId: 'session-1' as never,
+      action: 'save-config',
+      workspaceConfig: { template: 'tpl-ws', idlePauseMs: 90_000 },
+    }, sig)).toMatchObject({ action: 'save-config', message: 'ok' })
+    expect(await service.sandboxAction({
+      sessionId: 'session-1' as never,
+      action: 'destroy',
+      confirm: true,
+    }, sig)).toMatchObject({ action: 'destroy', message: 'ok' })
+    expect(performCalls).toEqual([
+      { sessionId: 'session-1', action: 'save-config', workspaceConfig: { template: 'tpl-ws', idlePauseMs: 90_000 } },
+      { sessionId: 'session-1', action: 'destroy', confirm: true },
+    ])
+    bypassed = false
+    expect(await service.gitStatus({ sessionId: 'session-1' as never }, sig)).toBeNull()
+    expect(cachedRef.value).toBeNull()
+  })
 })

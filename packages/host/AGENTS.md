@@ -61,14 +61,22 @@ process; it must never import the terminal UI, pi-tui, or a renderer.
   For a managed child it sends readiness only over parent IPC and consumes a native exit request on the same channel; unload retires both listeners. An unmanaged development Host retains its explicit readiness line. Tokens never enter argv or ordinary diagnostics.
 - `presets/mayfly-cordis.patch.yml` registers the native creative preset after
   the Host patch. Its child rows match the pinned upstream Cordis preset except
-  persona and the Host-owned skill root. Its published skills describe the
-  actual split boundary: Host services and Agent-preset scopes cannot inject
-  the independent frontend's four UI services. Current native Cordis model
-  tools inspect only; programmatic Host/browser dynamic runners are not a
-  TUI hot-load or frontend plugin installation API; TUI plugins join through
-  a source composition (`run(argv, { plugins })` from `@ephemeral-ai/mayfly/bin`).
-  Do not copy legacy in-process UI, dynamic model-tool, or directory-preset
-  instructions into this payload. The TUI package does not publish it.
+  persona and the Host-owned skill root (`presets/mayfly-cordis/skills/`). Its
+  published skills describe the actual split boundary: Host services and
+  Agent-preset scopes cannot inject the independent frontend's four UI
+  services. Current native Cordis model tools inspect only; programmatic
+  Host/browser dynamic runners are not a TUI hot-load or frontend plugin
+  installation API; TUI plugins join through a source composition
+  (`run(argv, { plugins })` from `@ephemeral-ai/mayfly/bin`). Do not copy
+  legacy in-process UI, dynamic model-tool, or directory-preset instructions
+  into this payload. The TUI package does not publish it.
+- `presets/mayfly-cloud.patch.yml` registers the native `mayfly-cloud` cloud
+  sandbox preset, mounting `src/sandbox-preset.ts` inside `sandbox-runtime`'s
+  isolated `fs`/`subprocess`/`shell` group while loading Host-owned skills
+  from `presets/mayfly-cloud/skills/` (`cloud-sandbox-environment` and
+  `layerfs-branch-workflows`) outside that isolated group so skill discovery
+  reads the Host payload while coding tools execute inside the E2B + LayerFS
+  2.0 cloud sandbox.
 
 ## Verification
 

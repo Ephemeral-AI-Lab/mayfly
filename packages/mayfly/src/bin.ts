@@ -5,16 +5,26 @@ import { fileURLToPath } from 'node:url'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { mayflyVersion } from './app/features/version.ts'
 
+type HeadlessOutputFormat = 'text' | 'jsonl'
+type HeadlessQuestionsMode = 'recommended' | 'fail'
+
 const HELP = `Mayfly independent terminal UI
 
 Usage: mayfly [options] [task ...]
 
 Options:
-  --host <url>       Use a non-secret HTTP(S) Host URL; its token still comes from MAYFLY_DSH_STARTUP_URL
-  --resume <id>      Resume a Host Session (alias: --session <id>)
-  --cwd <path>       Working directory for a newly created Host Session
-  -V, --version      Print the Mayfly version
-  -h, --help         Show this help
+  --host <url>                  Use a non-secret HTTP(S) Host URL; its token still comes from MAYFLY_DSH_STARTUP_URL
+  --resume <id>                 Resume a Host Session (alias: --session <id>)
+  --cwd <path>                  Working directory for a newly created Host Session
+  -p, --print, --headless       Run one prompt in non-TTY headless mode and exit
+  --preset <id>                 Select an agent preset for headless execution
+  --output-format <text|jsonl>  Headless output format (default: text)
+  --permission-mode <preset>    Apply a native permission preset before prompting in headless mode
+  --auto-approve                Automatically approve tool approval requests in headless mode
+  --questions <mode>            Handle ask_user_question in headless mode: recommended or fail (default: fail)
+  --timeout <ms>                Positive integer turn timeout in milliseconds (default: 300000)
+  -V, --version                 Print the Mayfly version
+  -h, --help                    Show this help
 
 Environment:
   MAYFLY_DSH_STARTUP_URL  Authenticated dsh Host startup URL (required)
@@ -32,6 +42,13 @@ interface CliOptions {
   readonly sessionId?: string
   readonly cwd?: string
   readonly task?: string
+  readonly headless?: boolean
+  readonly preset?: string
+  readonly outputFormat?: HeadlessOutputFormat
+  readonly permissionMode?: string
+  readonly autoApprove?: boolean
+  readonly questions?: HeadlessQuestionsMode
+  readonly timeoutMs?: number
 }
 
 function credentialArgument(value: string): boolean {
@@ -46,11 +63,11 @@ function optionValue(argv: readonly string[], index: number, name: string): { re
   const argument = argv[index]!
   if (argument.startsWith(`${name}=`)) {
     const value = argument.slice(name.length + 1)
-    if (value === '') throw new Error(`${name} requires a value`)
+    if (value.trim() === '') throw new Error(`${name} requires a value`)
     return { value, next: index }
   }
   const value = argv[index + 1]
-  if (value === undefined || value === '' || value.startsWith('-')) throw new Error(`${name} requires a value`)
+  if (value === undefined || value.trim() === '' || value.startsWith('-')) throw new Error(`${name} requires a value`)
   return { value, next: index + 1 }
 }
 
@@ -61,6 +78,13 @@ function parseArgv(argv: readonly string[]): CliOptions {
   let host: string | undefined
   let sessionId: string | undefined
   let cwd: string | undefined
+  let headless = false
+  let preset: string | undefined
+  let outputFormat: HeadlessOutputFormat | undefined
+  let permissionMode: string | undefined
+  let autoApprove = false
+  let questions: HeadlessQuestionsMode | undefined
+  let timeoutMs: number | undefined
   const task: string[] = []
   let positional = false
   for (let index = 0; index < argv.length; index += 1) {
@@ -75,6 +99,14 @@ function parseArgv(argv: readonly string[]): CliOptions {
     }
     if (argument === '-V' || argument === '--version') return { action: 'version' }
     if (argument === '-h' || argument === '--help') return { action: 'help' }
+    if (argument === '--headless' || argument === '-p' || argument === '--print') {
+      headless = true
+      continue
+    }
+    if (argument === '--auto-approve') {
+      autoApprove = true
+      continue
+    }
     if (argument === '--host' || argument.startsWith('--host=')) {
       const option = optionValue(argv, index, '--host')
       host = option.value
@@ -94,6 +126,46 @@ function parseArgv(argv: readonly string[]): CliOptions {
       index = option.next
       continue
     }
+    if (argument === '--preset' || argument.startsWith('--preset=')) {
+      const option = optionValue(argv, index, '--preset')
+      preset = option.value
+      index = option.next
+      continue
+    }
+    if (argument === '--output-format' || argument.startsWith('--output-format=')) {
+      const option = optionValue(argv, index, '--output-format')
+      if (option.value !== 'text' && option.value !== 'jsonl') {
+        throw new Error('--output-format must be "text" or "jsonl"')
+      }
+      outputFormat = option.value
+      index = option.next
+      continue
+    }
+    if (argument === '--permission-mode' || argument.startsWith('--permission-mode=')) {
+      const option = optionValue(argv, index, '--permission-mode')
+      permissionMode = option.value
+      index = option.next
+      continue
+    }
+    if (argument === '--questions' || argument.startsWith('--questions=')) {
+      const option = optionValue(argv, index, '--questions')
+      if (option.value !== 'recommended' && option.value !== 'fail') {
+        throw new Error('--questions must be "recommended" or "fail"')
+      }
+      questions = option.value
+      index = option.next
+      continue
+    }
+    if (argument === '--timeout' || argument.startsWith('--timeout=')) {
+      const option = optionValue(argv, index, '--timeout')
+      const parsed = Number(option.value)
+      if (!/^\d+$/u.test(option.value) || !Number.isSafeInteger(parsed) || parsed <= 0) {
+        throw new Error('--timeout must be a positive integer in milliseconds')
+      }
+      timeoutMs = parsed
+      index = option.next
+      continue
+    }
     if (argument.startsWith('-')) throw new Error('Unknown option; run mayfly --help')
     task.push(argument)
   }
@@ -103,6 +175,13 @@ function parseArgv(argv: readonly string[]): CliOptions {
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(task.length === 0 ? {} : { task: task.join(' ') }),
+    ...(headless ? { headless } : {}),
+    ...(preset === undefined ? {} : { preset }),
+    ...(outputFormat === undefined ? {} : { outputFormat }),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(autoApprove ? { autoApprove } : {}),
+    ...(questions === undefined ? {} : { questions }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   }
 }
 
@@ -177,16 +256,33 @@ export function sanitized(error: unknown, localStartupUrl?: string): string {
     .replaceAll(/((?:cookie|authorization)\s*:\s*)[^\r\n]+/giu, '$1<redacted>')
 }
 
-/** How a caller of the bin starts the TUI beyond its command line. */
+/** Input stream abstraction for reading piped headless tasks without requiring a TTY. */
+export type HeadlessInputStream = AsyncIterable<Uint8Array | string> & { readonly isTTY?: boolean }
+
+async function readPipedStdin(stream: HeadlessInputStream): Promise<string | undefined> {
+  if (stream.isTTY === true) return undefined
+  const chunks: Buffer[] = []
+  for await (const chunk of stream) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk))
+  }
+  const text = Buffer.concat(chunks).toString('utf8').trim()
+  return text === '' ? undefined : text
+}
+
+/** How a caller of the bin starts the TUI or headless mode beyond its command line. */
 export interface MayflyRunOptions {
   /** An authenticated startup URL of a Host this process launched; it replaces `MAYFLY_DSH_STARTUP_URL`. */
   readonly localStartupUrl?: string
   /** Cordis entries a source composition adds to the TUI's tree. */
   readonly plugins?: readonly Plugin[]
+  /** Optional stdin override used by headless tests or embeddings. */
+  readonly stdin?: HeadlessInputStream
+  /** Optional stdout writer override used by headless tests or embeddings. */
+  readonly stdout?: (chunk: string) => void
 }
 
 /** Execute the independent Frontend using environment credentials and Remote-only command-line options. */
-export async function main(argv = process.argv.slice(2), { localStartupUrl, plugins }: MayflyRunOptions = {}): Promise<void> {
+export async function main(argv = process.argv.slice(2), { localStartupUrl, plugins, stdin, stdout }: MayflyRunOptions = {}): Promise<void> {
   const options = parseArgv(argv)
   if (options.action === 'help') {
     process.stdout.write(HELP)
@@ -196,17 +292,45 @@ export async function main(argv = process.argv.slice(2), { localStartupUrl, plug
     process.stdout.write(`mayfly ${version()}\n`)
     return
   }
+  if (options.headless !== true && (options.preset !== undefined || options.outputFormat !== undefined
+    || options.permissionMode !== undefined || options.autoApprove === true
+    || options.questions !== undefined || options.timeoutMs !== undefined)) {
+    throw new Error('Headless flags (--preset, --output-format, --permission-mode, --auto-approve, --questions, --timeout) require --headless, -p, or --print')
+  }
   const sessionId = options.sessionId ?? process.env.MAYFLY_SESSION_ID
-  const task = options.task ?? process.env.MAYFLY_TASK
   const cwd = options.cwd ?? process.env.MAYFLY_CWD
   const authenticatedUrl = localStartupUrl ?? startupUrl(options.host)
-  const { runRemoteFrontend } = await import('./app/runtime.ts')
-  await runRemoteFrontend({
+  if (options.headless !== true) {
+    const task = options.task ?? process.env.MAYFLY_TASK
+    const { runRemoteFrontend } = await import('./app/runtime.ts')
+    await runRemoteFrontend({
+      startupUrl: authenticatedUrl,
+      ...(sessionId === undefined ? {} : { sessionId }),
+      ...(task === undefined ? {} : { task }),
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(plugins === undefined ? {} : { plugins }),
+    })
+    return
+  }
+  const positionalTask = options.task !== undefined && options.task.trim() !== '' ? options.task : undefined
+  const envTask = process.env.MAYFLY_TASK !== undefined && process.env.MAYFLY_TASK.trim() !== '' ? process.env.MAYFLY_TASK : undefined
+  const headlessTask = positionalTask ?? envTask ?? await readPipedStdin(stdin ?? process.stdin)
+  if (headlessTask === undefined) {
+    throw new Error('Headless mode requires a task from arguments, MAYFLY_TASK, or piped stdin')
+  }
+  const { runHeadless } = await import('./headless/runner.ts')
+  await runHeadless({
     startupUrl: authenticatedUrl,
+    task: headlessTask,
     ...(sessionId === undefined ? {} : { sessionId }),
-    ...(task === undefined ? {} : { task }),
     ...(cwd === undefined ? {} : { cwd }),
-    ...(plugins === undefined ? {} : { plugins }),
+    ...(options.preset === undefined ? {} : { preset: options.preset }),
+    ...(options.outputFormat === undefined ? {} : { outputFormat: options.outputFormat }),
+    ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
+    ...(options.autoApprove === true ? { autoApprove: true } : {}),
+    ...(options.questions === undefined ? {} : { questions: options.questions }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(stdout === undefined ? {} : { stdout }),
   })
 }
 

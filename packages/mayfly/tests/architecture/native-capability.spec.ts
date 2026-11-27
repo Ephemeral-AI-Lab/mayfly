@@ -56,6 +56,7 @@ const MAYFLY_PROJECTIONS = new Set([
 /** The native services the Host plugin reads, exactly. */
 const HOST_SERVICES = new Set([
   'agentDefaultModel',
+  'agentPresets',
   'agents',
   'appExit',
   'approval',

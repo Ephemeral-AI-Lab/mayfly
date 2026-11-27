@@ -2,6 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-settings'
 import z from '@deepseek-ai/schemastery'
+import type {} from './sandbox/service.ts'
 
 const THEME_KEYS = [
   'dark', 'tide', 'dusk', 'graphite', 'obsidian', 'catppuccin-mocha', 'catppuccin-macchiato', 'catppuccin-frappe',
@@ -24,6 +25,16 @@ const PRICES = z.dict(z.object({
   currency: z.union([z.const('USD'), z.const('CNY')]).default('USD'),
 }))
 const KEYBINDINGS = z.dict(z.object({ keys: z.array(z.string()).default([]), label: z.string() }))
+const SANDBOX = z.object({
+  apiUrl: z.string().default(''),
+  sandboxUrl: z.string().default(''),
+  domain: z.string().default('e2b.app'),
+  template: z.string().default('base'),
+  idlePauseMs: z.number().step(1).min(5_000).default(60_000),
+  approvalHoldTimeoutMs: z.number().step(1).min(5_000).default(45_000),
+  loopImageSizeGb: z.number().step(1).min(1).default(16),
+  setupCompleted: z.boolean().default(false),
+})
 
 /** Complete volatile Mayfly preference schema; presentation application stays TUI-local. */
 export const Config: z<Record<string, unknown>> = z.object({
@@ -50,12 +61,16 @@ export const Config: z<Record<string, unknown>> = z.object({
   quietHints: z.union([z.const('full'), z.const('off')]).default('full').volatile(),
   viewHistory: z.boolean().default(false).volatile(),
   startup: z.union([z.const('conversation'), z.const('splash')]).default('conversation').volatile(),
+  sandbox: SANDBOX.default({}).volatile(),
 })
 
 export const name = 'mayfly-settings'
 export const inject = ['settings']
 
 /** Enable the ordinary generated settings page without applying presentation in Host. */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config?: Readonly<Record<string, unknown>>): void {
   ctx.effect(() => ctx.settings.configure({ auto: true }, ctx.fiber))
+  ctx.inject(['mayflySandbox'], sandboxCtx => {
+    sandboxCtx.effect(() => sandboxCtx.mayflySandbox.registerSettingsSource(() => config?.['sandbox']))
+  })
 }

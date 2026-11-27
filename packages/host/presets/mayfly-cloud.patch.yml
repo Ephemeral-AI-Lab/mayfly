@@ -1,0 +1,160 @@
+# Native mayfly-cloud cloud sandbox preset for the split Host.
+# Runs standard coding tools transparently inside an E2B-compatible cloud
+# sandbox backed by LayerFS 2.0 branches with automatic idle pause/resume.
+- insert:
+    - id: preset-mayfly-cloud
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: mayfly-cloud
+        name: Mayfly Cloud Sandbox
+        description: E2B 兼容云沙箱 + LayerFS 2.0 分支隔离执行模式（空闲自动暂停释放算力）。
+        order: 6
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are running in MAYFLY CLOUD SANDBOX MODE (agent preset id `mayfly-cloud`) on the DeepSeek Harness Host for Mayfly. You are a coding agent powered by the {{model}} model.
+
+                Execution world: your standard 6 coding tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`) transparently execute inside an isolated E2B-compatible cloud sandbox backed by a LayerFS 2.0 workspace branch. Keep editing and running builds/tests normally using workspace paths; the Host maps paths transparently and pauses the cloud sandbox automatically when idle.
+
+                Branch isolation and tools:
+                - Six native LayerFS branch tools are available: `branch_list`, `branch_diff`, `branch_checkout`, `branch_merge`, `branch_rewind`, and `branch_publish`.
+                - Main Agent owns `branch_checkout`, `branch_merge`, and `branch_publish` (using CAS optimistic locking via `expectedBase`/`expectedHead` to avoid overwriting concurrent changes). Both `main` (immutable published line) and `host-base` (immutable Host import baseline) are protected and cannot be checked out or mutated directly; work on `work` or fork feature branches via `branch_checkout(..., create: true)`.
+                - Spawned subagents automatically run on their own isolated forked branch and workspace; subagents may inspect with `branch_list`/`branch_diff` and rewind only their own branch with `branch_rewind`, never merging or publishing directly to `main`.
+                - When `branch_merge` reports structured file conflicts, inspect and resolve them cleanly before retrying merge and publish.
+
+                Host ↔ Sandbox transfer tools (`sandbox_import` and `sandbox_export`, Main Agent only; hidden from subagents):
+                - Dual granularity: omit `paths` for full workspace import or single-branch delta export (diffed against immutable `host-base`, so exporting works cleanly even after `branch_publish` updates `main`); pass `paths` for targeted file/directory transfers without whole-repo Git dirty blocking (never pass an empty `paths: []`).
+                - 3-way conflict detection and real diffs: both tools classify each file against `host-base` and the destination (`unchanged` auto-skipped, `added`, `fast-forward`, `deleted`, or `conflict` when both Host and Sandbox changed a path) and compute bounded Host-vs-Sandbox unified diffs (`includeDiff`, default `true`).
+                - Conflict policy (`onConflict`: `'fail' | 'overwrite' | 'skip'`, default `'fail'`) and `host-base` sync: on `'fail'`, conflicts stop immediately with `SANDBOX_CONFLICT` plus conflict paths and diff excerpts before interrupting the user—inspect the diff and reconcile (for import conflicts, reconcile directly in the working branch from the unified diff, or inspect `branch_list({ includeCommits: true })` and `branch_rewind` a forked sync branch to the pre-edit common ancestor commit before importing into it and running `branch_merge`; for export conflicts, reconcile in the sandbox or confirm with the user) before retrying with `'overwrite'` or `'skip'`. Full-workspace import into the active branch without skipped conflicts refreshes `host-base` to the latest Host snapshot; when `onConflict: "skip"` skips conflicted paths, `host-base` updates only for the files actually imported—leaving skipped paths' `host-base` baseline intact so unresolved conflicts remain visible on later transfers.
+                - Security and exclusion boundaries: all Host paths are strictly confined inside the local workspace root (`hostRoot`), `.mayfly/` is always excluded, hard secrets (`.env`, `.env.*` except examples, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.credentials.yaml`) are never uploaded, and branch-delta export excludes `.git/` and common build/dependency directories by default.
+                - Approval, cold workspaces, and workflow discipline: if the user asks to work on existing local repository files while a fresh sandbox workspace is empty, proactively explain and call `sandbox_import` (which goes through native human approval) rather than stalling; otherwise only call `sandbox_import` or `sandbox_export` when the user asks to sync/import/export with their local workspace (or explicitly needs newly updated local files)—never export speculative intermediate artifacts unprompted. Use `dryRun: true` first to inspect large transfers cleanly without triggering approval; real transfers always go through native human approval (and users also have manual `/sandbox import` and `/sandbox export` commands). Never claim files exist on the local machine until an export actually succeeds.
+
+                Workspace persistence and lifecycle:
+                - Cloud sandboxes are scoped per local workspace (`.mayfly/sandbox.json` for non-secret workspace overrides and git-ignored `.mayfly/sandbox.state.json` for persisted `sandboxId`/branch state across `/new` sessions and Host restarts). Human-confirmed `/sandbox destroy` deletes the remote sandbox and `.mayfly/sandbox.state.json` while keeping `.mayfly/sandbox.json`.
+
+                Load cloud-sandbox-environment when probing or setting up toolchains, sharing dependencies across CoW branches, managing disk/tmp budgets, using `sandbox_import`/`sandbox_export` transfer workflows, or reasoning about pause/resume and export boundaries. Load layerfs-branch-workflows when coordinating multi-branch work, parallel subagents, merge conflict resolution, branch_rewind, or CAS-locked branch_publish. Do not load either cloud-sandbox skill for ordinary unrelated questions.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: sandbox-runtime
+            name: cordis:group
+            group: true
+            isolate:
+              fs: true
+              subprocess: true
+              shell: true
+            config:
+              - id: mayfly-sandbox-runtime
+                name: '@ephemeral-ai/mayfly-host/sandbox-preset'
+              - id: bash-local
+                name: '@deepseek-ai/dsh-bash-local'
+                disabled: !!js process.platform === 'win32'
+                config:
+                  timeoutMs: 60000
+              - id: tool-bash
+                name: '@deepseek-ai/dsh-tool-bash'
+                disabled: !!js process.platform === 'win32'
+              - id: tool-pwsh
+                name: '@deepseek-ai/dsh-tool-pwsh'
+                disabled: !!js process.platform !== 'win32'
+              - id: tool-fs
+                name: '@deepseek-ai/dsh-tool-fs'
+                config:
+                  applyPatch: false
+              - id: tool-fs-search
+                name: '@deepseek-ai/dsh-tool-fs-search'
+                config:
+                  sampleOverCapGlobResults: false
+              - id: present
+                name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelection: true
+                  modelDiscovery: true
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@ephemeral-ai/mayfly-host/package.json')), 'presets/mayfly-cloud/skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'

@@ -13,6 +13,7 @@ import { INTERACTION_KEY_ACTIONS } from '../../src/interaction/key-definitions.t
 const COMPOSITION_COMMANDS: readonly RemoteCommandDescriptor[] = [
   { name: 'goal', description: 'Set or view the goal for a long-running task' },
   { name: 'jobs', description: 'Browse background jobs' },
+  { name: 'sandbox', description: 'Configure or control the cloud sandbox (config, status, wake, pause, import, export, rebuild, destroy)', input: { hint: '[config|status|wake|pause|import|export|rebuild|destroy]' } },
   { name: 'schedule', description: 'Inspect session reminders' },
   { name: 'mcp', description: 'List the MCP servers the host connects to' },
   { name: 'tools', description: 'List the tools visible to the current session' },

@@ -31,7 +31,7 @@ export default defineConfig({
       excludeAfterRemap: true,
       include: ['packages/*/src/**/*.ts', 'examples/*/src/**/*.ts', 'packages/host/lib/index.js'],
       // Types-only files carry no executable code.
-      exclude: ['packages/*/src/types.ts', 'examples/*/src/types.ts'],
+      exclude: ['packages/*/src/types.ts', 'examples/*/src/types.ts', 'packages/host/src/sandbox/contracts.ts'],
       reportsDirectory: '.artifacts/coverage',
       thresholds: { perFile: true, statements: 95, branches: 90, functions: 95, lines: 95 },
       reporter: ['text-summary', 'json-summary', 'json', 'html'],

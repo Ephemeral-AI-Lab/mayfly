@@ -144,9 +144,11 @@ dependency build scripts without review.
 Keep README language variants in sync. AGENTS files contain durable boundaries
 and verification triggers, not change history or test-result snapshots. Update
 them when ownership, lifecycle, public surfaces, or required checks change.
-There is no maintainer `.agents/skills` layer. The three shipped skills in
+There is no maintainer `.agents/skills` layer. The shipped skills in
 `packages/host/presets/mayfly-cordis/skills/` teach Host extensions, TUI
 source composition, and user-owned compositions against the official Harness
-APIs. They are not required for ordinary repository development. The TUI
-package publishes no presets or skills. Run `check:agent-docs` after editing
-either agent guidance or the shipped Host skills.
+APIs, while `packages/host/presets/mayfly-cloud/skills/` teach cloud sandbox
+environment hygiene and LayerFS branch workflows for the `mayfly-cloud` preset.
+They are not required for ordinary repository development. The TUI package
+publishes no presets or skills. Run `check:agent-docs` after editing either
+agent guidance or the shipped Host skills.

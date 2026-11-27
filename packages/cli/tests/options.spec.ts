@@ -10,6 +10,7 @@ describe('unified CLI grammar', () => {
     for (const action of actions) expect(parse(['server', action]).action).toBe(action)
     expect(parse(['--', 'server', 'write', 'tests']).remote).toEqual(['--', 'server', 'write', 'tests'])
     expect(HELP).toContain('Quitting detaches only the UI')
+    expect(HELP).toContain('--headless')
   })
   it('parses explicit profiles, native bind settings and action-specific flags', () => {
     for (const flags of [['--profile', 'work', '--host', '127.0.0.1', '--port', '0'], ['--profile=work', '--host=127.0.0.1', '--port=0']]) {
@@ -22,12 +23,34 @@ describe('unified CLI grammar', () => {
     expect(parse(['-V']).version).toBe(true)
     expect(parse(['--version']).version).toBe(true)
   })
-  it('preserves Remote option values and positional tasks without consuming their flags', () => {
+  it('preserves Remote option values, headless flags, and positional tasks without consuming their flags', () => {
     const args = ['--resume', 'session', '--cwd', '/tmp', '--session=id', 'do', 'work']
     expect(parse(['--profile=work', ...args]).remote).toEqual(args)
     expect(parse(['--cwd', '--profile']).remote).toEqual(['--cwd', '--profile'])
     expect(parse(['--resume']).remote).toEqual(['--resume'])
     expect(parse(['--host', 'https://example.test']).remote).toEqual(['--host', 'https://example.test'])
+
+    const headlessArgs = [
+      '--headless',
+      '--preset', 'mayfly-cloud',
+      '--output-format', 'jsonl',
+      '--permission-mode', 'accept-edits',
+      '--auto-approve',
+      '--questions', 'recommended',
+      '--timeout', '60000',
+      '--', 'run', 'task',
+    ]
+    expect(parse(['--profile=work', ...headlessArgs])).toMatchObject({
+      server: false,
+      profile: 'work',
+      explicitProfile: true,
+      remote: headlessArgs,
+    })
+    for (const flag of ['--preset', '--output-format', '--permission-mode', '--questions', '--timeout']) {
+      expect(parse([flag, '--help']).remote).toEqual([flag, '--help'])
+      expect(parse([flag, '--profile']).remote).toEqual([flag, '--profile'])
+    }
+    expect(parse(['-p', 'hello']).remote).toEqual(['-p', 'hello'])
   })
   it.each([
     ['server', 'unknown'], ['server', '--unknown'], ['server', '--'],

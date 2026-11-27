@@ -39,7 +39,8 @@ describe('mayfly-host plugin', () => {
   it('registers every projection and the Remote service on the caller\'s Fiber', async () => {
     const { ctx, registered, plugged } = harness()
     await apply(ctx)
-    // The Remote service is plugged alongside the projections.
+    // The Remote and Sandbox services are plugged alongside the projections.
+    expect(plugged).toContain('MayflySandboxService')
     expect(plugged).toContain('MayflyHostService')
     expect(registered).toEqual([
       'mayflyConversation',

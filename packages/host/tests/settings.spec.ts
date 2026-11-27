@@ -15,7 +15,13 @@ describe('Host Mayfly settings', () => {
     expect(resolve()).toMatchObject({
       theme: 'dark', language: 'system', startup: 'conversation', transcriptView: 'standard',
       keybindings: {}, prices: {}, windowTurns: 15, quietHints: 'full', reducedMotion: false,
+      sandbox: {
+        apiUrl: '', sandboxUrl: '', domain: 'e2b.app', template: 'base',
+        idlePauseMs: 60_000, approvalHoldTimeoutMs: 45_000, loopImageSizeGb: 16,
+        setupCompleted: false,
+      },
     })
+    expect(resolve({ sandbox: { setupCompleted: true } }).sandbox).toMatchObject({ setupCompleted: true })
     expect(resolve({ theme: 'retired-theme' }).theme).toBe('dark')
     expect(resolve({ theme: 'auto', language: 'zh', startup: 'splash' })).toMatchObject({ theme: 'auto', language: 'zh', startup: 'splash' })
     expect(resolve({
@@ -42,10 +48,23 @@ describe('Host Mayfly settings', () => {
       expect(active.size).toBe(1)
       await first.dispose()
       expect(active.size).toBe(0)
-      const second = await ctx.plugin({ name, inject, apply })
+      const registered: Array<() => unknown> = []
+      const unregister = vi.fn()
+      ctx.provide('mayflySandbox', {
+        registerSettingsSource: (reader: () => unknown) => {
+          registered.push(reader)
+          return unregister
+        },
+      } as never)
+      const second = await ctx.plugin({ name, inject, apply }, {
+        sandbox: { get: () => ({ apiUrl: 'http://127.0.0.1:30030', template: 'tpl-1' }) },
+      })
       expect(active.size).toBe(1)
+      expect(registered).toHaveLength(1)
+      expect((registered[0]!() as { get(): unknown }).get()).toEqual({ apiUrl: 'http://127.0.0.1:30030', template: 'tpl-1' })
       await second.dispose()
       expect(active.size).toBe(0)
+      expect(unregister).toHaveBeenCalledTimes(1)
     } finally { await ctx.fiber.dispose() }
   })
 })

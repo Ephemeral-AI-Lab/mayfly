@@ -12,7 +12,7 @@ import { Remote, RemoteError, TypertRemoteService, type RemoteStream } from '@de
 import type {} from 'zod'
 import { mayflyHostCapabilities } from './capabilities.ts'
 import { btwFork } from './btw.ts'
-import type { MayflyBtwForkRequest, MayflyBtwForkValue, MayflySubagentStopRequest, MayflySubagentStopValue, MayflySubagentTreeEntry } from '../types.ts'
+import type { MayflyBtwForkRequest, MayflyBtwForkValue, MayflySandboxActionRequest, MayflySandboxActionResult, MayflySandboxStatus, MayflySubagentStopRequest, MayflySubagentStopValue, MayflySubagentTreeEntry } from '../types.ts'
 import type { MayflyAuthorizationAnswer, MayflyAuthorizationFrame, MayflyAuthorizationRequest, MayflyDefaultModelRequest, MayflyGitStatus, MayflyHostCapabilities, MayflyHostSessionRequest, MayflyMcpCatalog, MayflyMcpResourceBody, MayflyMcpResourceListRequest, MayflyMcpResourcePage, MayflyMcpResourceReadRequest, MayflyModelCatalogDetails, MayflyModelCatalogRequest, MayflyModelSelection, MayflyPermissionCatalogDetails, MayflyPermissionCatalogRequest, MayflyPresentToolsRequest, MayflyPresentToolsResponse, MayflyProviderBalance, MayflyRetractTurnRequest, MayflySettingsDocument, MayflySettingsDocumentWrite, MayflySkillCatalog, MayflyToolCatalog, MayflyWorkspace, MayflyWorkspaceChangesRequest, MayflyWorkspaceChangesSummaryResult, MayflyWorkspaceDiffRequest, MayflyWorkspaceFileDiffResult, MayflyWorkspacePathRequest, MayflyWorkflowFrame } from '../types.ts'
 import { authorize, cancelAuthorization } from './authorization.ts'
 import { deliveredFile, latestWorkspaceChanges } from './deliverables.ts'
@@ -32,6 +32,8 @@ import { readSettingsDocument, SettingsDocumentCoordinator } from './settings-do
 import { requireExactAgent, resolveExactAgent, sessionDirectory } from './session.ts'
 import { subagentTree, subagentStop } from './subagent.ts'
 import { followWorkflow, WorkflowLiveCatalog } from './workflow.ts'
+import { emptySandboxStatus } from '../sandbox/service.ts'
+import type {} from '../sandbox/service.ts'
 import { workspaceChangesDiff, workspaceChangesSummary, workspacePath } from './workspace.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -102,6 +104,11 @@ export class MayflyHostService extends TypertRemoteService {
   @Remote({ resources: { session: request => request.sessionId } })
   async gitStatus(request: MayflyHostSessionRequest, signal: AbortSignal): Promise<MayflyGitStatus | null> {
     const lifetime = this.signal(signal)
+    lifetime.throwIfAborted()
+    const sandbox = this.ctx.get('mayflySandbox')
+    if (sandbox?.shouldBypassGitProbe(request.sessionId)) {
+      return sandbox.getCachedGitStatus(request.sessionId)
+    }
     const agent = await resolveExactAgent(this.ctx, request.sessionId, lifetime)
     const cwd = sessionDirectory(this.ctx, agent.session)
     let entry = this.gitCaches.get(agent)
@@ -113,6 +120,9 @@ export class MayflyHostService extends TypertRemoteService {
     requireExactAgent(this.ctx, request.sessionId, agent)
     if (sessionDirectory(this.ctx, agent.session) !== cwd) {
       throw new RemoteError('mayflyHost/session-stale', `session "${request.sessionId}" changed working directory during the Git probe`, { sessionId: request.sessionId })
+    }
+    if (sandbox?.isSessionBound(request.sessionId)) {
+      sandbox.setCachedGitStatus(request.sessionId, status)
     }
     return status
   }
@@ -265,6 +275,28 @@ export class MayflyHostService extends TypertRemoteService {
   @Remote({ resources: { session: request => request.sessionId } })
   readMcpResource(request: MayflyMcpResourceReadRequest, signal: AbortSignal): Promise<MayflyMcpResourceBody> {
     return readMcpResource(this.ctx, request, this.signal(signal))
+  }
+
+  /** Read a Session's cloud sandbox and LayerFS status passively without activating an Agent or waking the sandbox. */
+  @Remote({ resources: { session: request => request.sessionId } })
+  async sandboxStatus(request: MayflyHostSessionRequest, signal: AbortSignal): Promise<MayflySandboxStatus> {
+    this.signal(signal).throwIfAborted()
+    const sandbox = this.ctx.get('mayflySandbox')
+    return sandbox === undefined ? emptySandboxStatus() : sandbox.getStatus(request.sessionId)
+  }
+
+  /** Dispatch one explicit cloud sandbox lifecycle or Import/Export action for a Session. */
+  @Remote({ resources: { session: request => request.sessionId } })
+  async sandboxAction(request: MayflySandboxActionRequest, signal: AbortSignal): Promise<MayflySandboxActionResult> {
+    const lifetime = this.signal(signal)
+    lifetime.throwIfAborted()
+    const sandbox = this.ctx.get('mayflySandbox')
+    if (sandbox === undefined) {
+      throw new RemoteError('mayflyHost/sandbox-unavailable', 'Cloud sandbox service is not active on this Host', {
+        sessionId: request.sessionId,
+      })
+    }
+    return sandbox.performAction(request.sessionId, request, lifetime)
   }
 }
 

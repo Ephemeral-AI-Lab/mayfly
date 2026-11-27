@@ -511,6 +511,7 @@ const zh: Readonly<Record<string, string>> = {
   'no matching files under the session cwd': '会话工作目录下没有匹配文件',
   'Jobs': '任务',
   'Browse background jobs': '浏览后台任务',
+  'Configure or control the cloud sandbox (config, status, wake, pause, import/export [path...] [--branch <name>], rebuild, destroy)': '配置或控制云沙箱（config、status、wake、pause、import/export [path...] [--branch <name>]、rebuild、destroy）',
   'Job registry unavailable': '任务服务暂不可用',
   'Read output': '读取输出',
   'Status at read': '读取时状态',

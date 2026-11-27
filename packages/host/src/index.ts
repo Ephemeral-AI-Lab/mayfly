@@ -14,12 +14,14 @@ import { conversationProjectionDefinition } from './conversation/projection.ts'
 import { MayflyHostService } from './remote/service.ts'
 import { mayflyRetractionProjectionDefinition } from './remote/retraction.ts'
 import { mayflyWorkflowProjectionDefinition } from './remote/workflow.ts'
+import { MayflySandboxService } from './sandbox/service.ts'
 
 export type * from './types.ts'
 export * from './conversation/projection.ts'
 export * from './conversation/facts.ts'
 export * from './conversation/deliverables.ts'
 export { MayflyHostService } from './remote/service.ts'
+export { MayflySandboxService } from './sandbox/service.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'mayfly-host'
@@ -38,5 +40,6 @@ export async function apply(ctx: Context): Promise<void> {
   await ctx.sessionProjections.register(mayflyJobsProjectionDefinition)
   await ctx.sessionProjections.register(mayflyWorkflowProjectionDefinition)
   await ctx.sessionProjections.register(mayflyRetractionProjectionDefinition)
+  ctx.plugin(MayflySandboxService)
   ctx.plugin(MayflyHostService)
 }

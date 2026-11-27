@@ -26,6 +26,25 @@ function linkTarget(sourceFile, raw) {
   return resolve(dirname(sourceFile), decodeURIComponent(target))
 }
 
+function auditPresetSkills(root, presetId, expectedSkills) {
+  const problems = []
+  const skillRoot = join(root, 'packages', 'host', 'presets', presetId, 'skills')
+  const actual = existsSync(skillRoot)
+    ? readdirSync(skillRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+    : []
+  if (JSON.stringify(actual) !== JSON.stringify(expectedSkills)) problems.push(`${presetId} skills differ: ${actual.join(', ')}`)
+  for (const skill of expectedSkills) {
+    const skillFile = join(skillRoot, skill, 'SKILL.md')
+    if (!existsSync(skillFile)) {
+      problems.push(`${presetId} skill ${skill} is missing SKILL.md`)
+      continue
+    }
+    const source = readFileSync(skillFile, 'utf8')
+    if (!new RegExp(`^name: ${skill}$`, 'mu').test(source)) problems.push(`${skill} frontmatter name differs from its directory`)
+  }
+  return problems
+}
+
 /** Audit one repository root. Options make the pure checker fixture-friendly. */
 export function auditAgentDocs(root, options = {}) {
   const problems = []
@@ -80,23 +99,37 @@ export function auditAgentDocs(root, options = {}) {
   }
 
   if (checkPreset) {
-    const presetRoot = join(root, 'packages', 'host', 'presets', 'mayfly-cordis')
-    const skillRoot = join(presetRoot, 'skills')
-    const expected = ['cordis-plugin-development', 'editing-cordis-compositions', 'mayfly-plugin-development']
-    const actual = readdirSync(skillRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
-    if (JSON.stringify(actual) !== JSON.stringify(expected)) problems.push(`mayfly-cordis skills differ: ${actual.join(', ')}`)
-    for (const skill of expected) {
-      const source = readFileSync(join(skillRoot, skill, 'SKILL.md'), 'utf8')
-      if (!new RegExp(`^name: ${skill}$`, 'mu').test(source)) problems.push(`${skill} frontmatter name differs from its directory`)
-    }
+    problems.push(...auditPresetSkills(root, 'mayfly-cordis', ['cordis-plugin-development', 'editing-cordis-compositions', 'mayfly-plugin-development']))
     // The dsh-agent-preset registry folds preset persona and skills into one
     // patch file; the guidance strings live in its persona rows now.
-    const composition = readFileSync(join(root, 'packages', 'host', 'presets', 'mayfly-cordis.patch.yml'), 'utf8')
-    if (/mayfly-plugin-development[^\n]*changing Mayfly code/iu.test(composition)) {
-      problems.push('mayfly-cordis routes Mayfly source changes to the external plugin author skill')
+    const cordisPatch = join(root, 'packages', 'host', 'presets', 'mayfly-cordis.patch.yml')
+    if (!existsSync(cordisPatch)) {
+      problems.push('mayfly-cordis.patch.yml is missing')
+    } else {
+      const composition = readFileSync(cordisPatch, 'utf8')
+      if (/mayfly-plugin-development[^\n]*changing Mayfly code/iu.test(composition)) {
+        problems.push('mayfly-cordis routes Mayfly source changes to the external plugin author skill')
+      }
+      if (!composition.includes('Do not load either plugin-development skill')) {
+        problems.push('mayfly-cordis does not exclude ordinary and Mayfly-repository work from plugin skills')
+      }
     }
-    if (!composition.includes('Do not load either plugin-development skill')) {
-      problems.push('mayfly-cordis does not exclude ordinary and Mayfly-repository work from plugin skills')
+
+    const cloudExpected = ['cloud-sandbox-environment', 'layerfs-branch-workflows']
+    problems.push(...auditPresetSkills(root, 'mayfly-cloud', cloudExpected))
+    const cloudPatch = join(root, 'packages', 'host', 'presets', 'mayfly-cloud.patch.yml')
+    if (!existsSync(cloudPatch)) {
+      problems.push('mayfly-cloud.patch.yml is missing')
+    } else {
+      const cloudComposition = readFileSync(cloudPatch, 'utf8')
+      for (const skill of cloudExpected) {
+        if (!cloudComposition.includes(skill)) {
+          problems.push(`mayfly-cloud does not route ${skill}`)
+        }
+      }
+      if (!cloudComposition.includes('Do not load either cloud-sandbox skill')) {
+        problems.push('mayfly-cloud does not exclude ordinary unrelated questions from cloud-sandbox skills')
+      }
     }
   }
   return problems

@@ -55,7 +55,7 @@ export function parse(argv: readonly string[]): Options {
     else {
       result.remote.push(arg)
       // Values owned by the Remote parser must not be interpreted as CLI flags.
-      if (['--host', '--resume', '--session', '--cwd'].includes(arg) && args[index + 1] !== undefined) result.remote.push(args[++index]!)
+      if (['--host', '--resume', '--session', '--cwd', '--preset', '--output-format', '--permission-mode', '--questions', '--timeout'].includes(arg) && args[index + 1] !== undefined) result.remote.push(args[++index]!)
     }
   }
   if ((result.host !== undefined || result.port !== undefined) && !['start', 'restart'].includes(result.action)) throw new Error('--host and --port require server start or restart')
@@ -69,10 +69,12 @@ export function parse(argv: readonly string[]): Options {
 
 export const HELP = `Mayfly terminal UI and background Host
 
-Usage: mayfly [--profile <name>] [--resume <id>] [--cwd <path>] [task ...]
+Usage: mayfly [--profile <name>] [--resume <id>] [--cwd <path>] [options] [task ...]
        mayfly server [start|stop|restart|status|logs|enable|disable|upgrade] [options]
 
 The terminal automatically starts its local Host. Quitting detaches only the UI.
+Headless: -p, --print, --headless [--preset <id>] [--output-format text|jsonl]
+          [--permission-mode <preset>] [--auto-approve] [--questions recommended|fail] [--timeout <ms>]
 Server defaults to start. --profile selects an instance (default: mayfly).
 Start/restart: --host <address> --port <0..65535> --print-startup-url
 Logs: --follow (default: last 100 lines)

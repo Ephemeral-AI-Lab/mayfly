@@ -14,6 +14,7 @@ describe('mayflyHostFeatures', () => {
     expect(features).toContain('mcpCatalog')
     expect(features).toContain('mcpResources')
     expect(features).toContain('btwFork')
+    expect(features).toContain('sandbox')
     expect(features).not.toContain('mcpTransportHealth')
   })
 

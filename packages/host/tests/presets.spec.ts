@@ -19,6 +19,7 @@ interface Row {
   readonly disabled?: boolean
   readonly insert?: readonly Row[]
   readonly group?: boolean
+  readonly isolate?: Readonly<Record<string, boolean>>
   readonly config?: {
     readonly id?: string
     readonly name?: string
@@ -26,6 +27,7 @@ interface Row {
     readonly order?: number
     readonly plugins?: readonly Row[]
     readonly prefix?: string
+    readonly section?: string
     readonly customSkillDirs?: readonly string[]
     readonly surfaceContext?: boolean
   }
@@ -62,7 +64,107 @@ describe('Host creative preset composition', () => {
     const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       files: string[], dsh: { bundle: { patch: string[] } }, dependencies: Record<string, string>
     }
-    expect(manifest.dsh.bundle.patch).toEqual(['./cordis.patch.yml', './presets/mayfly-cordis.patch.yml'])
+    expect(manifest.dsh.bundle.patch).toEqual([
+      './cordis.patch.yml',
+      './presets/mayfly-cordis.patch.yml',
+      './presets/mayfly-cloud.patch.yml',
+    ])
+    const cloudDeclaration = readRows(join(root, 'presets/mayfly-cloud.patch.yml'))[0]!.insert![0]!
+    expect(cloudDeclaration).toMatchObject({
+      id: 'preset-mayfly-cloud', name: '@deepseek-ai/dsh-agent-preset',
+      config: { id: 'mayfly-cloud', name: 'Mayfly Cloud Sandbox', order: 6 },
+    })
+    const cloudPlugins = cloudDeclaration.config!.plugins!
+    const cloudPersona = cloudPlugins.find(row => row.id === 'persona')!.config!.prefix!
+    expect(cloudPersona).toContain('mayfly-cloud')
+    expect(cloudPersona).toContain('branch_list')
+    expect(cloudPersona).toContain('branch_publish')
+    expect(cloudPersona).toContain('host-base')
+    expect(cloudPersona).toContain('sandbox_import')
+    expect(cloudPersona).toContain('sandbox_export')
+    expect(cloudPersona).toContain('dryRun')
+    expect(cloudPersona).toContain('includeDiff')
+    expect(cloudPersona).toContain('onConflict')
+    expect(cloudPersona).toContain('SANDBOX_CONFLICT')
+    expect(cloudPersona).toContain('onConflict: "skip"')
+    expect(cloudPersona).toContain("leaving skipped paths' `host-base` baseline intact")
+    expect(cloudPersona).toContain('branch_rewind')
+    expect(cloudPersona).toContain('pre-edit common ancestor')
+    expect(cloudPersona).toContain('cloud-sandbox-environment')
+    expect(cloudPersona).toContain('layerfs-branch-workflows')
+    expect(cloudPersona).toContain('Do not load either cloud-sandbox skill')
+    const sandboxRuntime = cloudPlugins.find(row => row.id === 'sandbox-runtime')!
+    expect(sandboxRuntime).toMatchObject({
+      group: true,
+      isolate: { fs: true, subprocess: true, shell: true },
+    })
+    const runtimeChildren = sandboxRuntime.config as unknown as readonly Row[]
+    expect(runtimeChildren.map(row => row.id)).toEqual([
+      'mayfly-sandbox-runtime',
+      'bash-local',
+      'tool-bash',
+      'tool-pwsh',
+      'tool-fs',
+      'tool-fs-search',
+      'present',
+    ])
+    expect(runtimeChildren[0]?.name).toBe('@ephemeral-ai/mayfly-host/sandbox-preset')
+    const planning = cloudPlugins.find(row => row.id === 'planning')!
+    const planMode = (planning.config as unknown as readonly Row[]).find(row => row.id === 'plan-mode')!
+    expect(planMode.config?.section?.trim()).toBeTruthy()
+    const webIdx = cloudPlugins.findIndex(row => row.id === 'tool-web')
+    expect(webIdx).toBeGreaterThanOrEqual(0)
+    expect(cloudPlugins.slice(webIdx, webIdx + 3).map(row => row.id)).toEqual([
+      'tool-web',
+      'skill-filesystem',
+      'tool-skill',
+    ])
+    const cloudFilesystem = cloudPlugins.find(row => row.id === 'skill-filesystem')!
+    expect(cloudFilesystem.config!.customSkillDirs).toHaveLength(1)
+    expect(cloudFilesystem.config!.customSkillDirs![0]).toContain("resolve('@ephemeral-ai/mayfly-host/package.json')")
+    expect(cloudFilesystem.config!.customSkillDirs![0]).toContain('presets/mayfly-cloud/skills')
+    const cloudSkillRoot = join(root, 'presets/mayfly-cloud/skills')
+    const cloudSkillNames = readdirSync(cloudSkillRoot).sort()
+    expect(cloudSkillNames).toEqual(['cloud-sandbox-environment', 'layerfs-branch-workflows'])
+    const cloudSkills = new Map<string, string>()
+    for (const name of cloudSkillNames) {
+      const content = readFileSync(join(cloudSkillRoot, name, 'SKILL.md'), 'utf8')
+      const frontmatter = /^---\n([\s\S]*?)\n---\n/u.exec(content)!
+      expect(parse(frontmatter[1]!)).toMatchObject({ name, description: expect.any(String) })
+      expect(content.length).toBeLessThan(8192)
+      cloudSkills.set(name, content)
+    }
+    const envSkill = cloudSkills.get('cloud-sandbox-environment')!
+    expect(envSkill).toContain('sandbox_import')
+    expect(envSkill).toContain('sandbox_export')
+    expect(envSkill).toContain('host-base')
+    expect(envSkill).toContain('dryRun: true')
+    expect(envSkill).toContain('includeDiff')
+    expect(envSkill).toContain('pre-import checkpoint')
+    expect(envSkill).toContain('onConflict')
+    expect(envSkill).toContain("onConflict: 'skip'")
+    expect(envSkill).toMatch(/leaving skipped paths' `host-base`\s+baseline intact/u)
+    expect(envSkill).toContain('SANDBOX_CONFLICT')
+    expect(envSkill).toMatch(/pre-edit\s+common ancestor/u)
+    expect(envSkill).toContain('SANDBOX_LOCAL_DIRTY')
+    expect(envSkill).toContain('SANDBOX_SECRET_BLOCKED')
+    expect(envSkill).toContain('APPROVAL_REJECTED')
+    expect(envSkill).not.toContain('branch_diff("main"')
+    expect(envSkill).not.toContain('establish a clean `main` baseline')
+    const branchSkill = cloudSkills.get('layerfs-branch-workflows')!
+    expect(branchSkill).toContain('host-base')
+    expect(branchSkill).toContain('sandbox_import')
+    expect(branchSkill).toContain('sandbox_export')
+    expect(branchSkill).toContain('SANDBOX_CONFLICT')
+    expect(branchSkill).toMatch(/pre-edit\s+common ancestor/u)
+    expect(branchSkill).toMatch(/leaving shared `host-base`\s+untouched/u)
+    expect(branchSkill).toContain('sandbox_export({ branch: "main" })')
+    expect(branchSkill).toContain('/sandbox export --branch main')
+    expect(branchSkill).not.toContain('branch_diff("main"')
+    for (const match of readFileSync(join(root, 'presets/mayfly-cloud.patch.yml'), 'utf8').matchAll(/name: '(@deepseek-ai\/[^']+)'/gu)) {
+      const packageName = match[1]!.split('/').slice(0, 2).join('/')
+      expect(manifest.dependencies[packageName], packageName).toBe('0.2.2-rc.5')
+    }
     expect(manifest.files).toContain('presets/**/*')
     const filesystem = declaration.config!.plugins!.find(row => row.id === 'skill-filesystem')!
     expect(filesystem.config!.customSkillDirs).toHaveLength(1)

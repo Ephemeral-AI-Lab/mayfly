@@ -95,6 +95,7 @@ fallback only when no working-directory service is composed.
 | Session lifecycle | `ctx.sessionController` | create/prompt/cancel/fork/rename/page/follow/projections/selectModel |
 | Session registry | `ctx.sessions` | live Session list; `flush` before a durable `/save` read |
 | Agents | `ctx.agents` | exact live Agent lookup only |
+| Agent presets | `ctx.agentPresets` | `composedPreset()` for `mayfly-cloud` cloud sandbox session auto-binding |
 | Tools | `ctx.tools` | schemas/get/execute for the exact Agent |
 | Commands | `ctx.commands` | register Mayfly-only names; execute native commands |
 | Approvals | `approval/request` event | answer through the decision card; no parallel approval store |

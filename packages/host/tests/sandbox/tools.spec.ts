@@ -1,0 +1,418 @@
+/**
+ * Unit tests for the 6 native LayerFS `branch_*` tools (Main Agent vs Subagent
+ * permission isolation) and `SubagentBranchCoordinator` (automatic branch fork,
+ * workspace mount, turn-end commit summary, and stale-generation/dispose safety).
+ *
+ * @module
+ */
+
+import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { ToolDefinition, ToolRegistrationOptions, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
+import { describe, expect, it, vi } from 'vitest'
+import type { SandboxAgentBinding } from '../../src/sandbox/contracts.ts'
+import {
+  BranchPermissionError,
+  SANDBOX_BRANCH_TOOL_NAMES,
+  SubagentBranchCoordinator,
+  registerSandboxBranchTools,
+  type SandboxBranchController,
+  type SubagentBranchBridge,
+} from '../../src/sandbox/tools.ts'
+
+function fakeAgent(id: string): Agent {
+  return { id: id as SessionId } as Agent
+}
+
+function makeBinding(agent: Agent, isMainAgent: boolean, branchName: string): SandboxAgentBinding {
+  return {
+    sessionId: String(agent.id),
+    agent,
+    isMainAgent,
+    hostRoot: '/host/repo',
+    sandboxName: 'main',
+    branchName,
+    workspaceName: isMainAgent ? 'ws-root' : `ws-${String(agent.id)}`,
+    workspaceKey: isMainAgent ? 'main:ws-root' : `main:ws-${String(agent.id)}`,
+    workspaceMountPath: '/var/lib/layerfs/ws/1',
+  }
+}
+
+function makeRunContext(agent?: Agent): ToolRunContext {
+  return {
+    callId: 'call-1' as ToolRunContext['callId'],
+    rootCallId: 'call-1' as ToolRunContext['rootCallId'],
+    name: 'test',
+    arguments: {},
+    ...(agent === undefined ? {} : { agent }),
+    signal: new AbortController().signal,
+    token: Symbol('tok') as ToolRunContext['token'],
+    deferContext: vi.fn(),
+    concludeTurn: vi.fn(),
+  }
+}
+
+describe('registerSandboxBranchTools', () => {
+  it('registers all 6 branch_* tools with Main Agent vs Subagent visibility and permission enforcement', async () => {
+    const registered = new Map<string, { def: ToolDefinition, opts?: ToolRegistrationOptions }>()
+    const ctx = new Context()
+    ctx.provide('tools')
+    ctx.set('tools', {
+      register(def: ToolDefinition, opts?: ToolRegistrationOptions) {
+        registered.set(def.name, { def, ...(opts === undefined ? {} : { opts }) })
+        return () => { registered.delete(def.name) }
+      },
+    } as never)
+
+    const mainAgent = fakeAgent('sess-main')
+    const subAgent = fakeAgent('sess-sub-1')
+    const unboundAgent = fakeAgent('sess-local')
+    const mainBinding = makeBinding(mainAgent, true, 'main')
+    const subBinding = makeBinding(subAgent, false, 'subagent/worker-1')
+
+    const controller: SandboxBranchController = {
+      resolveAgentBinding: agent => {
+        if (agent === mainAgent) return mainBinding
+        if (agent === subAgent) return subBinding
+        return undefined
+      },
+      branchList: vi.fn(async (_b, includeCommits) => ({
+        branches: [
+          { name: 'main', head: 'c1', base: null, isMain: true, workspace: 'main:ws-root', dirty: false },
+          { name: 'subagent/worker-1', head: 'c2', base: 'c1', isMain: false, workspace: 'main:ws-sub' },
+        ],
+        ...(includeCommits
+          ? {
+            commits: {
+              main: [
+                { id: 'c1', message: 'init', createdAt: '2026-01-01', via: 'init' },
+                { id: 'c0' },
+              ],
+            },
+          }
+          : {}),
+      })),
+      branchDiff: vi.fn(async (_b, from, to, pathFilter) => ({
+        from,
+        to,
+        ...(pathFilter === undefined ? {} : { path: pathFilter }),
+        files: [{ path: 'src/a.ts', status: 'modified' }],
+        patch: 'diff --git a/src/a.ts',
+      })),
+      branchCheckout: vi.fn(async (b, branch, create) => ({
+        branch,
+        previousBranch: b.branchName,
+        workspaceKey: b.workspaceKey,
+        created: create,
+      })),
+      branchMerge: vi.fn(async (_b, source, target) => {
+        if (source === 'conflict-src') {
+          return {
+            status: 'conflict' as const,
+            message: 'conflict in 2 files',
+            files: [
+              { path: 'src/shared.ts', line: 10, ours: ['a'], theirs: ['b'], detail: 'content' },
+              { path: 'src/minimal.ts' },
+            ],
+          }
+        }
+        return { status: 'merged' as const, commitId: 'm1', summary: `merged ${source} into ${target}`, branch: 'merged-1' }
+      }),
+      branchRewind: vi.fn(async (_b, branch, toCommit) => ({ branch, commitId: toCommit })),
+      branchPublish: vi.fn(async (_b, branch, expectedBase) => {
+        if (expectedBase === 'stale') {
+          return { status: 'head_moved' as const, message: 'main moved' }
+        }
+        return { status: 'published' as const, layer: 'layer-2', commitId: `pub-${branch}` }
+      }),
+    }
+
+    const dispose = registerSandboxBranchTools(ctx, controller)
+    expect([...registered.keys()]).toEqual([...SANDBOX_BRANCH_TOOL_NAMES])
+
+    // Activation condition checks (`when`)
+    const modelSelection = { provider: 'test', model: 'm' }
+    const signal = new AbortController().signal
+    const visibleFor = (agent: Agent): string[] => [...registered.entries()]
+      .filter(([, entry]) => entry.opts?.when?.({ agent, modelSelection, signal }) === true)
+      .map(([name]) => name)
+
+    expect(visibleFor(unboundAgent)).toEqual([])
+    expect(visibleFor(subAgent)).toEqual(['branch_list', 'branch_diff', 'branch_rewind'])
+    expect(visibleFor(mainAgent)).toEqual([...SANDBOX_BRANCH_TOOL_NAMES])
+
+    // Main Agent executes all 6 tools
+    const listTool = registered.get('branch_list')!.def
+    expect(listTool.isConcurrencySafe?.({})).toBe(true)
+    const listOut = await listTool.execute({ includeCommits: true }, makeRunContext(mainAgent))
+    expect(listOut).toMatchObject({ currentBranch: 'main' })
+    expect(listTool.output.render({}, listOut as never)[0]?.type).toBe('text')
+
+    const listSimple = await listTool.execute({}, makeRunContext(subAgent))
+    expect(listSimple).toMatchObject({ currentBranch: 'subagent/worker-1' })
+
+    const diffTool = registered.get('branch_diff')!.def
+    expect(diffTool.isConcurrencySafe?.({ from: 'main', to: 'subagent/worker-1' })).toBe(true)
+    const diffOut = await diffTool.execute({ from: 'main', to: 'subagent/worker-1', path: 'src/a.ts' }, makeRunContext(subAgent))
+    expect(diffOut).toMatchObject({ from: 'main', to: 'subagent/worker-1', path: 'src/a.ts' })
+    const diffNoPath = await diffTool.execute({ from: 'main', to: 'subagent/worker-1' }, makeRunContext(subAgent))
+    expect(diffNoPath).toMatchObject({ from: 'main', to: 'subagent/worker-1' })
+    expect(diffTool.output.render({}, diffOut as never)[0]?.type).toBe('text')
+
+    const checkoutTool = registered.get('branch_checkout')!.def
+    const checkoutOut = await checkoutTool.execute({ branch: 'feat-x', create: true }, makeRunContext(mainAgent))
+    expect(checkoutOut).toEqual({ branch: 'feat-x', previousBranch: 'main', workspaceKey: 'main:ws-root', created: true })
+    expect(checkoutTool.output.render({}, checkoutOut as never)[0]?.type).toBe('text')
+
+    const mergeTool = registered.get('branch_merge')!.def
+    const mergeOk = await mergeTool.execute({ source: 'subagent/worker-1', target: 'main' }, makeRunContext(mainAgent))
+    expect(mergeOk).toMatchObject({ status: 'merged', commitId: 'm1' })
+    const mergeConflict = await mergeTool.execute({ source: 'conflict-src', target: 'main' }, makeRunContext(mainAgent))
+    expect(mergeConflict).toMatchObject({
+      status: 'conflict',
+      files: [
+        { path: 'src/shared.ts', line: 10, ours: ['a'], theirs: ['b'], detail: 'content' },
+        { path: 'src/minimal.ts' },
+      ],
+    })
+    expect(mergeTool.output.render({}, mergeConflict as never)[0]?.type).toBe('text')
+
+    const rewindTool = registered.get('branch_rewind')!.def
+    expect(await rewindTool.execute({ branch: ' work ', toCommit: 'c0' }, makeRunContext(mainAgent))).toEqual({
+      branch: 'work',
+      commitId: 'c0',
+    })
+    // Subagent CAN rewind its own branch
+    const subRewind = await rewindTool.execute({ branch: 'subagent/worker-1', toCommit: 'c1' }, makeRunContext(subAgent))
+    expect(subRewind).toEqual({ branch: 'subagent/worker-1', commitId: 'c1' })
+    expect(rewindTool.output.render({}, subRewind as never)[0]?.type).toBe('text')
+
+    const publishTool = registered.get('branch_publish')!.def
+    expect(checkoutTool.description).toContain('host-base')
+    expect(mergeTool.description).toContain('host-base')
+    expect(rewindTool.description).toContain('host-base')
+    expect(publishTool.description).toContain('host-base')
+    expect(publishTool.parameters).toMatchObject({
+      properties: {
+        expectedBase: {
+          description: 'Expected current published main layer id (from main.head) for optimistic locking.',
+        },
+        expectedHead: {
+          description: 'Expected source branch head commit id (from the branch head) for optimistic locking.',
+        },
+      },
+    })
+    const pubOk = await publishTool.execute({ branch: 'feat-x', expectedBase: 'c1', expectedHead: 'c1' }, makeRunContext(mainAgent))
+    expect(pubOk).toEqual({ status: 'published', layer: 'layer-2', commitId: 'pub-feat-x' })
+    const pubMoved = await publishTool.execute({ branch: 'feat-x', expectedBase: 'stale' }, makeRunContext(mainAgent))
+    expect(pubMoved).toEqual({ status: 'head_moved', message: 'main moved' })
+    expect(publishTool.output.render({}, pubMoved as never)[0]?.type).toBe('text')
+
+    // Immutable branch protection (main & host-base, including whitespace padding)
+    for (const protectedBranch of ['main', ' main ', 'host-base', ' host-base ']) {
+      await expect(checkoutTool.execute({ branch: protectedBranch }, makeRunContext(mainAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+      await expect(mergeTool.execute({ source: 'feat-x', target: 'work', into: protectedBranch }, makeRunContext(mainAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+      await expect(rewindTool.execute({ branch: protectedBranch, toCommit: 'c0' }, makeRunContext(mainAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+      await expect(publishTool.execute({ branch: protectedBranch }, makeRunContext(mainAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+    }
+    // Blank into string is treated as omitted (auto-generated merge branch)
+    await expect(mergeTool.execute({ source: 'feat-x', target: 'main', into: '   ' }, makeRunContext(mainAgent)))
+      .resolves.toMatchObject({ status: 'merged' })
+
+    // Defense-in-depth permission and context errors
+    await expect(listTool.execute({}, makeRunContext(undefined))).rejects.toBeInstanceOf(ToolContextUnavailableError)
+    await expect(listTool.execute({}, makeRunContext(unboundAgent))).rejects.toBeInstanceOf(ToolContextUnavailableError)
+    await expect(checkoutTool.execute({ branch: 'x' }, makeRunContext(subAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+    await expect(mergeTool.execute({ source: 'a', target: 'main' }, makeRunContext(subAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+    await expect(publishTool.execute({ branch: 'subagent/worker-1' }, makeRunContext(subAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+    await expect(rewindTool.execute({ branch: 'main', toCommit: 'c0' }, makeRunContext(subAgent))).rejects.toBeInstanceOf(BranchPermissionError)
+
+    // Dispose unregisters all 6 tools idempotently
+    dispose()
+    expect(registered.size).toBe(0)
+    dispose()
+    expect(registered.size).toBe(0)
+  })
+})
+
+describe('SubagentBranchCoordinator', () => {
+  it('automatically forks + mounts on spawn and commits + summarizes on turn end', async () => {
+    const bindings = new Map<string, SandboxAgentBinding>()
+    const callOrder: string[] = []
+    const bridge: SubagentBranchBridge = {
+      branchFork: vi.fn(async name => {
+        callOrder.push(`fork:${name}`)
+        return { name, head: 'c1', base: 'c1', isMain: false, workspace: null }
+      }),
+      workspaceMount: vi.fn(async (branch, workspaceName) => {
+        callOrder.push(`mount:${branch}`)
+        return {
+          workspaceKey: `main:${workspaceName}`,
+          sandboxName: 'main',
+          workspaceName,
+          branch,
+          mountPath: `/var/lib/layerfs/ws/${workspaceName}`,
+        }
+      }),
+      workspaceCommit: vi.fn(async (wsKey, message) => {
+        callOrder.push(`commit:${wsKey}:${String(message)}`)
+        return { id: 'c2', message: 'subagent commit' }
+      }),
+      workspaceUnmount: vi.fn(async () => undefined),
+      branchDiff: vi.fn(async (from, to) => ({
+        from,
+        to,
+        files: [{ path: 'src/feature.ts', status: 'added' }],
+        patch: '+export const ok = true',
+      })),
+    }
+
+    const coordinator = new SubagentBranchCoordinator({
+      bridge,
+      registerBinding: b => { bindings.set(b.sessionId, b) },
+      unregisterBinding: id => { bindings.delete(id) },
+    })
+
+    const mainAgent = fakeAgent('main-1')
+    const childAgent = fakeAgent('Child_01')
+    const parentBinding = makeBinding(mainAgent, true, 'main')
+
+    const childBinding = await coordinator.onSubagentSpawn({
+      parentBinding,
+      childAgent,
+      childLabel: 'UI Worker!',
+    })
+    expect(callOrder.slice(0, 3)).toEqual([
+      'commit:main:ws-root:mayfly: pre-subagent checkpoint (ui-worker-child-01)',
+      'fork:subagent-ui-worker-child-01',
+      'mount:subagent-ui-worker-child-01',
+    ])
+    expect(childBinding.isMainAgent).toBe(false)
+    expect(childBinding.branchName).toBe('subagent-ui-worker-child-01')
+    expect(childBinding.workspaceKey).toBe('main:ws-sub-child-01')
+    expect(coordinator.getBinding('Child_01')).toEqual(childBinding)
+    expect(coordinator.listBindings()).toHaveLength(1)
+    expect(bindings.has('Child_01')).toBe(true)
+
+    const summary = await coordinator.onSubagentTurnEnd('Child_01')
+    expect(summary).not.toBeNull()
+    expect(summary?.commit?.id).toBe('c2')
+    expect(summary?.changedFiles).toEqual([{ path: 'src/feature.ts', status: 'added' }])
+    expect(summary?.summaryText).toContain('subagent-ui-worker-child-01')
+    expect(summary?.summaryText).toContain('added: src/feature.ts')
+
+    // Turn end with no diff, null commit, and unmount with signal
+    vi.mocked(bridge.workspaceCommit).mockResolvedValueOnce(null)
+    const turnSignal = new AbortController().signal
+    const summary2 = await coordinator.onSubagentTurnEnd('Child_01', { includeDiff: false, unmount: true, signal: turnSignal })
+    expect(summary2?.commit).toBeNull()
+    expect(summary2?.summaryText).toContain('no new commit')
+    expect(summary2?.summaryText).toContain('no changed files')
+    expect(bridge.workspaceUnmount).toHaveBeenCalledWith('main:ws-sub-child-01', turnSignal)
+    expect(bindings.has('Child_01')).toBe(false)
+
+    // Deduplicated slug when childLabel matches shortId + tolerates benign pre-fork workspaceCommit error
+    vi.mocked(bridge.workspaceCommit).mockRejectedValueOnce(new Error('nothing to commit'))
+    const uuidChild = fakeAgent('629f7a40-2345-6789-abcd')
+    const dedupBinding = await coordinator.onSubagentSpawn({
+      parentBinding,
+      childAgent: uuidChild,
+      childLabel: '629f7a40-234',
+    })
+    expect(dedupBinding.branchName).toBe('subagent-629f7a40-234')
+    expect(dedupBinding.workspaceKey).toBe('main:ws-sub-629f7a40-234')
+    await coordinator.releaseSubagent('629f7a40-2345-6789-abcd')
+
+    // Rethrows pre-fork workspaceCommit error when signal is aborted
+    const abortCtrl = new AbortController()
+    vi.mocked(bridge.workspaceCommit).mockImplementationOnce(async () => {
+      abortCtrl.abort(new Error('spawn aborted'))
+      throw new Error('aborted during pre-subagent commit')
+    })
+    await expect(coordinator.onSubagentSpawn({
+      parentBinding,
+      childAgent: fakeAgent('Child_Aborted'),
+      signal: abortCtrl.signal,
+    })).rejects.toThrow('aborted during pre-subagent commit')
+
+    // Spawn without childLabel and release without unmount
+    const child2 = fakeAgent('Child_02')
+    const noLabelBinding = await coordinator.onSubagentSpawn({ parentBinding, childAgent: child2 })
+    expect(noLabelBinding.branchName).toBe('subagent-child-02')
+    await coordinator.releaseSubagent('Child_02')
+    expect(bindings.has('Child_02')).toBe(false)
+
+    // Unknown child returns null / no-ops safely
+    expect(await coordinator.onSubagentTurnEnd('unknown')).toBeNull()
+    await coordinator.releaseSubagent('unknown', { unmount: true })
+  })
+
+  it('prevents stale-generation registration and cleans up mounted workspaces on dispose', async () => {
+    const bindings = new Map<string, SandboxAgentBinding>()
+    const commitGate = Promise.withResolvers<void>()
+    const forkGate = Promise.withResolvers<void>()
+    const mountGate = Promise.withResolvers<void>()
+
+    const bridge: SubagentBranchBridge = {
+      branchFork: vi.fn(async name => {
+        if (name.includes('fork-race')) await forkGate.promise
+        return { name, head: 'c1', base: 'c1', isMain: false, workspace: null }
+      }),
+      workspaceMount: vi.fn(async (branch, workspaceName) => {
+        if (branch.includes('mount-race')) await mountGate.promise
+        return {
+          workspaceKey: `main:${workspaceName}`,
+          sandboxName: 'main',
+          workspaceName,
+          branch,
+          mountPath: `/ws/${workspaceName}`,
+        }
+      }),
+      workspaceCommit: vi.fn(async (_ws, message) => {
+        if (message?.includes('commit-race')) await commitGate.promise
+        return null
+      }),
+      workspaceUnmount: vi.fn(async () => undefined),
+      branchDiff: vi.fn(async (from, to) => ({ from, to, files: [], patch: '' })),
+    }
+
+    const coordinator = new SubagentBranchCoordinator({
+      bridge,
+      registerBinding: b => { bindings.set(b.sessionId, b) },
+      unregisterBinding: id => { bindings.delete(id) },
+    })
+
+    const parentBinding = makeBinding(fakeAgent('main'), true, 'main')
+
+    // Active child tracked before dispose
+    await coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('!!!') })
+    expect(coordinator.listBindings()).toHaveLength(1)
+
+    // Start three spawns that will become stale when dispose() fires mid-flight
+    const pendingCommit = coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('commit-race') })
+    const pendingFork = coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('fork-race') })
+    const pendingMount = coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('mount-race') })
+    // Yield microtasks so pendingMount reaches workspaceMount
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve()
+    }
+
+    await coordinator.dispose({ unmount: true })
+    await coordinator.dispose({ unmount: true }) // idempotent
+
+    commitGate.resolve()
+    forkGate.resolve()
+    mountGate.resolve()
+
+    await expect(pendingCommit).rejects.toThrow(/cancelled/u)
+    await expect(pendingFork).rejects.toThrow(/cancelled/u)
+    await expect(pendingMount).rejects.toThrow(/cancelled/u)
+
+    expect(bindings.size).toBe(0)
+    expect(bridge.workspaceUnmount).toHaveBeenCalledWith('main:ws-sub-mount-race')
+    await expect(coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('after') })).rejects.toThrow(/disposed/u)
+    expect(await coordinator.onSubagentTurnEnd('any')).toBeNull()
+  })
+})

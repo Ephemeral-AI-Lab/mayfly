@@ -1,0 +1,482 @@
+#!/usr/bin/env node
+/**
+ * Official dataset fetcher, cache manager, and clean workspace materializer for
+ * Aider Polyglot, SWE-bench Verified, and Terminal-Bench 2.0 tasks.
+ *
+ * Ensures zero solution leakage (strips `.meta/` & `.approaches/` for Polyglot,
+ * holds back `test_patch` for SWE-bench, and holds back hidden `tests/` for
+ * Terminal-Bench until isolated verification).
+ *
+ * @module script/benchmark/fetch-datasets
+ */
+
+import { execFileSync } from 'node:child_process'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { CACHE_DIR } from './common.mjs'
+
+const MANIFEST_PATH = fileURLToPath(new URL('./manifest.json', import.meta.url))
+const VALID_SUITES = new Set(['polyglot', 'swebench', 'terminal-bench'])
+
+// ---------------------------------------------------------------------------
+// Manifest loading & validation
+// ---------------------------------------------------------------------------
+
+/** Load and validate the curated benchmark manifest (`script/benchmark/manifest.json`). */
+export function loadManifest(manifestPath = MANIFEST_PATH) {
+  const raw = readFileSync(manifestPath, 'utf8')
+  const manifest = JSON.parse(raw)
+  if (!manifest || !Array.isArray(manifest.tasks) || manifest.tasks.length === 0) {
+    throw new Error(`Invalid benchmark manifest at ${manifestPath}: missing tasks array`)
+  }
+  const seenIds = new Set()
+  for (const task of manifest.tasks) {
+    for (const field of ['id', 'suite', 'language', 'title', 'source', 'promptTemplate', 'verifyCommand', 'timeoutMs']) {
+      if (task[field] === undefined || task[field] === null || task[field] === '') {
+        throw new Error(`Manifest task "${String(task?.id ?? 'unknown')}" is missing required field "${field}"`)
+      }
+    }
+    if (!VALID_SUITES.has(task.suite)) {
+      throw new Error(`Manifest task "${task.id}" has unsupported suite "${task.suite}"`)
+    }
+    if (!Array.isArray(task.scenarios) || task.scenarios.length === 0) {
+      throw new Error(`Manifest task "${task.id}" must declare a non-empty scenarios array`)
+    }
+    if (seenIds.has(task.id)) {
+      throw new Error(`Duplicate manifest task id "${task.id}"`)
+    }
+    seenIds.add(task.id)
+    if (task.suite === 'polyglot' && !task.exercisePath) {
+      throw new Error(`Polyglot task "${task.id}" is missing exercisePath`)
+    }
+    if (task.suite === 'swebench' && (!task.instanceId || !task.repo || !task.baseCommit)) {
+      throw new Error(`SWE-bench task "${task.id}" requires instanceId, repo, and baseCommit`)
+    }
+    if (task.suite === 'terminal-bench' && !task.taskDir) {
+      throw new Error(`Terminal-Bench task "${task.id}" is missing taskDir`)
+    }
+  }
+  return manifest
+}
+
+// ---------------------------------------------------------------------------
+// Subprocess & git helpers
+// ---------------------------------------------------------------------------
+
+function runExec(cmd, args, options = {}) {
+  return execFileSync(cmd, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 32 * 1024 * 1024,
+    ...options,
+  })
+}
+
+function initCleanGitRepo(dir, commitMessage = 'Initial benchmark baseline') {
+  if (!existsSync(join(dir, '.git'))) {
+    runExec('git', ['init', '-q'], { cwd: dir })
+  }
+  runExec('git', ['config', 'user.email', 'benchmark@mayfly.local'], { cwd: dir })
+  runExec('git', ['config', 'user.name', 'Mayfly Benchmark'], { cwd: dir })
+  runExec('git', ['add', '-A'], { cwd: dir })
+  const status = runExec('git', ['status', '--porcelain'], { cwd: dir }).trim()
+  if (status.length > 0) {
+    runExec('git', ['commit', '-q', '-m', commitMessage], { cwd: dir })
+  }
+}
+
+function normalizeSuites(suites) {
+  if (!suites || suites === 'all') return ['polyglot', 'swebench', 'terminal-bench']
+  const list = Array.isArray(suites)
+    ? suites
+    : String(suites).split(',').map(s => s.trim()).filter(Boolean)
+  if (list.includes('all')) return ['polyglot', 'swebench', 'terminal-bench']
+  const resolved = []
+  for (const suite of list) {
+    if (!VALID_SUITES.has(suite)) {
+      throw new Error(`Unknown benchmark suite "${suite}"; expected polyglot, swebench, terminal-bench, or all`)
+    }
+    if (!resolved.includes(suite)) resolved.push(suite)
+  }
+  return resolved
+}
+
+// ---------------------------------------------------------------------------
+// SWE-bench Verified parquet reader & repo cache
+// ---------------------------------------------------------------------------
+
+function readSweBenchInstancesFromParquet(parquetPath, instanceIds) {
+  const pyCode = [
+    'import json, sys, pyarrow.parquet as pq',
+    'parquet_path = sys.argv[1]',
+    'wanted = set(json.loads(sys.argv[2]))',
+    'table = pq.read_table(parquet_path)',
+    'cols = table.column_names',
+    'out = {}',
+    'for i in range(table.num_rows):',
+    '    iid = table["instance_id"][i].as_py()',
+    '    if iid in wanted:',
+    '        row = {c: table[c][i].as_py() for c in cols}',
+    '        for key in ("FAIL_TO_PASS", "PASS_TO_PASS"):',
+    '            if isinstance(row.get(key), str):',
+    '                try: row[key] = json.loads(row[key])',
+    '                except Exception: pass',
+    '        out[iid] = row',
+    'print(json.dumps(out))',
+  ].join('\n')
+
+  const attempts = [
+    ['uv', ['run', '--offline', '--with', 'pyarrow', 'python3', '-c', pyCode, parquetPath, JSON.stringify(instanceIds)]],
+    ['python3', ['-c', pyCode, parquetPath, JSON.stringify(instanceIds)]],
+    ['uv', ['run', '--with', 'pyarrow', 'python3', '-c', pyCode, parquetPath, JSON.stringify(instanceIds)]],
+  ]
+
+  let lastError = null
+  for (const [cmd, args] of attempts) {
+    try {
+      const stdout = runExec(cmd, args)
+      return JSON.parse(stdout)
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw new Error(`Failed to read SWE-bench parquet at ${parquetPath}: ${lastError instanceof Error ? lastError.message : String(lastError)}`)
+}
+
+function getCachedSweBenchRow({ instanceId, cacheDir }) {
+  const instanceCacheDir = join(cacheDir, 'swebench-instances')
+  const cachedFile = join(instanceCacheDir, `${instanceId}.json`)
+  if (existsSync(cachedFile)) {
+    return JSON.parse(readFileSync(cachedFile, 'utf8'))
+  }
+  const parquetPath = join(cacheDir, 'swe-bench-verified.parquet')
+  if (!existsSync(parquetPath)) {
+    throw new Error(`SWE-bench parquet not found at ${parquetPath}; run fetch-datasets.mjs first`)
+  }
+  const rows = readSweBenchInstancesFromParquet(parquetPath, [instanceId])
+  const row = rows[instanceId]
+  if (!row) {
+    throw new Error(`SWE-bench instance "${instanceId}" not found in ${parquetPath}`)
+  }
+  mkdirSync(instanceCacheDir, { recursive: true })
+  writeFileSync(cachedFile, `${JSON.stringify(row, null, 2)}\n`)
+  return row
+}
+
+function ensureSweBenchRepoCached({ repo, baseCommit, cacheDir }) {
+  const reposDir = join(cacheDir, 'repos')
+  mkdirSync(reposDir, { recursive: true })
+  const slug = repo.replaceAll('/', '__')
+  const repoCachePath = join(reposDir, `${slug}.git`)
+  const repoUrl = `https://github.com/${repo}.git`
+
+  if (!existsSync(repoCachePath)) {
+    runExec('git', ['init', '--bare', '-q', repoCachePath])
+    runExec('git', ['--git-dir', repoCachePath, 'remote', 'add', 'origin', repoUrl])
+  }
+
+  let hasCommit = false
+  try {
+    runExec('git', ['--git-dir', repoCachePath, 'cat-file', '-e', `${baseCommit}^{commit}`])
+    hasCommit = true
+  } catch {
+    hasCommit = false
+  }
+
+  if (!hasCommit) {
+    try {
+      runExec('git', ['--git-dir', repoCachePath, 'fetch', '--depth', '1', 'origin', baseCommit])
+    } catch {
+      runExec('git', ['--git-dir', repoCachePath, 'fetch', 'origin'])
+    }
+  }
+  return repoCachePath
+}
+
+// ---------------------------------------------------------------------------
+// Dataset caching (`ensureDatasetsCached`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Ensure the requested official benchmark datasets are cached under `cacheDir`.
+ * Supports `suites: ['polyglot', 'swebench', 'terminal-bench']` or `'all'`.
+ */
+export async function ensureDatasetsCached({
+  suites = 'all',
+  cacheDir = CACHE_DIR,
+} = {}) {
+  const manifest = loadManifest()
+  const selectedSuites = normalizeSuites(suites)
+  mkdirSync(cacheDir, { recursive: true })
+
+  const summary = {
+    cacheDir,
+    suites: {},
+  }
+
+  if (selectedSuites.includes('polyglot')) {
+    const src = manifest.sources.polyglot
+    const repoDir = join(cacheDir, 'polyglot-benchmark')
+    if (!existsSync(join(repoDir, '.git'))) {
+      runExec('git', ['clone', '--depth', '1', src.repoUrl, repoDir])
+    }
+    const head = runExec('git', ['-C', repoDir, 'rev-parse', 'HEAD']).trim()
+    summary.suites.polyglot = { path: repoDir, commit: head, ready: true }
+  }
+
+  if (selectedSuites.includes('swebench')) {
+    const src = manifest.sources.swebench
+    const parquetPath = join(cacheDir, 'swe-bench-verified.parquet')
+    if (!existsSync(parquetPath)) {
+      const response = await fetch(src.parquetUrl)
+      if (!response.ok) {
+        throw new Error(`Failed to download SWE-bench Verified parquet: HTTP ${String(response.status)}`)
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      writeFileSync(parquetPath, bytes)
+    }
+    const sweTasks = manifest.tasks.filter(t => t.suite === 'swebench')
+    const instanceCacheDir = join(cacheDir, 'swebench-instances')
+    mkdirSync(instanceCacheDir, { recursive: true })
+    const missingIds = sweTasks
+      .map(t => t.instanceId)
+      .filter(id => !existsSync(join(instanceCacheDir, `${id}.json`)))
+    if (missingIds.length > 0) {
+      const rows = readSweBenchInstancesFromParquet(parquetPath, missingIds)
+      for (const id of missingIds) {
+        if (!rows[id]) {
+          throw new Error(`Curated SWE-bench instance "${id}" missing from ${parquetPath}`)
+        }
+        writeFileSync(join(instanceCacheDir, `${id}.json`), `${JSON.stringify(rows[id], null, 2)}\n`)
+      }
+    }
+    summary.suites.swebench = {
+      path: parquetPath,
+      instancesCached: sweTasks.length,
+      ready: true,
+    }
+  }
+
+  if (selectedSuites.includes('terminal-bench')) {
+    const src = manifest.sources['terminal-bench']
+    const repoDir = join(cacheDir, 'terminal-bench')
+    if (!existsSync(join(repoDir, 'tasks'))) {
+      if (existsSync(repoDir)) rmSync(repoDir, { recursive: true, force: true })
+      runExec('git', ['clone', '--depth', '1', src.repoUrl, repoDir])
+    }
+    const head = runExec('git', ['-C', repoDir, 'rev-parse', 'HEAD']).trim()
+    summary.suites['terminal-bench'] = { path: repoDir, commit: head, ready: true }
+  }
+
+  return summary
+}
+
+// ---------------------------------------------------------------------------
+// Clean task workspace materialization (`materializeTaskWorkspace`)
+// ---------------------------------------------------------------------------
+
+function readPolyglotInstructions(exerciseDir) {
+  const docsDir = join(exerciseDir, '.docs')
+  const parts = []
+  for (const name of ['introduction.md', 'instructions.md', 'instructions.append.md']) {
+    const p = join(docsDir, name)
+    if (existsSync(p)) {
+      parts.push(readFileSync(p, 'utf8').trim())
+    }
+  }
+  return parts.join('\n\n')
+}
+
+function materializePolyglotTask({ task, cacheDir, destDir }) {
+  const exerciseDir = join(cacheDir, 'polyglot-benchmark', task.exercisePath)
+  if (!existsSync(exerciseDir)) {
+    throw new Error(`Polyglot exercise directory not found: ${exerciseDir}`)
+  }
+
+  rmSync(destDir, { recursive: true, force: true })
+  mkdirSync(destDir, { recursive: true })
+
+  for (const entry of readdirSync(exerciseDir, { withFileTypes: true })) {
+    // Strip official reference solutions and approaches so the model cannot cheat.
+    if (entry.name === '.meta' || entry.name === '.approaches' || entry.name === '.git') continue
+    cpSync(join(exerciseDir, entry.name), join(destDir, entry.name), { recursive: true })
+  }
+
+  initCleanGitRepo(destDir, `Polyglot baseline: ${task.id}`)
+
+  const instructions = readPolyglotInstructions(exerciseDir)
+  const prompt = task.promptTemplate.replace('{{INSTRUCTIONS}}', instructions)
+
+  return {
+    task,
+    workDir: destDir,
+    prompt,
+    testPatch: null,
+    verifyCommand: task.verifyCommand,
+    metadata: {
+      suite: 'polyglot',
+      exercisePath: task.exercisePath,
+      source: task.source,
+    },
+  }
+}
+
+function materializeSweBenchTask({ task, cacheDir, destDir }) {
+  const row = getCachedSweBenchRow({ instanceId: task.instanceId, cacheDir })
+  const repoCachePath = ensureSweBenchRepoCached({
+    repo: task.repo,
+    baseCommit: task.baseCommit,
+    cacheDir,
+  })
+
+  rmSync(destDir, { recursive: true, force: true })
+  mkdirSync(destDir, { recursive: true })
+
+  runExec('git', ['init', '-q', destDir])
+  runExec('git', ['-C', destDir, 'remote', 'add', 'origin', repoCachePath])
+  runExec('git', ['-C', destDir, 'fetch', '--depth', '1', 'origin', task.baseCommit])
+  runExec('git', ['-C', destDir, 'checkout', '-q', '-b', 'bench-base', 'FETCH_HEAD'])
+  runExec('git', ['-C', destDir, 'config', 'user.email', 'benchmark@mayfly.local'])
+  runExec('git', ['-C', destDir, 'config', 'user.name', 'Mayfly Benchmark'])
+
+  const problemStatement = String(row.problem_statement ?? '').trim()
+  const prompt = task.promptTemplate.replace('{{PROBLEM_STATEMENT}}', problemStatement)
+
+  return {
+    task,
+    workDir: destDir,
+    prompt,
+    testPatch: String(row.test_patch ?? ''),
+    verifyCommand: task.verifyCommand,
+    metadata: {
+      suite: 'swebench',
+      instanceId: row.instance_id,
+      repo: row.repo,
+      baseCommit: row.base_commit,
+      version: row.version,
+      difficulty: row.difficulty,
+      failToPass: Array.isArray(row.FAIL_TO_PASS) ? row.FAIL_TO_PASS : [],
+      passToPass: Array.isArray(row.PASS_TO_PASS) ? row.PASS_TO_PASS : [],
+      evalScript: String(row.eval_script ?? ''),
+    },
+  }
+}
+
+function materializeTerminalBenchTask({ task, cacheDir, destDir }) {
+  const tbTaskDir = join(cacheDir, 'terminal-bench', task.taskDir)
+  const envDir = join(tbTaskDir, 'environment')
+  const hiddenTestsDir = join(tbTaskDir, 'tests')
+  const instructionPath = join(tbTaskDir, 'instruction.md')
+
+  if (!existsSync(envDir) || !existsSync(instructionPath)) {
+    throw new Error(`Terminal-Bench task assets incomplete under ${tbTaskDir}`)
+  }
+
+  rmSync(destDir, { recursive: true, force: true })
+  mkdirSync(destDir, { recursive: true })
+
+  for (const entry of readdirSync(envDir, { withFileTypes: true })) {
+    // Copy only task environment inputs; hold hidden tests/ out of agent workspace.
+    if (entry.name === 'Dockerfile' || entry.name === '.git') continue
+    cpSync(join(envDir, entry.name), join(destDir, entry.name), { recursive: true })
+  }
+
+  initCleanGitRepo(destDir, `Terminal-Bench baseline: ${task.id}`)
+
+  const instruction = readFileSync(instructionPath, 'utf8').trim()
+  const prompt = task.promptTemplate.replace('{{INSTRUCTIONS}}', instruction)
+
+  return {
+    task,
+    workDir: destDir,
+    prompt,
+    testPatch: null,
+    verifyCommand: task.verifyCommand,
+    metadata: {
+      suite: 'terminal-bench',
+      taskDir: task.taskDir,
+      hiddenTestsDir: existsSync(hiddenTestsDir) ? hiddenTestsDir : null,
+      source: task.source,
+    },
+  }
+}
+
+/**
+ * Materialize a clean, git-initialized workspace for any manifest task without
+ * leaking hidden tests or reference solutions.
+ */
+export async function materializeTaskWorkspace({
+  task,
+  cacheDir = CACHE_DIR,
+  destDir,
+} = {}) {
+  if (!task || !task.suite) {
+    throw new Error('materializeTaskWorkspace requires a valid manifest task object')
+  }
+  if (!destDir) {
+    throw new Error('materializeTaskWorkspace requires a destDir path')
+  }
+
+  const targetDir = resolve(destDir)
+  if (task.suite === 'polyglot') {
+    return materializePolyglotTask({ task, cacheDir, destDir: targetDir })
+  }
+  if (task.suite === 'swebench') {
+    return materializeSweBenchTask({ task, cacheDir, destDir: targetDir })
+  }
+  if (task.suite === 'terminal-bench') {
+    return materializeTerminalBenchTask({ task, cacheDir, destDir: targetDir })
+  }
+  throw new Error(`Unsupported benchmark suite: ${String(task.suite)}`)
+}
+
+// ---------------------------------------------------------------------------
+// CLI entrypoint
+// ---------------------------------------------------------------------------
+
+function parseCliArgs(argv) {
+  let suite = 'all'
+  let cacheDir = CACHE_DIR
+  let help = false
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '-h' || arg === '--help') {
+      help = true
+    } else if (arg === '--suite' || arg.startsWith('--suite=')) {
+      suite = arg.startsWith('--suite=') ? arg.slice('--suite='.length) : argv[++i]
+      if (!suite) throw new Error('--suite requires a value')
+    } else if (arg === '--cache-dir' || arg.startsWith('--cache-dir=')) {
+      cacheDir = resolve(arg.startsWith('--cache-dir=') ? arg.slice('--cache-dir='.length) : argv[++i])
+    } else if (arg !== '--') {
+      throw new Error(`Unknown argument: ${arg}`)
+    }
+  }
+  return { suite, cacheDir, help }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  try {
+    const opts = parseCliArgs(process.argv.slice(2))
+    if (opts.help) {
+      process.stdout.write(
+        'Usage: node script/benchmark/fetch-datasets.mjs [--suite all|polyglot|swebench|terminal-bench] [--cache-dir <dir>]\n',
+      )
+      process.exit(0)
+    }
+    const result = await ensureDatasetsCached({ suites: opts.suite, cacheDir: opts.cacheDir })
+    console.log(JSON.stringify(result, null, 2))
+  } catch (error) {
+    console.error(`fetch-datasets failed: ${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 1
+  }
+}

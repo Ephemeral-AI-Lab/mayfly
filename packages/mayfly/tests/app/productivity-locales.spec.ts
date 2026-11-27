@@ -13,11 +13,11 @@ describe('Remote productivity locale lifetime', () => {
     ctx.set('mayflyLocale', locale)
     const owner = await ctx.plugin({ name: 'remote-productivity-locale-test', apply: mountRemoteProductivityLocales })
     try {
-      for (const namespace of ['remote-jobs', 'remote-git', 'remote-catalog', 'remote-activity', 'remote-workflow']) {
+      for (const namespace of ['remote-jobs', 'remote-git', 'remote-sandbox', 'remote-catalog', 'remote-activity', 'remote-workflow']) {
         expect(locale.translate(namespace, 'Refresh')).toBe('Refresh')
       }
       locale.setPreference('zh')
-      for (const namespace of ['remote-jobs', 'remote-git', 'remote-catalog', 'remote-activity', 'remote-workflow']) {
+      for (const namespace of ['remote-jobs', 'remote-git', 'remote-sandbox', 'remote-catalog', 'remote-activity', 'remote-workflow']) {
         expect(locale.translate(namespace, 'Refresh')).toBe('刷新')
       }
       expect(locale.translate('remote-activity', 'Running {count} tools', { count: 3 })).toBe('正在运行 3 个工具')

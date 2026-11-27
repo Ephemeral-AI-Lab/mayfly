@@ -69,6 +69,7 @@ export type MayflyHostFeature =
   | 'trace'
   | 'deliveredFiles'
   | 'btwFork'
+  | 'sandbox'
 
 /** Version and feature facts a Client validates before entering its UI. */
 export interface MayflyHostCapabilities {
@@ -117,6 +118,9 @@ export type MayflyHostErrorCode =
   | 'mayflyHost/subagent-stop-unauthorized'
   | 'mayflyHost/mcp-resource-failed'
   | 'mayflyHost/delivery-unavailable'
+  | 'mayflyHost/sandbox-unavailable'
+  | 'mayflyHost/sandbox-confirm-required'
+  | 'mayflyHost/sandbox-action-failed'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertResourceMap {
@@ -155,6 +159,12 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'mayflyHost/delivery-unavailable': MayflyDeliveredFileRequest
     /** A native MCP resource operation returned an error result. */
     'mayflyHost/mcp-resource-failed': { readonly server: string, readonly message: string }
+    /** Cloud sandbox service, binding, or credential is unavailable for this Session. */
+    'mayflyHost/sandbox-unavailable': MayflyHostSessionRequest
+    /** An explicit human confirmation flag (`confirm: true`) was not supplied for export-apply or destroy. */
+    'mayflyHost/sandbox-confirm-required': MayflyHostSessionRequest
+    /** A cloud sandbox lifecycle or transfer action failed with a client-safe message. */
+    'mayflyHost/sandbox-action-failed': MayflyHostSessionRequest & { readonly action: MayflySandboxActionKind }
   }
 }
 
@@ -528,4 +538,143 @@ export interface MayflyDeliveredFileDetail {
 export interface MayflyLatestWorkspaceChanges {
   readonly seq: number
   readonly summary: WorkspaceChangesSummary
+}
+
+/** Lifecycle state of a Session's cloud sandbox as observed by Remote clients. */
+export type MayflySandboxState =
+  | 'cold'
+  | 'waking'
+  | 'running'
+  | 'pausing'
+  | 'paused'
+  | 'failed'
+  | 'disposed'
+
+/** Storage backing tier active inside a cloud sandbox. */
+export type MayflySandboxStorageTier = 'native-fs' | 'loop-ext4' | 'tmpfs'
+
+/** Conflict policy for Host <-> Sandbox import/export when both sides modified a path. */
+export type MayflySandboxConflictPolicy = 'fail' | 'overwrite' | 'skip'
+
+/** Per-file disposition relative to `host-base` and the destination filesystem. */
+export type MayflySandboxTransferDisposition = 'added' | 'fast-forward' | 'conflict' | 'deleted'
+
+/** One changed file inside a cloud sandbox export preview. */
+export interface MayflySandboxExportFileDiff {
+  readonly path: string
+  readonly status: 'added' | 'modified' | 'deleted'
+  readonly disposition?: MayflySandboxTransferDisposition | undefined
+  readonly sizeBytes?: number | undefined
+  readonly binary?: boolean | undefined
+  readonly diff?: string | undefined
+}
+
+/** Readonly preview before applying an explicit human-approved export to local disk. */
+export interface MayflySandboxExportPreview {
+  readonly hostRoot: string
+  readonly localDirty: boolean
+  readonly files: readonly MayflySandboxExportFileDiff[]
+  readonly patch: string
+  readonly mode?: 'branch' | 'paths' | undefined
+  readonly branch?: string | undefined
+  readonly targetDir?: string | null | undefined
+  readonly overwriteCount?: number | undefined
+  readonly unchangedCount?: number | undefined
+  readonly conflictCount?: number | undefined
+  readonly conflicts?: readonly string[] | undefined
+}
+
+/** One changed file inside a cloud sandbox import preview. */
+export interface MayflySandboxImportFileDiff {
+  readonly path: string
+  readonly status: 'added' | 'modified'
+  readonly disposition: 'added' | 'fast-forward' | 'conflict'
+  readonly sizeBytes?: number | undefined
+  readonly binary?: boolean | undefined
+  readonly diff?: string | undefined
+}
+
+/** Readonly preview before applying a Host -> Sandbox import when conflicts exist. */
+export interface MayflySandboxImportPreview {
+  readonly hostRoot: string
+  readonly branch: string
+  readonly mode: 'workspace' | 'paths'
+  readonly targetDir: string | null
+  readonly fileCount: number
+  readonly archiveBytes: number
+  readonly unchangedCount: number
+  readonly conflictCount: number
+  readonly conflicts: readonly string[]
+  readonly excludedSecretsCount: number
+  readonly files: readonly MayflySandboxImportFileDiff[]
+  readonly truncated: boolean
+  readonly patch: string
+}
+
+/** Non-secret per-workspace cloud sandbox configuration persisted in `.mayfly/sandbox.json`. */
+export interface MayflySandboxWorkspaceConfig {
+  readonly apiUrl?: string | undefined
+  readonly sandboxUrl?: string | undefined
+  readonly domain?: string | undefined
+  readonly template?: string | undefined
+  readonly idlePauseMs?: number | undefined
+  readonly approvalHoldTimeoutMs?: number | undefined
+  readonly loopImageSizeGb?: number | undefined
+}
+
+/** Passive, client-safe status snapshot of a Session's cloud sandbox and LayerFS state. */
+export interface MayflySandboxStatus {
+  readonly enabled: boolean
+  readonly state: MayflySandboxState
+  readonly sandboxId: string | null
+  readonly storageTier: MayflySandboxStorageTier | null
+  readonly activeLeases: number
+  readonly currentBranch: string | null
+  readonly publishedLayer: string | null
+  readonly lastWakeMs: number | null
+  readonly lastPauseMs: number | null
+  readonly lastError: string | null
+  readonly hostRoot?: string | null | undefined
+  readonly workspaceConfigPath?: string | null | undefined
+  readonly workspaceConfig?: MayflySandboxWorkspaceConfig | null | undefined
+}
+
+/** Explicit lifecycle and Import/Export actions supported by `mayflyHost.sandboxAction`. */
+export type MayflySandboxActionKind =
+  | 'wake'
+  | 'pause'
+  | 'import-preview'
+  | 'import'
+  | 'export-preview'
+  | 'export-apply'
+  | 'rebuild'
+  | 'destroy'
+  | 'save-config'
+
+/** Session-scoped request to invoke one explicit cloud sandbox action. */
+export interface MayflySandboxActionRequest extends MayflyHostSessionRequest {
+  readonly action: MayflySandboxActionKind
+  readonly confirm?: boolean | undefined
+  readonly allowDirty?: boolean | undefined
+  readonly onConflict?: MayflySandboxConflictPolicy | undefined
+  readonly includeDiff?: boolean | undefined
+  readonly workspaceConfig?: MayflySandboxWorkspaceConfig | undefined
+  readonly branch?: string | undefined
+  readonly paths?: readonly string[] | undefined
+  readonly targetDir?: string | undefined
+  readonly includeIgnored?: boolean | undefined
+  readonly extraExcludes?: readonly string[] | undefined
+}
+
+/** Client-safe result returned by `mayflyHost.sandboxAction`. */
+export interface MayflySandboxActionResult {
+  readonly action: MayflySandboxActionKind
+  readonly status: MayflySandboxStatus
+  readonly message: string
+  readonly importPreview?: MayflySandboxImportPreview | undefined
+  readonly exportPreview?: MayflySandboxExportPreview | undefined
+  readonly appliedFiles?: readonly string[] | undefined
+  readonly deletedFiles?: readonly string[] | undefined
+  readonly importedFiles?: number | undefined
+  readonly skippedFiles?: readonly string[] | undefined
 }
