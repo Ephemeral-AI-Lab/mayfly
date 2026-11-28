@@ -1435,7 +1435,10 @@ export async function runMayflyCloudTrack({
     ...(preExistingSnapshot.sandboxes ?? []).map(s => s.id),
   ])
 
-  const driver = await driverFactory(e2bConfig)
+  const driver = await driverFactory({
+    ...e2bConfig,
+    requestTimeoutMs: Math.max(300_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
+  })
   let host = null
   let verifySandbox = null
   const taskResults = []

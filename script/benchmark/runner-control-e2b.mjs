@@ -831,7 +831,10 @@ export async function runControlTrack({
 }) {
   const credentialSecrets = collectCredentialFileSecrets(dshHome)
   const secrets = collectSecrets(undefined, [e2bConfig?.apiKey, ...inputSecrets, ...credentialSecrets])
-  const driver = await driverFactory(e2bConfig)
+  const driver = await driverFactory({
+    ...e2bConfig,
+    requestTimeoutMs: Math.max(300_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
+  })
   const selectedScenarioSet = new Set(scenarios.map(s => String(s)))
   const trackStartedAt = performance.now()
   let controlSandbox = null
