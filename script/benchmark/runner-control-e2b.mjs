@@ -929,6 +929,9 @@ export async function runControlTrack({
       let verifyResult = null
 
       try {
+        if (typeof driver.connect === 'function') {
+          await driver.connect(controlSandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
+        }
         const materialized = await materializeTaskWorkspace({
           task,
           cacheDir,

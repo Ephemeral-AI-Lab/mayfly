@@ -1170,6 +1170,9 @@ async function verifyExportedWorkspaceInCleanE2b({
   const remoteTar = `/tmp/verify-ws-${slug}-${String(Date.now())}.tar.gz`
 
   try {
+    if (typeof driver.connect === 'function') {
+      await driver.connect(verifySandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
+    }
     const wsBytes = createTarGzBuffer(workDir, ['.mayfly', '.env', 'server.key', 'build'])
     await driver.uploadBytes(verifySandbox, remoteTar, wsBytes)
     const unpack = await driver.exec(verifySandbox, {

@@ -79,7 +79,7 @@ export function computeSandboxTimeoutSec(
     (sum, task) => sum + resolveTaskTimeoutMs(task, { timeoutMs, timeoutOverrideMs }, fallbackMs),
     0,
   )
-  return Math.max(600, Math.ceil(totalTaskMs / 1000) + 600)
+  return Math.min(3_600, Math.max(600, Math.ceil(totalTaskMs / 1000) + 600))
 }
 
 // ---------------------------------------------------------------------------
