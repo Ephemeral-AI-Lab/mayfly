@@ -73,14 +73,11 @@ function shouldSkipPlatformEntry(entryName) {
   return SKIPPED_PLATFORM_ENTRY_RE.test(entryName)
 }
 
-/**
- * Extract the `agent-default-model` YAML entry from a local `cordis.patch.yml`
- * so Track A uses the exact same LLM model/provider/reasoning effort as Track B.
- */
-export function extractDefaultModelBlock(localPatchText) {
+function extractPatchBlockById(localPatchText, blockId) {
   if (typeof localPatchText !== 'string' || localPatchText.trim() === '') return null
   const lines = localPatchText.split(/\r?\n/u)
-  const startIdx = lines.findIndex(line => /^-\s+id:\s*agent-default-model\b/u.test(line.trim()))
+  const re = new RegExp(`^-\\s+id:\\s*${blockId}\\b`, 'u')
+  const startIdx = lines.findIndex(line => re.test(line.trim()))
   if (startIdx === -1) return null
   const block = [lines[startIdx]]
   for (let i = startIdx + 1; i < lines.length; i += 1) {
@@ -93,11 +90,30 @@ export function extractDefaultModelBlock(localPatchText) {
 }
 
 /**
+ * Extract the `agent-default-model` YAML entry from a local `cordis.patch.yml`
+ * so Track A uses the exact same LLM model/provider/reasoning effort as Track B.
+ */
+export function extractDefaultModelBlock(localPatchText) {
+  return extractPatchBlockById(localPatchText, 'agent-default-model')
+}
+
+function rewriteLoopbackBaseUrls(yamlBlock, controlLlmBaseUrl) {
+  const replacement = typeof controlLlmBaseUrl === 'string' ? controlLlmBaseUrl.trim().replace(/\/+$/u, '') : ''
+  if (replacement === '') return yamlBlock
+  return yamlBlock.replace(
+    /(\bbaseURL:\s*["']?)https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/gu,
+    `$1${replacement}`,
+  )
+}
+
+/**
  * Build a clean `mayfly-bench-control` `cordis.patch.yml` with
  * `selectedDefault: standard`, no cloud sandbox routing, and the same
- * `agent-default-model` block as the local Track B profile when available.
+ * `llm-pi-ai` provider + `agent-default-model` blocks as the local Track B
+ * profile when available (rewriting loopback gateway URLs when
+ * `MAYFLY_CONTROL_LLM_BASE_URL` or `options.controlLlmBaseUrl` is set).
  */
-export function buildControlCordisPatch(localPatchText = '') {
+export function buildControlCordisPatch(localPatchText = '', options = {}) {
   const sections = [
     '# Clean Track A control profile inside ephemeral E2B sandbox (standard preset, no nested cloud sandbox).',
     '- id: agent-preset-registry',
@@ -106,6 +122,11 @@ export function buildControlCordisPatch(localPatchText = '') {
     '    default: standard',
     '    selectedDefault: standard',
   ]
+  const controlLlmBaseUrl = options.controlLlmBaseUrl ?? process.env.MAYFLY_CONTROL_LLM_BASE_URL ?? ''
+  const llmProvidersBlock = extractPatchBlockById(localPatchText, 'llm-pi-ai')
+  if (llmProvidersBlock !== null) {
+    sections.push(rewriteLoopbackBaseUrls(llmProvidersBlock, controlLlmBaseUrl))
+  }
   const modelBlock = extractDefaultModelBlock(localPatchText)
   if (modelBlock !== null) {
     sections.push(modelBlock)
@@ -456,7 +477,8 @@ function ensureOfflineRuntimeTarball({ cacheDir, profile, dshHome }) {
   const fingerprint = computeRuntimeFingerprint(ROOT)
   const localPatchPath = join(dshHome, 'profiles', profile, 'cordis.patch.yml')
   const localPatchText = existsSync(localPatchPath) ? readFileSync(localPatchPath, 'utf8') : ''
-  const patchHash = createHash('sha256').update(localPatchText).digest('hex').slice(0, 8)
+  const controlLlmBaseUrl = (process.env.MAYFLY_CONTROL_LLM_BASE_URL ?? '').trim()
+  const patchHash = createHash('sha256').update(`${localPatchText}\nCONTROL_BASE=${controlLlmBaseUrl}`).digest('hex').slice(0, 8)
   const tarballPath = join(cacheDir, `control-runtime-${BUNDLE_SCHEMA_VERSION}-${fingerprint}-${patchHash}.tar.gz`)
   if (existsSync(tarballPath) && statSync(tarballPath).size > 0) {
     return { tarballPath, cached: true }

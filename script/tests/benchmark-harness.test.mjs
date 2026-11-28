@@ -323,6 +323,25 @@ test('Track A control profile patch preserves model settings and disables nested
   assert.ok(controlPatch.includes('model: deepseek-flash'))
   assert.equal(controlPatch.includes('mayfly-cloud'), false)
   assert.equal(controlPatch.includes('apiUrl'), false)
+
+  // Preserves custom llm-pi-ai providers (e.g. Magpie) and rewrites loopback baseURL for remote sandboxes
+  const magpiePatch = [
+    '- id: llm-pi-ai # magpie',
+    '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+    '  config:',
+    '    providers:',
+    '      magpie:',
+    '        baseURL: http://127.0.0.1:3425/v1',
+    '- id: agent-default-model # magpie',
+    '  config:',
+    '    provider: magpie',
+    '    model: "group/dsh-hours"',
+  ].join('\n')
+  const rewrittenPatch = buildControlCordisPatch(magpiePatch, { controlLlmBaseUrl: 'http://172.16.0.1:13425' })
+  assert.ok(rewrittenPatch.includes('id: llm-pi-ai'))
+  assert.ok(rewrittenPatch.includes('baseURL: http://172.16.0.1:13425/v1'))
+  assert.equal(rewrittenPatch.includes('127.0.0.1:3425'), false)
+  assert.ok(rewrittenPatch.includes('model: "group/dsh-hours"'))
 })
 
 test('parseHeadlessJsonlOutput aggregates tool calls, errors, subagents, and redacts secrets', () => {
