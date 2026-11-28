@@ -49,6 +49,7 @@ import {
   resolveTaskWorkspaceSubpath,
 } from './common.mjs'
 import { materializeTaskWorkspace } from './fetch-datasets.mjs'
+import { classifyTaskFailure, computePatchStats } from './metrics.mjs'
 import {
   archiveTaskTrajectory,
   buildScenario4Prompt,
@@ -830,6 +831,8 @@ export async function runControlTrack({
   timeoutMs = DEFAULT_TASK_TIMEOUT_MS,
   keepSandboxes = false,
   secrets: inputSecrets = [],
+  pricing = {},
+  repeat = 1,
   dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh'),
   driverFactory = createE2bDriver,
 }) {
@@ -1009,6 +1012,8 @@ export async function runControlTrack({
             mainSessionId: capturedSessionId,
             sessionIds: [capturedSessionId],
             startedAtMs: 0,
+            devDurationMs,
+            pricing,
             secrets,
           })
           : null
@@ -1017,6 +1022,7 @@ export async function runControlTrack({
         const effectiveToolErrors = useTraceAudit ? traceAudit.toolErrorCount : parsed.toolErrors
         const effectiveToolCounts = useTraceAudit ? traceAudit.toolCounts : parsed.toolCounts
         const effectiveSecretLeak = secretLeakDetected || Boolean(traceAudit?.secretLeakDetected)
+        const patchStats = computePatchStats(fullGitDiff, gitStatusShort)
 
         // Apply official testPatch / hidden tests & execute verifyCommand INSIDE Control sandbox.
         verifyResult = await applyOfficialTestsAndVerifyInSandbox({
@@ -1057,6 +1063,7 @@ export async function runControlTrack({
 
         taskRecord = {
           track: 'control',
+          repeat,
           taskId: task.id,
           suite: task.suite,
           language: task.language,
@@ -1070,6 +1077,7 @@ export async function runControlTrack({
           headlessExitCode: headlessExec.exitCode,
           headlessTimedOut: headlessExec.timedOut,
           doneOk: parsed.doneOk,
+          doneEvent: parsed.doneEvent,
           sessionId: parsed.sessionId,
           sandboxId: controlSandbox.id,
           toolCalls: effectiveToolCalls,
@@ -1080,6 +1088,15 @@ export async function runControlTrack({
           subagents: parsed.subagents,
           peakDiskKb: Number.isFinite(peakDiskKb) ? peakDiskKb : null,
           secretLeakDetected: effectiveSecretLeak,
+          telemetry: traceAudit?.telemetry ? redactObject(traceAudit.telemetry, secrets) : null,
+          patchStats,
+          infraMetrics: {
+            sandboxCreateMs,
+            runtimeSetupMs: setupInfo.setupDurationMs,
+            bundleBytes: setupInfo.bundleBytes,
+            bundleCached: setupInfo.bundleCached,
+            jsDepsSetupMs,
+          },
           traceAudit: traceAudit ? redactObject(traceAudit, secrets) : null,
           trajectoryDir: trajectory?.traceDir ?? null,
           gitStatusShort,
@@ -1095,6 +1112,7 @@ export async function runControlTrack({
           assistantPreview: parsed.assistantText.slice(0, 1000),
           error: null,
         }
+        taskRecord.failureCategory = classifyTaskFailure(taskRecord)
       } catch (error) {
         const errorText = redactText(error instanceof Error ? error.message : String(error), secrets)
         let downloadedSessionsDir = null
@@ -1106,6 +1124,18 @@ export async function runControlTrack({
             localDestDir: localSessionsDir,
           }).catch(() => null)
         }
+        const catchAudit = downloadedSessionsDir && capturedSessionId
+          ? auditSessionTraces({
+            sessionsDir: downloadedSessionsDir,
+            mainSessionId: capturedSessionId,
+            sessionIds: [capturedSessionId],
+            startedAtMs: 0,
+            devDurationMs,
+            pricing,
+            secrets,
+          })
+          : null
+        const catchPatchStats = computePatchStats(fullGitDiff, '')
         const trajectory = archiveTaskTrajectory({
           artifactsDir,
           track: 'control',
@@ -1133,6 +1163,7 @@ export async function runControlTrack({
 
         taskRecord = {
           track: 'control',
+          repeat,
           taskId: task.id,
           suite: task.suite,
           language: task.language,
@@ -1148,14 +1179,24 @@ export async function runControlTrack({
           doneOk: false,
           sessionId: capturedSessionId,
           sandboxId: controlSandbox.id,
-          toolCalls: 0,
-          toolErrors: 0,
-          toolErrorCount: 0,
-          toolCounts: {},
-          subagentCount: 0,
+          toolCalls: catchAudit?.totalToolCalls ?? 0,
+          toolErrors: catchAudit?.toolErrorCount ?? 0,
+          toolErrorCount: catchAudit?.toolErrorCount ?? 0,
+          toolCounts: catchAudit?.toolCounts ?? {},
+          subagentCount: catchAudit?.subagentSessions?.length ?? 0,
           subagents: [],
           peakDiskKb: null,
-          secretLeakDetected: false,
+          secretLeakDetected: Boolean(catchAudit?.secretLeakDetected),
+          telemetry: catchAudit?.telemetry ? redactObject(catchAudit.telemetry, secrets) : null,
+          patchStats: catchPatchStats,
+          infraMetrics: {
+            sandboxCreateMs,
+            runtimeSetupMs: setupInfo?.setupDurationMs ?? 0,
+            bundleBytes: setupInfo?.bundleBytes ?? 0,
+            bundleCached: Boolean(setupInfo?.bundleCached),
+            jsDepsSetupMs,
+          },
+          traceAudit: catchAudit ? redactObject(catchAudit, secrets) : null,
           trajectoryDir: trajectory?.traceDir ?? null,
           gitStatusShort: '',
           gitDiff: fullGitDiff.slice(0, MAX_DIFF_CHARS),
@@ -1170,6 +1211,7 @@ export async function runControlTrack({
           assistantPreview: '',
           error: errorText,
         }
+        taskRecord.failureCategory = classifyTaskFailure(taskRecord)
       } finally {
         rmSync(localStageDir, { recursive: true, force: true })
         rmSync(localSessionsDir, { recursive: true, force: true })

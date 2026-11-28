@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { extractSessionTelemetry } from './metrics.mjs'
 
 export const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 export const CACHE_DIR = resolve(ROOT, '.artifacts/benchmarks/cache')
@@ -1287,10 +1288,11 @@ function analyzeSingleSessionTrace(session) {
   return {
     sessionId: session.id,
     parentSession: session.parentSession,
-    role: session.parentSession ? 'subagent' : 'main',
+    role: session.parentSession && !session.isRoot ? 'subagent' : 'main',
     label: session.descriptor?.label ?? null,
     tracePath: session.tracePath,
     eventCount: session.events.length,
+    events: session.events,
     toolExecutions,
     assistantText: assistantTexts.join('\n'),
     rawText: session.rawText,
@@ -1299,18 +1301,22 @@ function analyzeSingleSessionTrace(session) {
 
 /**
  * Decompress and audit main + descendant subagent `.v4.jsonl.zstd` traces for
- * tool inventory, transfer/conflict/branch activity, subagent isolation, and secret leaks.
+ * tool inventory, transfer/conflict/branch activity, subagent isolation,
+ * 7-dimension telemetry (tokens/cache/cost/latency/per-tool/subagents), and secret leaks.
  */
 export function auditSessionTraces({
   sessionsDir = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'sessions'),
   mainSessionId,
   sessionIds = [],
   startedAtMs = 0,
+  devDurationMs = 0,
+  pricing = {},
   secrets = [],
 } = {}) {
   const effectiveSecrets = collectSecrets(undefined, secrets)
   const matched = findSessionTraceFiles({ sessionsDir, mainSessionId, sessionIds, startedAtMs })
   const analyzed = matched.map(analyzeSingleSessionTrace)
+  const telemetry = extractSessionTelemetry(analyzed, { devDurationMs, pricing })
 
   const toolCounts = {}
   let totalToolCalls = 0
@@ -1486,6 +1492,7 @@ export function auditSessionTraces({
     branchEvents,
     secretLeakDetected: secretLeaks.length > 0,
     secretLeaks,
+    telemetry,
     sessions: analyzed.map(s => ({
       sessionId: s.sessionId,
       parentSession: s.parentSession,

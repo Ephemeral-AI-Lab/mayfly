@@ -26,6 +26,15 @@ import {
   resolveTaskWorkspaceSubpath,
 } from '../benchmark/common.mjs'
 import { loadManifest } from '../benchmark/fetch-datasets.mjs'
+import {
+  classifyTaskFailure,
+  computePassAtK,
+  computePassPowerK,
+  computePatchStats,
+  estimateTokenCostUsd,
+  extractSessionTelemetry,
+  formatTasksCsv,
+} from '../benchmark/metrics.mjs'
 import { generateBenchmarkReport } from '../benchmark/report.mjs'
 import {
   buildExecutionPlan,
@@ -1091,4 +1100,218 @@ test('archiveTaskTrajectory produces strictly valid JSONL even when bash command
   for (const line of lines) {
     assert.doesNotThrow(() => JSON.parse(line), `invalid JSONL line: ${line}`)
   }
+})
+
+// ---------------------------------------------------------------------------
+// 12. 7-Dimension Telemetry, Failure Taxonomy, Pass@k, Pricing & CSV Export
+// ---------------------------------------------------------------------------
+
+test('extractSessionTelemetry & auditSessionTraces compute 7-dimension metrics across main + parallel subagents', t => {
+  const tmpSessions = mkdtempSync(join(tmpdir(), 'mayfly-bench-tel-7d-'))
+  t.after(() => rmSync(tmpSessions, { recursive: true, force: true }))
+
+  writeZstdJsonlTrace(tmpSessions, 'ws-7d', 'main-7d', [
+    { type: 'session', id: 'main-7d', createdAt: 1000 },
+    { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+    { type: 'step/start', seq: 2, time: 1000, data: { turn: 1, step: 1 } },
+    {
+      type: 'llm/retry',
+      seq: 3,
+      time: 1200,
+      data: { turn: 1, step: 1, delayMs: 500, failure: { code: 'RATE_LIMIT' } },
+    },
+    {
+      type: 'assistant/message',
+      seq: 4,
+      time: 3000,
+      data: {
+        turn: 1,
+        step: 1,
+        usage: { inputTokens: 10000, cacheReadTokens: 0, outputTokens: 200, totalTokens: 10200 },
+        message: {
+          source: { provider: 'deepseek', model: 'deepseek-chat' },
+          content: [
+            { type: 'reasoning', text: 'Plan import and edit' },
+            { type: 'tool-call', id: 'c1', name: 'sandbox_import' },
+          ],
+        },
+      },
+    },
+    { type: 'approval/asked', seq: 5, time: 3010, data: { id: 'ap1', callId: 'c1' } },
+    { type: 'approval/decided', seq: 6, time: 3060, data: { id: 'ap1', outcome: 'allowed-once' } },
+    { type: 'tool/call', seq: 7, time: 3060, data: { callId: 'c1', name: 'sandbox_import', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      seq: 8,
+      time: 8060,
+      data: { callId: 'c1', isError: false, message: { toolCallId: 'c1', content: '{"importedFiles":10}' } },
+    },
+    { type: 'step/end', seq: 9, time: 8065, data: { turn: 1, step: 1 } },
+    { type: 'step/start', seq: 10, time: 8100, data: { turn: 1, step: 2 } },
+    {
+      type: 'assistant/message',
+      seq: 11,
+      time: 9100,
+      data: {
+        turn: 1,
+        step: 2,
+        usage: { inputTokens: 1000, cacheReadTokens: 9000, outputTokens: 300, totalTokens: 10300 },
+        message: {
+          source: { provider: 'deepseek', model: 'deepseek-chat' },
+          content: [
+            { type: 'tool-call', id: 'c2', name: 'write' },
+            { type: 'tool-call', id: 'c3', name: 'bash' },
+          ],
+        },
+      },
+    },
+    { type: 'tool/call', seq: 12, time: 9100, data: { callId: 'c2', name: 'write', arguments: '{"path":"a.py"}' } },
+    { type: 'tool/result', seq: 13, time: 9200, data: { callId: 'c2', isError: false, message: { toolCallId: 'c2', content: 'ok' } } },
+    { type: 'tool/call', seq: 14, time: 9200, data: { callId: 'c3', name: 'bash', arguments: '{"command":"pytest -q"}' } },
+    { type: 'tool/result', seq: 15, time: 9700, data: { callId: 'c3', isError: true, message: { toolCallId: 'c3', isError: true, content: 'AssertionError' } } },
+    { type: 'tool/call', seq: 16, time: 9800, data: { callId: 'c4', name: 'bash', arguments: '{"command":"pytest -q"}' } },
+    { type: 'tool/result', seq: 17, time: 10200, data: { callId: 'c4', isError: false, message: { toolCallId: 'c4', content: '1 passed' } } },
+    { type: 'turn/end', seq: 18, time: 10300, data: { turn: 1, reason: { kind: 'completed' } } },
+  ])
+
+  // Two overlapping parallel subagents (wall intervals [4000, 7000] and [4500, 7500] -> sum 6000, union 3500 -> speedup 1.71x)
+  writeZstdJsonlTrace(tmpSessions, 'ws-7d', 'sub-a', [
+    { type: 'session', id: 'sub-a', parentSession: 'main-7d', createdAt: 4000 },
+    { type: 'subagent/descriptor', data: { label: 'bench-analyzer' } },
+    { type: 'step/start', seq: 1, time: 4000, data: { turn: 1, step: 1 } },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      time: 5000,
+      data: {
+        turn: 1,
+        step: 1,
+        usage: { inputTokens: 500, cacheReadTokens: 1500, outputTokens: 100, totalTokens: 2100 },
+        message: { source: { provider: 'deepseek', model: 'deepseek-chat' }, content: [{ type: 'text', text: 'ok' }] },
+      },
+    },
+    { type: 'turn/end', seq: 3, time: 7000, data: { turn: 1 } },
+  ])
+  writeZstdJsonlTrace(tmpSessions, 'ws-7d', 'sub-b', [
+    { type: 'session', id: 'sub-b', parentSession: 'main-7d', createdAt: 4500 },
+    { type: 'subagent/descriptor', data: { label: 'bench-tester' } },
+    { type: 'step/start', seq: 1, time: 4500, data: { turn: 1, step: 1 } },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      time: 5500,
+      data: {
+        turn: 1,
+        step: 1,
+        usage: { inputTokens: 500, cacheReadTokens: 1500, outputTokens: 100, totalTokens: 2100 },
+        message: { source: { provider: 'deepseek', model: 'deepseek-chat' }, content: [{ type: 'text', text: 'ok' }] },
+      },
+    },
+    { type: 'turn/end', seq: 3, time: 7500, data: { turn: 1 } },
+  ])
+
+  const audit = auditSessionTraces({
+    sessionsDir: tmpSessions,
+    mainSessionId: 'main-7d',
+    sessionIds: ['main-7d'],
+    devDurationMs: 12_000,
+    secrets: [],
+  })
+  const tel = audit.telemetry
+  assert.ok(tel, 'telemetry must be attached to auditSessionTraces result')
+  assert.equal(tel.tokens.total.inputTokens, 12_000)
+  assert.equal(tel.tokens.total.cacheReadTokens, 12_000)
+  assert.equal(tel.tokens.total.outputTokens, 700)
+  assert.equal(tel.tokens.total.totalTokens, 24_700)
+  assert.equal(tel.tokens.main.totalTokens, 20_500)
+  assert.equal(tel.tokens.subagents.totalTokens, 4_200)
+  assert.equal(tel.tokens.cacheHitRatePct, 50.0)
+  assert.equal(tel.tokens.peakContextTokens, 10_000)
+  assert.ok(tel.tokens.cost.estimatedUsd > 0, 'deepseek-chat default pricing must yield positive USD cost')
+
+  assert.equal(tel.steps.turns, 1)
+  assert.equal(tel.steps.llmSteps, 4)
+  assert.equal(tel.steps.llmRetries, 1)
+  assert.equal(tel.steps.reasoningSteps, 1)
+  assert.equal(tel.timing.approvalCount, 1)
+  assert.equal(tel.timing.approvalWaitMs, 50)
+  assert.equal(tel.timing.sandboxColdBootMs, 5000)
+  assert.equal(tel.tools.total, 4)
+  assert.equal(tel.tools.errors, 1)
+  assert.equal(tel.tools.successRatePct, 75.0)
+  assert.equal(tel.tools.retries, 1)
+  assert.equal(tel.tools.retryRecovered, 1)
+  assert.equal(tel.tools.editTestCycles, 1)
+  assert.equal(tel.tools.orchestrationTaxCallsPct, 25.0)
+  assert.equal(tel.tools.byName.bash.calls, 2)
+  assert.equal(tel.tools.byName.bash.successRatePct, 50.0)
+  assert.equal(tel.tools.byName.sandbox_import.p50Ms, 5000)
+  assert.equal(tel.subagents.count, 2)
+  assert.equal(tel.subagents.parallelSpeedup, 1.71)
+})
+
+test('computePatchStats, classifyTaskFailure, Pass@k, pricing, CLI flags, and CSV report export work cleanly', t => {
+  const diff = [
+    'diff --git a/solution.py b/solution.py',
+    '--- a/solution.py',
+    '+++ b/solution.py',
+    '@@ -1,2 +1,4 @@',
+    '-pass',
+    '+def solve():',
+    '+    return 42',
+  ].join('\n')
+  const stats = computePatchStats(diff, ' M solution.py\n?? __pycache__/a.pyc\n?? notes.txt\n')
+  assert.equal(stats.filesChanged, 1)
+  assert.equal(stats.insertions, 2)
+  assert.equal(stats.deletions, 1)
+  assert.equal(stats.hasPatch, true)
+  assert.equal(stats.untrackedCount, 2)
+  assert.equal(stats.untrackedArtifactCount, 1)
+
+  assert.equal(classifyTaskFailure({ passed: true, allGatesPassed: true }), null)
+  assert.equal(classifyTaskFailure({ passed: false, error: 'Connection error.' }), 'llm_transport_error')
+  assert.equal(classifyTaskFailure({ passed: false, headlessTimedOut: true }), 'turn_timeout')
+  assert.equal(classifyTaskFailure({ passed: false, doneOk: true, patchStats: { diffBytes: 0 }, verify: { passed: false } }), 'missing_export')
+  assert.equal(classifyTaskFailure({ passed: false, doneOk: true, patchStats: { diffBytes: 40 }, verify: { passed: false, timedOut: true } }), 'verify_timeout')
+  assert.equal(classifyTaskFailure({ passed: false, doneOk: true, patchStats: { diffBytes: 40 }, verify: { passed: false, output: 'CMake Error: missing' } }), 'compile_or_syntax_error')
+  assert.equal(classifyTaskFailure({ passed: false, doneOk: true, patchStats: { diffBytes: 40 }, verify: { passed: false, output: '1 failed' } }), 'test_assertion_failure')
+  assert.equal(classifyTaskFailure({ passed: true, allGatesPassed: false, verify: { passed: true } }), 'hard_gate_violation')
+
+  assert.equal(computePassAtK(3, 1, 1), 0.3333)
+  assert.equal(computePassAtK(3, 1, 3), 1)
+  assert.equal(computePassPowerK(4, 2, 2), 0.25)
+
+  const customCost = estimateTokenCostUsd(
+    { 'magpie/group/dsh-hours': { inputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, outputTokens: 100_000 } },
+    { 'group/dsh-hours': { inputPerM: 2.0, cacheReadPerM: 0.2, outputPerM: 10.0 } },
+  )
+  assert.equal(customCost.estimatedUsd, 3.2)
+  assert.equal(customCost.pricingSource, 'custom')
+
+  const parsedArgs = parseBenchmarkArgs(['--repeats', '3', '--pricing', '/tmp/pricing.json'])
+  assert.equal(parsedArgs.repeats, 3)
+  assert.equal(parsedArgs.pricingFile, '/tmp/pricing.json')
+  assert.throws(() => parseBenchmarkArgs(['--repeats', '0']), /positive integer/u)
+
+  const tmpOut = mkdtempSync(join(tmpdir(), 'mayfly-bench-7d-report-'))
+  t.after(() => rmSync(tmpOut, { recursive: true, force: true }))
+  const tel = extractSessionTelemetry([], { devDurationMs: 5000 })
+  const secretCanary = 'secret_csv_canary_8899'
+  const rep = generateBenchmarkReport({
+    runId: 'bench-7d-test',
+    artifactsDir: tmpOut,
+    metadata: { repeats: 1, secrets: [secretCanary] },
+    results: {
+      control: [{ track: 'control', taskId: 't1', suite: 'polyglot', language: 'python', passed: false, doneOk: false, error: `Connection error. ${secretCanary}`, devDurationMs: 2000, verifyDurationMs: 500, telemetry: tel }],
+      cloud: [{ track: 'cloud', taskId: 't1', suite: 'polyglot', language: 'python', passed: true, allGatesPassed: true, doneOk: true, devDurationMs: 5000, verifyDurationMs: 1000, gitDiff: diff, telemetry: tel }],
+    },
+  })
+  assert.ok(existsSync(rep.csvPath), 'tasks.csv must be written')
+  const csvText = readFileSync(rep.csvPath, 'utf8')
+  assert.equal(csvText.includes(secretCanary), false, 'tasks.csv must redact secrets')
+  assert.ok(csvText.includes('llm_transport_error'))
+  assert.ok(rep.markdown.includes('## Breakdown by Language'))
+  assert.ok(rep.markdown.includes('## Failure Taxonomy'))
+  assert.ok(rep.markdown.includes('4-Stage Pass Funnel'))
+  assert.ok(formatTasksCsv(rep.results.results, { runId: 'bench-7d-test' }).split('\n').length >= 3)
 })

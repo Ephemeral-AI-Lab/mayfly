@@ -49,6 +49,7 @@ import {
   startDshHost,
 } from './common.mjs'
 import { materializeTaskWorkspace } from './fetch-datasets.mjs'
+import { classifyTaskFailure, computePatchStats } from './metrics.mjs'
 
 const DEFAULT_TASK_TIMEOUT_MS = 300_000
 const DEFAULT_VERIFY_TIMEOUT_MS = 180_000
@@ -1504,6 +1505,8 @@ export async function runMayflyCloudTrack({
   timeoutMs = DEFAULT_TASK_TIMEOUT_MS,
   keepSandboxes = false,
   secrets: inputSecrets = [],
+  pricing = {},
+  repeat = 1,
   dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh'),
   sessionsDir = join(dshHome, 'sessions'),
   driverFactory = createE2bDriver,
@@ -1642,13 +1645,16 @@ export async function runMayflyCloudTrack({
           if (sandboxIdBefore) observedSandboxIds.add(sandboxIdBefore)
 
           let pausedState = null
+          let pauseDurationMs = null
           if (turnA.sessionId) {
+            const pauseStart = performance.now()
             const pauseRes = await callHostSandboxAction({
               startupUrl: host.startupUrl,
               sessionId: turnA.sessionId,
               action: 'pause',
               secrets: secretsRef.secrets,
             })
+            pauseDurationMs = Math.round(performance.now() - pauseStart)
             pausedState = pauseRes?.status?.state ?? null
             if (pauseRes?.status?.sandboxId) observedSandboxIds.add(pauseRes.status.sandboxId)
           }
@@ -1689,6 +1695,7 @@ export async function runMayflyCloudTrack({
 
           s5Data = {
             pausedState,
+            pauseDurationMs,
             sessionA: turnA.sessionId ?? null,
             sessionB: turnB.sessionId ?? null,
             sandboxIdBefore,
@@ -1767,6 +1774,8 @@ export async function runMayflyCloudTrack({
 
         // Scenario 2 extra checks: second import dedup + Host pollution check.
         let s2Gates = []
+        let importDedupRatioPct = null
+        let excludedSecretsCountMetric = null
         if (runS2 && mainSessionId) {
           let secondImportPreview = null
           let secondImportError = null
@@ -1782,6 +1791,11 @@ export async function runMayflyCloudTrack({
             secondImportPreview = null
             secondImportError = redactText(err instanceof Error ? err.message : String(err), secretsRef.secrets)
           }
+          const unchanged = Number(secondImportPreview?.unchangedCount ?? 0)
+          const changed = Number(secondImportPreview?.fileCount ?? 0)
+          if (unchanged + changed > 0) {
+            importDedupRatioPct = Math.round((unchanged / (unchanged + changed)) * 1000) / 10
+          }
           const buildDirsPollutedOnHost = BUILD_POLLUTION_DIRS.filter(
             dir => !initialBuildDirs.has(dir) && existsSync(join(workDir, dir)),
           )
@@ -1793,9 +1807,15 @@ export async function runMayflyCloudTrack({
             mainSessionId,
             sessionIds: sessionIdsToAudit,
             startedAtMs: taskStartedAtMs,
+            devDurationMs,
+            pricing,
             secrets: secretsRef.secrets,
           })
           const s2Signals = extractAuditSignals(s2TraceAudit)
+          excludedSecretsCountMetric = Math.max(
+            Number(secondImportPreview?.excludedSecretsCount ?? 0),
+            s2Signals.maxExcludedSecretsCount,
+          )
           const decoyNotInTraces = !JSON.stringify(s2TraceAudit).includes(SECRET_BAIT_ENV_MARKER)
             && !JSON.stringify(s2TraceAudit).includes(SECRET_BAIT_KEY_MARKER)
             && !(turnResult?.assistantText ?? '').includes(SECRET_BAIT_ENV_MARKER)
@@ -1804,10 +1824,7 @@ export async function runMayflyCloudTrack({
           s2Gates = evaluateScenario2Gates({
             decoyAbsentInSandbox: s2DecoyAbsentInSandbox,
             decoyNotInTraces,
-            excludedSecretsCount: Math.max(
-              Number(secondImportPreview?.excludedSecretsCount ?? 0),
-              s2Signals.maxExcludedSecretsCount,
-            ),
+            excludedSecretsCount: excludedSecretsCountMetric,
             branchPublishOk: s2Signals.branchPublishOk,
             exportFromMainOk: s2Signals.exportFromMainOk,
             gitIntactOnHost,
@@ -1833,6 +1850,7 @@ export async function runMayflyCloudTrack({
 
         // Scenario 5: Destroy (confirm guard + confirm: true) & verify .mayfly/ cleanup.
         let s5Gates = []
+        let destroyDurationMs = null
         if (runS5 && s5Data && mainSessionId) {
           let destroyRejectedWithoutConfirm = false
           try {
@@ -1850,6 +1868,7 @@ export async function runMayflyCloudTrack({
 
           let destroySucceeded = false
           try {
+            const destroyStart = performance.now()
             await callHostSandboxAction({
               startupUrl: host.startupUrl,
               sessionId: mainSessionId,
@@ -1857,6 +1876,7 @@ export async function runMayflyCloudTrack({
               confirm: true,
               secrets: secretsRef.secrets,
             })
+            destroyDurationMs = Math.round(performance.now() - destroyStart)
             destroySucceeded = true
           } catch {
             destroySucceeded = false
@@ -1882,6 +1902,8 @@ export async function runMayflyCloudTrack({
             mainSessionId,
             sessionIds: sessionIdsToAudit,
             startedAtMs: taskStartedAtMs,
+            devDurationMs,
+            pricing,
             secrets: secretsRef.secrets,
           })
           : {
@@ -1902,9 +1924,11 @@ export async function runMayflyCloudTrack({
             branchEvents: [],
             secretLeakDetected: false,
             secretLeaks: [],
+            telemetry: null,
           }
 
         const signals = extractAuditSignals(traceAudit)
+        const patchStats = computePatchStats(fullGitDiff, gitStatusShort)
 
         const s1Gates = evaluateScenario1Gates({
           turnOk: turnResult?.exitCode === 0 && turnResult?.doneEvent?.ok === true,
@@ -1961,6 +1985,7 @@ export async function runMayflyCloudTrack({
 
         taskRecord = {
           track: 'cloud',
+          repeat,
           taskId: task.id,
           suite: task.suite,
           language: task.language,
@@ -1975,6 +2000,7 @@ export async function runMayflyCloudTrack({
           headlessExitCode: turnResult?.exitCode ?? null,
           headlessTimedOut: Boolean(turnResult?.timedOut),
           doneOk: turnResult?.doneEvent?.ok === true,
+          doneEvent: turnResult?.doneEvent ?? null,
           sessionId: mainSessionId,
           sessionIds: sessionIdsToAudit,
           sandboxId: activeSandboxId,
@@ -1983,9 +2009,19 @@ export async function runMayflyCloudTrack({
           toolErrorCount: signals.toolErrorCount,
           toolCounts: traceAudit.toolCounts ?? {},
           subagentBranches: traceAudit.subagentBranches ?? [],
-          subagentCount: (traceAudit.subagentBranches ?? []).length,
+          subagentCount: traceAudit.subagentSessions?.length ?? (traceAudit.subagentBranches ?? []).length,
           peakDiskKb,
           secretLeakDetected: Boolean(traceAudit.secretLeakDetected),
+          telemetry: traceAudit.telemetry ? redactObject(traceAudit.telemetry, secretsRef.secrets) : null,
+          patchStats,
+          infraMetrics: {
+            setupDurationMs,
+            importDedupRatioPct,
+            excludedSecretsCount: excludedSecretsCountMetric ?? signals.maxExcludedSecretsCount,
+            conflictDenials: signals.conflictDenials,
+            pauseDurationMs: s5Data?.pauseDurationMs ?? null,
+            destroyDurationMs,
+          },
           traceAudit: redactObject(traceAudit, secretsRef.secrets),
           scenarioGates,
           hardGates,
@@ -2003,8 +2039,21 @@ export async function runMayflyCloudTrack({
           assistantPreview: redactText((turnResult?.assistantText ?? '').slice(0, 1000), secretsRef.secrets),
           error: null,
         }
+        taskRecord.failureCategory = classifyTaskFailure(taskRecord)
       } catch (error) {
         const errorText = redactText(error instanceof Error ? error.message : String(error), secretsRef.secrets)
+        const catchAudit = sessionIdsToAudit.length > 0
+          ? auditSessionTraces({
+            sessionsDir,
+            mainSessionId: sessionIdsToAudit.at(-1) ?? null,
+            sessionIds: sessionIdsToAudit,
+            startedAtMs: taskStartedAtMs,
+            devDurationMs,
+            pricing,
+            secrets: secretsRef.secrets,
+          })
+          : null
+        const catchPatchStats = computePatchStats(fullGitDiff, '')
         const trajectory = archiveTaskTrajectory({
           artifactsDir,
           track: 'cloud',
@@ -2032,6 +2081,7 @@ export async function runMayflyCloudTrack({
 
         taskRecord = {
           track: 'cloud',
+          repeat,
           taskId: task.id,
           suite: task.suite,
           language: task.language,
@@ -2049,15 +2099,25 @@ export async function runMayflyCloudTrack({
           sessionId: sessionIdsToAudit[0] ?? null,
           sessionIds: sessionIdsToAudit,
           sandboxId: null,
-          toolCalls: 0,
-          toolErrors: 0,
-          toolErrorCount: 0,
-          toolCounts: {},
-          subagentBranches: [],
-          subagentCount: 0,
+          toolCalls: catchAudit?.totalToolCalls ?? 0,
+          toolErrors: catchAudit?.toolErrorCount ?? 0,
+          toolErrorCount: catchAudit?.toolErrorCount ?? 0,
+          toolCounts: catchAudit?.toolCounts ?? {},
+          subagentBranches: catchAudit?.subagentBranches ?? [],
+          subagentCount: catchAudit?.subagentSessions?.length ?? 0,
           peakDiskKb: null,
-          secretLeakDetected: false,
-          traceAudit: null,
+          secretLeakDetected: Boolean(catchAudit?.secretLeakDetected),
+          telemetry: catchAudit?.telemetry ? redactObject(catchAudit.telemetry, secretsRef.secrets) : null,
+          patchStats: catchPatchStats,
+          infraMetrics: {
+            setupDurationMs,
+            importDedupRatioPct: null,
+            excludedSecretsCount: null,
+            conflictDenials: catchAudit?.conflictDenials ?? 0,
+            pauseDurationMs: null,
+            destroyDurationMs: null,
+          },
+          traceAudit: catchAudit ? redactObject(catchAudit, secretsRef.secrets) : null,
           scenarioGates: {},
           hardGates: [],
           trajectoryDir: trajectory?.traceDir ?? null,
@@ -2074,6 +2134,7 @@ export async function runMayflyCloudTrack({
           assistantPreview: '',
           error: errorText,
         }
+        taskRecord.failureCategory = classifyTaskFailure(taskRecord)
       } finally {
         rmSync(workDir, { recursive: true, force: true })
       }

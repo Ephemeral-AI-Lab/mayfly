@@ -22,6 +22,7 @@ import {
   resolveE2bConfig,
 } from './common.mjs'
 import { ensureDatasetsCached, loadManifest } from './fetch-datasets.mjs'
+import { loadPricingTable } from './metrics.mjs'
 import { generateBenchmarkReport } from './report.mjs'
 import { runControlTrack } from './runner-control-e2b.mjs'
 import { runMayflyCloudTrack } from './runner-mayfly-cloud.mjs'
@@ -50,6 +51,8 @@ Options:
   --api-url <url>                           Override E2B control-plane API URL
   --sandbox-url <url>                       Override E2B sandbox data-plane URL
   --template <id>                           Override E2B sandbox template ID
+  --repeats <n>                             Repeat each track N times for Pass@k / variance (default: 1)
+  --pricing <file>                          Optional JSON model pricing map for USD cost estimation
   --keep-sandboxes                          Preserve newly created sandboxes after completion
   -h, --help                                Show this help
 `
@@ -101,6 +104,8 @@ export function parseBenchmarkArgs(argv = []) {
   let apiUrl
   let sandboxUrl
   let template
+  let repeats = 1
+  let pricingFile = process.env.MAYFLY_BENCH_PRICING_FILE || null
   let keepSandboxes = false
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -163,6 +168,14 @@ export function parseBenchmarkArgs(argv = []) {
       sandboxUrl = readValue('--sandbox-url').replace(/\/+$/u, '')
     } else if (arg === '--template' || arg.startsWith('--template=')) {
       template = readValue('--template').trim()
+    } else if (arg === '--repeats' || arg.startsWith('--repeats=')) {
+      const parsed = Number(readValue('--repeats'))
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new Error('--repeats requires a positive integer')
+      }
+      repeats = parsed
+    } else if (arg === '--pricing' || arg.startsWith('--pricing=')) {
+      pricingFile = resolve(readValue('--pricing'))
     } else {
       throw new Error(`Unknown argument: ${arg}`)
     }
@@ -182,6 +195,8 @@ export function parseBenchmarkArgs(argv = []) {
     apiUrl,
     sandboxUrl,
     template,
+    repeats,
+    pricingFile,
     keepSandboxes,
   }
 }
@@ -408,46 +423,64 @@ export async function main(argv = process.argv.slice(2)) {
   })
 
   mkdirSync(runArtifactsDir, { recursive: true })
+  const pricing = options.pricingFile ? loadPricingTable(options.pricingFile) : {}
   const startedAt = performance.now()
   const results = {
     control: null,
     cloud: null,
   }
+  const controlAllTasks = []
+  const cloudAllTasks = []
+  let lastCleanup = null
 
-  if (options.track === 'control' || options.track === 'both') {
-    process.stdout.write(`\n=== Running Track A (Control: Mayfly Headless inside E2B Sandbox) — ${String(selectedTasks.length)} task(s) ===\n`)
-    results.control = await runControlTrack({
-      tasks: selectedTasks,
-      scenarios: options.scenarios,
-      e2bConfig,
-      profile: options.profile,
-      cacheDir: CACHE_DIR,
-      artifactsDir: runArtifactsDir,
-      timeoutMs: options.timeoutMs,
-      keepSandboxes: options.keepSandboxes,
-      secrets,
-    })
-  }
+  for (let rep = 1; rep <= options.repeats; rep += 1) {
+    const repLabel = options.repeats > 1 ? ` [repeat ${String(rep)}/${String(options.repeats)}]` : ''
+    const repArtifactsDir = options.repeats > 1 ? join(runArtifactsDir, `repeat-${String(rep)}`) : runArtifactsDir
 
-  if (options.track === 'cloud' || options.track === 'both') {
-    process.stdout.write(`\n=== Running Track B (Experimental: mayfly-cloud + LayerFS 2.0) — ${String(selectedTasks.length)} task(s) ===\n`)
-    results.cloud = await runMayflyCloudTrack({
-      tasks: selectedTasks,
-      scenarios: options.scenarios,
-      e2bConfig,
-      profile: options.profile,
-      cacheDir: CACHE_DIR,
-      artifactsDir: runArtifactsDir,
-      timeoutMs: options.timeoutMs,
-      keepSandboxes: options.keepSandboxes,
-      secrets,
-    })
+    if (options.track === 'control' || options.track === 'both') {
+      process.stdout.write(`\n=== Running Track A (Control: Mayfly Headless inside E2B Sandbox)${repLabel} — ${String(selectedTasks.length)} task(s) ===\n`)
+      const runRes = await runControlTrack({
+        tasks: selectedTasks,
+        scenarios: options.scenarios,
+        e2bConfig,
+        profile: options.profile,
+        cacheDir: CACHE_DIR,
+        artifactsDir: repArtifactsDir,
+        timeoutMs: options.timeoutMs,
+        keepSandboxes: options.keepSandboxes,
+        pricing,
+        repeat: rep,
+        secrets,
+      })
+      results.control = runRes
+      controlAllTasks.push(...(runRes?.tasks ?? []))
+    }
+
+    if (options.track === 'cloud' || options.track === 'both') {
+      process.stdout.write(`\n=== Running Track B (Experimental: mayfly-cloud + LayerFS 2.0)${repLabel} — ${String(selectedTasks.length)} task(s) ===\n`)
+      const runRes = await runMayflyCloudTrack({
+        tasks: selectedTasks,
+        scenarios: options.scenarios,
+        e2bConfig,
+        profile: options.profile,
+        cacheDir: CACHE_DIR,
+        artifactsDir: repArtifactsDir,
+        timeoutMs: options.timeoutMs,
+        keepSandboxes: options.keepSandboxes,
+        pricing,
+        repeat: rep,
+        secrets,
+      })
+      results.cloud = runRes
+      cloudAllTasks.push(...(runRes?.tasks ?? []))
+      if (runRes?.cleanup) lastCleanup = runRes.cleanup
+    }
   }
 
   const totalDurationMs = Math.round(performance.now() - startedAt)
   const reportResults = {
-    control: results.control?.tasks ?? [],
-    cloud: results.cloud?.tasks ?? [],
+    control: controlAllTasks,
+    cloud: cloudAllTasks,
   }
   const metadata = {
     runId,
@@ -456,6 +489,8 @@ export async function main(argv = process.argv.slice(2)) {
     track: options.track,
     suites: options.suites,
     scenarios: options.scenarios,
+    repeats: options.repeats,
+    pricingFile: options.pricingFile ?? null,
     profile: options.profile,
     template: e2bConfig.template,
     apiUrl: e2bConfig.apiUrl,
@@ -466,7 +501,7 @@ export async function main(argv = process.argv.slice(2)) {
     controlSetupDurationMs: results.control?.setupDurationMs ?? 0,
     cloudSetupDurationMs: results.cloud?.setupDurationMs ?? 0,
     tracesDir: join(runArtifactsDir, 'traces'),
-    cleanup: results.cloud?.cleanup ?? null,
+    cleanup: lastCleanup,
     secrets,
   }
 
@@ -478,7 +513,7 @@ export async function main(argv = process.argv.slice(2)) {
   })
 
   process.stdout.write(
-    `\nBenchmark complete (${(totalDurationMs / 1000).toFixed(1)}s). Report written to ${reportPaths?.markdownPath ?? join(runArtifactsDir, 'report.md')}\n`,
+    `\nBenchmark complete (${(totalDurationMs / 1000).toFixed(1)}s). Report written to ${reportPaths?.markdownPath ?? join(runArtifactsDir, 'report.md')}${reportPaths?.csvPath ? ` (CSV: ${reportPaths.csvPath})` : ''}\n`,
   )
   return { exitCode: 0, runId, results, reportPaths }
 }
