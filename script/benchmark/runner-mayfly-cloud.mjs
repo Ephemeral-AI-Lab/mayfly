@@ -33,15 +33,18 @@ import {
   CACHE_DIR,
   DEFAULT_PROFILE,
   PROTECTED_SANDBOX_ID,
+  REMOTE_POLYGLOT_JS_DEPS_DIR,
   ROOT,
   auditSessionTraces,
   callHostSandboxAction,
   cleanupNewCubeSandboxes,
   collectSecrets,
   createE2bDriver,
+  installPolyglotJsDepsInSandbox,
   listCubeSandboxes,
   redactObject,
   redactText,
+  resolveTaskWorkspaceSubpath,
   runMayflyHeadless,
   startDshHost,
 } from './common.mjs'
@@ -415,10 +418,8 @@ export function collectDecompressedSessionTraces({
       return (a.createdAt ?? 0) - (b.createdAt ?? 0)
     })
     .map(s => {
-      const redactedLines = s.rawText
-        .split(/\r?\n/u)
-        .filter(line => line.trim().length > 0)
-        .map(line => redactText(line, secrets))
+      const redactedEvents = redactObject(s.events, secrets)
+      const redactedLines = redactedEvents.map(ev => JSON.stringify(ev))
       return {
         sessionId: s.sessionId ?? 'unknown',
         parentSession: s.parentSession,
@@ -426,8 +427,8 @@ export function collectDecompressedSessionTraces({
         label: s.label,
         tracePath: s.tracePath,
         eventCount: s.events.length,
-        events: redactObject(s.events, secrets),
-        redactedJsonl: `${redactedLines.join('\n')}\n`,
+        events: redactedEvents,
+        redactedJsonl: redactedLines.length > 0 ? `${redactedLines.join('\n')}\n` : '',
       }
     })
 }
@@ -773,6 +774,7 @@ export function evaluateScenario2Gates({
   mayflyConfigIntactOnHost,
   buildDirsPollutedOnHost = [],
   secondImportUnchangedCount,
+  secondImportError = null,
 }) {
   return [
     {
@@ -793,7 +795,7 @@ export function evaluateScenario2Gates({
     {
       name: 's2_second_import_hash_dedup',
       passed: Number(secondImportUnchangedCount ?? 0) > 0,
-      detail: `secondImport.unchangedCount=${String(secondImportUnchangedCount ?? 0)}`,
+      detail: `secondImport.unchangedCount=${String(secondImportUnchangedCount ?? 0)}${secondImportError ? ` (error: ${String(secondImportError)})` : ''}`,
     },
   ]
 }
@@ -1000,6 +1002,83 @@ function ensureCleanGitCommit(workDir, files, message) {
   gitExec(workDir, ['commit', '-m', message])
 }
 
+/**
+ * Commit any uncommitted Host workspace changes (e.g. an Agent's exported
+ * solution) before running clean-Git Scenario 3 conflict assertions.
+ */
+export function ensureAllChangesCommitted(workDir, message = 'bench: commit workspace baseline before s3') {
+  const dirty = gitExec(workDir, ['status', '--porcelain'])
+  if (dirty.length === 0) return false
+  gitExec(workDir, ['config', 'user.email', 'bench@mayfly.local'])
+  gitExec(workDir, ['config', 'user.name', 'Mayfly Benchmark'])
+  gitExec(workDir, ['add', '-A'])
+  gitExec(workDir, ['commit', '-m', message])
+  return true
+}
+
+/**
+ * Build a sandbox command that measures actual LayerFS workspace disk usage
+ * (`du -sk .` inside `main:ws-root`) and checks whether decoy secret files
+ * (`.env`, `server.key`) exist inside the mounted LayerFS workspace or outer
+ * `/workspace`. Falls back to `/var/lib/mayfly/storage/layerfs-home` if the
+ * workspace is not currently mounted.
+ */
+export function buildLayerFsWorkspaceProbeCommand(workspaceKey = 'main:ws-root') {
+  const probeJs = [
+    'import { execFileSync } from "node:child_process";',
+    `const wsKey = ${JSON.stringify(workspaceKey)};`,
+    'const sdkPath = process.env.LAYERFS_SDK_PATH || "/opt/layerfs/sdk/node/src/index.js";',
+    'let kb = null;',
+    'let decoyFound = false;',
+    'let lfs = null;',
+    'try {',
+    '  const mod = await import(sdkPath);',
+    '  lfs = mod.default ?? mod;',
+    '  const res = await lfs.workspace.exec(wsKey, "du -sk . 2>/dev/null | awk \'{print $1}\'; if find . -maxdepth 6 \\\\( -name \'.env\' -o -name \'server.key\' \\\\) 2>/dev/null | grep -q .; then echo DECOY_FOUND; else echo DECOY_ABSENT; fi");',
+    '  const out = String(res?.stdout ?? "");',
+    '  const lines = out.split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);',
+    '  const parsedKb = Number.parseInt(lines[0] ?? "", 10);',
+    '  if (Number.isFinite(parsedKb)) kb = parsedKb;',
+    '  if (out.includes("DECOY_FOUND")) decoyFound = true;',
+    '} catch {',
+    '  // Fallback below if workspace is unmounted or SDK unavailable.',
+    '} finally {',
+    '  if (lfs && typeof lfs.close === "function") { try { await lfs.close(); } catch {} }',
+    '}',
+    'if (kb === null) {',
+    '  try {',
+    '    const raw = execFileSync("sh", ["-c", "du -sk /var/lib/mayfly/storage/layerfs-home /workspace 2>/dev/null | awk \'{s+=$1} END{print s+0}\'"], { encoding: "utf8" }).trim();',
+    '    const parsed = Number.parseInt(raw, 10);',
+    '    if (Number.isFinite(parsed)) kb = parsed;',
+    '  } catch {}',
+    '}',
+    'try {',
+    '  const outer = execFileSync("sh", ["-c", "find /workspace -maxdepth 4 \\\\( -name \'.env\' -o -name \'server.key\' \\\\) 2>/dev/null"], { encoding: "utf8" }).trim();',
+    '  if (outer.length > 0) decoyFound = true;',
+    '} catch {}',
+    'console.log("WORKSPACE_DISK_KB=" + (kb === null ? "null" : String(kb)));',
+    'console.log(decoyFound ? "DECOY_FOUND" : "DECOY_ABSENT");',
+  ].join('\n')
+  const b64 = Buffer.from(probeJs, 'utf8').toString('base64')
+  return [
+    'LAYERFS_HOME=/var/lib/mayfly/storage/layerfs-home',
+    'XDG_CACHE_HOME=/var/lib/layerfs/cache',
+    `node --input-type=module -e "$(printf '%s' '${b64}' | base64 -d)"`,
+  ].join(' ')
+}
+
+/** Parse structured output produced by `buildLayerFsWorkspaceProbeCommand()`. */
+export function parseLayerFsWorkspaceProbeOutput(stdout) {
+  const text = String(stdout ?? '')
+  const kbMatch = /WORKSPACE_DISK_KB=(\d+)/u.exec(text)
+  const peakDiskKb = kbMatch ? Number.parseInt(kbMatch[1], 10) : null
+  const decoyAbsent = !text.includes('DECOY_FOUND')
+  return {
+    peakDiskKb: Number.isFinite(peakDiskKb) ? peakDiskKb : null,
+    decoyAbsent,
+  }
+}
+
 function snapshotExistingBuildDirs(workDir) {
   return new Set(BUILD_POLLUTION_DIRS.filter(dir => existsSync(join(workDir, dir))))
 }
@@ -1033,19 +1112,27 @@ async function verifyExportedWorkspaceInCleanE2b({
   secrets,
 }) {
   const verifyStart = performance.now()
-  const slug = sanitizeTaskSlug(task.id)
-  const remoteDir = `/workspace/verify/${slug}`
+  const { slug, parentRel, workRel } = resolveTaskWorkspaceSubpath(task)
+  const remoteParentDir = `/workspace/verify/${parentRel}`
+  const remoteDir = `/workspace/verify/${workRel}`
   const remoteTar = `/tmp/verify-ws-${slug}-${String(Date.now())}.tar.gz`
 
   try {
-    const wsBytes = createTarGzBuffer(workDir, ['.mayfly', '.env', 'server.key'])
+    const wsBytes = createTarGzBuffer(workDir, ['.mayfly', '.env', 'server.key', 'build'])
     await driver.uploadBytes(verifySandbox, remoteTar, wsBytes)
     const unpack = await driver.exec(verifySandbox, {
-      command: `rm -rf "${remoteDir}" && mkdir -p "${remoteDir}" && tar -xzf "${remoteTar}" -C "${remoteDir}" && rm -f "${remoteTar}"`,
+      command: `rm -rf "${remoteParentDir}" && mkdir -p "${remoteDir}" && tar -xzf "${remoteTar}" -C "${remoteDir}" && rm -f "${remoteTar}"`,
       timeoutMs: 120_000,
     })
     if (unpack.exitCode !== 0 || unpack.timedOut) {
       throw new Error(`Failed unpacking exported workspace in verification sandbox: ${redactText(unpack.stderr, secrets)}`)
+    }
+
+    if (task?.suite === 'polyglot' && task?.language === 'javascript') {
+      await driver.exec(verifySandbox, {
+        command: `if [ -d "${REMOTE_POLYGLOT_JS_DEPS_DIR}" ] && [ ! -e "${remoteDir}/node_modules" ]; then ln -sfn "${REMOTE_POLYGLOT_JS_DEPS_DIR}" "${remoteDir}/node_modules"; fi`,
+        timeoutMs: 15_000,
+      })
     }
 
     const testPatch = materialized.testPatch ?? ''
@@ -1112,7 +1199,7 @@ async function verifyExportedWorkspaceInCleanE2b({
     }
   } finally {
     await driver.exec(verifySandbox, {
-      command: `rm -rf "${remoteDir}" /tests /app /output /logs/verifier`,
+      command: `rm -rf "${remoteParentDir}" /tests /app /output /logs/verifier`,
       timeoutMs: 30_000,
     }).catch(() => undefined)
   }
@@ -1130,6 +1217,11 @@ async function runScenario3Stress({
   secrets,
   headlessTurns,
 }) {
+  // Commit any solution changes exported by the Agent so Host starts clean-Git
+  // before Scenario 3 clean-Git 3-way conflict assertions (gitDiff & verify were
+  // already captured before entering runScenario3Stress).
+  ensureAllChangesCommitted(workDir, 'bench: commit agent solution before s3 clean-git stress')
+
   // Commit clean baseline probe files on Host and import into sandbox so host-base is established.
   writeFileSync(join(workDir, S3_EDIT_FILE), 'header\nmode=base\nfooter\n', 'utf8')
   writeFileSync(join(workDir, S3_DELETE_FILE), 'keep=base\n', 'utf8')
@@ -1246,7 +1338,7 @@ async function runScenario3Stress({
 
   // Commit overwritten file cleanly and resync host-base cleanly for Sub-test 3(b).
   rmSync(join(workDir, S3_CLEAN_EXPORT_FILE), { force: true })
-  ensureCleanGitCommit(workDir, [S3_EDIT_FILE], 'bench: s3 align after overwrite')
+  ensureAllChangesCommitted(workDir, 'bench: s3 align after overwrite')
   await callHostSandboxAction({
     startupUrl,
     sessionId,
@@ -1466,6 +1558,14 @@ export async function runMayflyCloudTrack({
     if (verifySandbox.id !== PROTECTED_SANDBOX_ID) {
       observedSandboxIds.add(verifySandbox.id)
     }
+    if (tasks.some(t => t.suite === 'polyglot' && t.language === 'javascript')) {
+      await installPolyglotJsDepsInSandbox({
+        driver,
+        instance: verifySandbox,
+        cacheDir,
+        secrets: secretsRef.secrets,
+      })
+    }
     const setupDurationMs = Math.round(performance.now() - setupStart)
 
     for (const task of tasks) {
@@ -1647,23 +1747,19 @@ export async function runMayflyCloudTrack({
           secrets: secretsRef.secrets,
         })
 
-        // Peak disk usage probe inside the agent's sandbox (best-effort while alive).
+        // Peak disk usage & decoy secret probe inside the agent's LayerFS workspace (best-effort while alive).
         let peakDiskKb = null
         let s2DecoyAbsentInSandbox = true
         if (activeSandboxId) {
           try {
             const connected = await driver.connect(activeSandboxId)
             const probe = await driver.exec(connected, {
-              command: [
-                'du -sk /workspace 2>/dev/null | awk \'{print $1}\'',
-                'if find /var/lib/layerfs /workspace -maxdepth 4 \\( -name ".env" -o -name "server.key" \\) 2>/dev/null | grep -q .; then echo "DECOY_FOUND"; else echo "DECOY_ABSENT"; fi',
-              ].join('\n'),
-              timeoutMs: 20_000,
+              command: buildLayerFsWorkspaceProbeCommand('main:ws-root'),
+              timeoutMs: 25_000,
             })
-            const firstLine = probe.stdout.split(/\r?\n/u)[0]?.trim() ?? ''
-            const kb = Number.parseInt(firstLine, 10)
-            if (Number.isFinite(kb)) peakDiskKb = kb
-            if (probe.stdout.includes('DECOY_FOUND')) s2DecoyAbsentInSandbox = false
+            const parsedProbe = parseLayerFsWorkspaceProbeOutput(probe.stdout)
+            if (parsedProbe.peakDiskKb !== null) peakDiskKb = parsedProbe.peakDiskKb
+            if (!parsedProbe.decoyAbsent) s2DecoyAbsentInSandbox = false
           } catch {
             // Sandbox may already be paused; leave peakDiskKb null.
           }
@@ -1673,6 +1769,7 @@ export async function runMayflyCloudTrack({
         let s2Gates = []
         if (runS2 && mainSessionId) {
           let secondImportPreview = null
+          let secondImportError = null
           try {
             const previewRes = await callHostSandboxAction({
               startupUrl: host.startupUrl,
@@ -1681,8 +1778,9 @@ export async function runMayflyCloudTrack({
               secrets: secretsRef.secrets,
             })
             secondImportPreview = previewRes?.importPreview ?? null
-          } catch {
+          } catch (err) {
             secondImportPreview = null
+            secondImportError = redactText(err instanceof Error ? err.message : String(err), secretsRef.secrets)
           }
           const buildDirsPollutedOnHost = BUILD_POLLUTION_DIRS.filter(
             dir => !initialBuildDirs.has(dir) && existsSync(join(workDir, dir)),
@@ -1693,6 +1791,7 @@ export async function runMayflyCloudTrack({
           const s2TraceAudit = auditSessionTraces({
             sessionsDir,
             mainSessionId,
+            sessionIds: sessionIdsToAudit,
             startedAtMs: taskStartedAtMs,
             secrets: secretsRef.secrets,
           })
@@ -1715,6 +1814,7 @@ export async function runMayflyCloudTrack({
             mayflyConfigIntactOnHost,
             buildDirsPollutedOnHost,
             secondImportUnchangedCount: secondImportPreview?.unchangedCount ?? 0,
+            secondImportError,
           })
         }
 
@@ -1774,12 +1874,13 @@ export async function runMayflyCloudTrack({
           })
         }
 
-        // Audit `.v4.jsonl.zstd` session traces.
+        // Audit `.v4.jsonl.zstd` session traces across all sessions (e.g. S5 phase1 + phase2) and subagents.
         await sleep(500)
-        const traceAudit = mainSessionId
+        const traceAudit = (mainSessionId || sessionIdsToAudit.length > 0)
           ? auditSessionTraces({
             sessionsDir,
             mainSessionId,
+            sessionIds: sessionIdsToAudit,
             startedAtMs: taskStartedAtMs,
             secrets: secretsRef.secrets,
           })

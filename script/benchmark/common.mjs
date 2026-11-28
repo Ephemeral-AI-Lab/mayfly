@@ -7,9 +7,10 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -821,6 +822,171 @@ export async function runMayflyHeadless({
 }
 
 /**
+ * Resolve isolated parent and working subpaths for a task inside a sandbox.
+ * Preserves the final exercise directory basename for Aider Polyglot tasks
+ * (e.g. `cpp/exercises/practice/grade-school` -> `polyglot-cpp-grade-school/grade-school`)
+ * because Exercism build scripts (`CMakeLists.txt`) derive target and test
+ * source filenames from `CMAKE_CURRENT_SOURCE_DIR`'s basename.
+ */
+export function resolveTaskWorkspaceSubpath(task) {
+  const slug = String(task?.id ?? 'task').replace(/[^a-zA-Z0-9._-]+/gu, '-')
+  if (task?.suite === 'polyglot' && typeof task?.exercisePath === 'string') {
+    const segments = task.exercisePath.split(/[/\\]+/u).filter(Boolean)
+    const rawBase = segments.at(-1) ?? ''
+    const exerciseDirName = rawBase.replace(/[^a-zA-Z0-9._-]+/gu, '-')
+    if (exerciseDirName.length > 0 && exerciseDirName !== '.' && exerciseDirName !== '..') {
+      return {
+        slug,
+        parentRel: slug,
+        workRel: `${slug}/${exerciseDirName}`,
+        exerciseDirName,
+      }
+    }
+  }
+  return {
+    slug,
+    parentRel: slug,
+    workRel: slug,
+    exerciseDirName: null,
+  }
+}
+
+export const REMOTE_POLYGLOT_JS_DEPS_DIR = '/opt/polyglot-js/node_modules'
+
+/**
+ * Build and cache an offline `.tar.gz` of the shared Exercism JavaScript
+ * `devDependencies` (`jest`, `babel-jest`, `@exercism/babel-preset-javascript`,
+ * `eslint`, etc.) under `cacheDir` so isolated sandboxes can verify and test
+ * Polyglot JS tasks offline without hitting `npm install` network timeouts.
+ */
+export function ensurePolyglotJsDepsTarball({
+  cacheDir = CACHE_DIR,
+  packageJsonPath,
+} = {}) {
+  const pkgPath = packageJsonPath ?? join(
+    cacheDir,
+    'polyglot-benchmark',
+    'javascript',
+    'exercises',
+    'practice',
+    'grade-school',
+    'package.json',
+  )
+  if (!existsSync(pkgPath)) {
+    throw new Error(`Polyglot JS package.json not found at ${pkgPath}; run --fetch-only first`)
+  }
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  const devDeps = pkg?.devDependencies ?? {}
+  const depsHash = createHash('sha256').update(JSON.stringify(devDeps)).digest('hex').slice(0, 12)
+  mkdirSync(cacheDir, { recursive: true })
+  const tarballPath = join(cacheDir, `polyglot-js-deps-${depsHash}.tar.gz`)
+  if (existsSync(tarballPath) && statSync(tarballPath).size > 0) {
+    return { tarballPath, cached: true, depsHash }
+  }
+
+  const stageDir = mkdtempSync(join(tmpdir(), 'mayfly-polyglot-js-deps-'))
+  try {
+    const minimalPkg = {
+      name: 'mayfly-polyglot-js-deps',
+      private: true,
+      devDependencies: devDeps,
+    }
+    writeFileSync(join(stageDir, 'package.json'), `${JSON.stringify(minimalPkg, null, 2)}\n`, 'utf8')
+    let installed = false
+    try {
+      execFileSync('pnpm', ['install', '--ignore-scripts', '--config.node-linker=hoisted', '--reporter=silent'], {
+        cwd: stageDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 180_000,
+      })
+      installed = existsSync(join(stageDir, 'node_modules', '.bin', 'jest'))
+    } catch {
+      installed = false
+    }
+    if (!installed) {
+      execFileSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', '--silent'], {
+        cwd: stageDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 240_000,
+      })
+    }
+    const nmDir = join(stageDir, 'node_modules')
+    if (!existsSync(nmDir)) {
+      throw new Error('Package installation did not produce node_modules for Polyglot JS deps')
+    }
+    const tmpTar = `${tarballPath}.tmp-${String(process.pid)}`
+    execFileSync('tar', ['-czf', tmpTar, '-C', stageDir, 'node_modules'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    execFileSync('mv', ['-f', tmpTar, tarballPath], { stdio: ['ignore', 'pipe', 'pipe'] })
+    return { tarballPath, cached: false, depsHash }
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Upload and unpack the cached offline Polyglot JS `node_modules` tarball into
+ * `/opt/polyglot-js/node_modules` inside an E2B sandbox once per track.
+ */
+export async function installPolyglotJsDepsInSandbox({
+  driver,
+  instance,
+  cacheDir = CACHE_DIR,
+  secrets = [],
+} = {}) {
+  const { tarballPath, cached, depsHash } = ensurePolyglotJsDepsTarball({ cacheDir })
+  const bytes = readFileSync(tarballPath)
+  const remoteTar = `/tmp/mayfly-polyglot-js-deps-${depsHash}.tar.gz`
+  await driver.uploadBytes(instance, remoteTar, bytes)
+  const res = await driver.exec(instance, {
+    command: `mkdir -p /opt/polyglot-js && rm -rf "${REMOTE_POLYGLOT_JS_DEPS_DIR}" && tar -xzf "${remoteTar}" -C /opt/polyglot-js && rm -f "${remoteTar}" && test -x "${REMOTE_POLYGLOT_JS_DEPS_DIR}/.bin/jest"`,
+    timeoutMs: 120_000,
+  })
+  if (res.exitCode !== 0 || res.timedOut) {
+    throw new Error(
+      `Failed installing offline Polyglot JS deps in sandbox: ${redactText(`${res.stdout}\n${res.stderr}`.slice(-1000), secrets)}`,
+    )
+  }
+  return { remoteDir: REMOTE_POLYGLOT_JS_DEPS_DIR, cached, bytes: bytes.byteLength }
+}
+
+async function waitForHostClientConnection(client, signal) {
+  let check
+  const ready = new Promise((resolveReady, rejectReady) => {
+    check = () => {
+      if (signal.aborted) {
+        rejectReady(signal.reason instanceof Error ? signal.reason : new Error('Host RPC connection aborted'))
+        return
+      }
+      const state = client.state.getSnapshot()
+      if (state.status === 'authentication-required' || state.status === 'failed') {
+        rejectReady(state.error instanceof Error ? state.error : new Error(String(state.error ?? 'Host connection failed')))
+        return
+      }
+      if (state.status === 'detached') {
+        rejectReady(new Error('Host Client is detached'))
+        return
+      }
+      if (state.status === 'connected' && client.connection.generation.getSnapshot() !== undefined) {
+        resolveReady()
+      }
+    }
+  })
+  const offGeneration = client.connection.generation.subscribe(check)
+  const offState = client.state.subscribe(check)
+  signal.addEventListener('abort', check, { once: true })
+  try {
+    check()
+    await ready
+  } finally {
+    signal.removeEventListener('abort', check)
+    offGeneration()
+    offState()
+  }
+}
+
+/**
  * Invoke a `mayflyHost.sandboxStatus` (when `action === 'status'`) or
  * `mayflyHost.sandboxAction` Remote call through the official Host client.
  */
@@ -866,6 +1032,7 @@ export async function callHostSandboxAction({
   )
 
   try {
+    await waitForHostClientConnection(client, controller.signal)
     let result
     if (action === 'status') {
       result = await client.remote.mayflyHost.sandboxStatus({ sessionId }, controller.signal)
@@ -923,15 +1090,20 @@ function decompressZstdJsonl(filePath) {
   return { rawText: stdout, events }
 }
 
-function findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs }) {
-  if (!sessionsDir || !existsSync(sessionsDir) || !mainSessionId) return []
+function findSessionTraceFiles({ sessionsDir, mainSessionId, sessionIds = [], startedAtMs }) {
+  const rootIds = new Set(
+    [mainSessionId, ...(Array.isArray(sessionIds) ? sessionIds : [])]
+      .filter(id => typeof id === 'string' && id.trim().length > 0)
+      .map(id => id.trim()),
+  )
+  if (!sessionsDir || !existsSync(sessionsDir) || rootIds.size === 0) return []
 
   const workspaceDirs = []
   for (const entry of readdirSync(sessionsDir, { withFileTypes: true })) {
     if (entry.isDirectory()) workspaceDirs.push(join(sessionsDir, entry.name))
   }
 
-  let mainWorkspaceDir = null
+  const matchedWorkspaceDirs = new Set()
   const candidateFiles = new Set()
 
   for (const wsDir of workspaceDirs) {
@@ -945,8 +1117,8 @@ function findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs }) {
       if (!sDir.isDirectory()) continue
       const tracePath = join(wsDir, sDir.name, 'session.v4.jsonl.zstd')
       if (!existsSync(tracePath)) continue
-      if (sDir.name === mainSessionId) {
-        mainWorkspaceDir = wsDir
+      if (rootIds.has(sDir.name)) {
+        matchedWorkspaceDirs.add(wsDir)
         candidateFiles.add(tracePath)
         continue
       }
@@ -963,11 +1135,11 @@ function findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs }) {
     }
   }
 
-  if (mainWorkspaceDir !== null) {
+  for (const wsDir of matchedWorkspaceDirs) {
     try {
-      for (const sDir of readdirSync(mainWorkspaceDir, { withFileTypes: true })) {
+      for (const sDir of readdirSync(wsDir, { withFileTypes: true })) {
         if (!sDir.isDirectory()) continue
-        const tracePath = join(mainWorkspaceDir, sDir.name, 'session.v4.jsonl.zstd')
+        const tracePath = join(wsDir, sDir.name, 'session.v4.jsonl.zstd')
         if (existsSync(tracePath)) candidateFiles.add(tracePath)
       }
     } catch {
@@ -985,6 +1157,7 @@ function findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs }) {
         tracePath,
         id: header?.id ?? null,
         parentSession: header?.parentSession ?? null,
+        isRoot: Boolean(header?.id && rootIds.has(header.id)),
         header,
         descriptor,
         rawText,
@@ -995,7 +1168,7 @@ function findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs }) {
     }
   }
 
-  const matchedIds = new Set([mainSessionId])
+  const matchedIds = new Set(rootIds)
   let grew = true
   while (grew) {
     grew = false
@@ -1010,8 +1183,7 @@ function findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs }) {
   return parsedSessions
     .filter(session => session.id !== null && matchedIds.has(session.id))
     .sort((a, b) => {
-      if (a.id === mainSessionId) return -1
-      if (b.id === mainSessionId) return 1
+      if (a.isRoot !== b.isRoot) return a.isRoot ? -1 : 1
       return (a.header?.createdAt ?? 0) - (b.header?.createdAt ?? 0)
     })
 }
@@ -1132,11 +1304,12 @@ function analyzeSingleSessionTrace(session) {
 export function auditSessionTraces({
   sessionsDir = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'sessions'),
   mainSessionId,
+  sessionIds = [],
   startedAtMs = 0,
   secrets = [],
 } = {}) {
   const effectiveSecrets = collectSecrets(undefined, secrets)
-  const matched = findSessionTraceFiles({ sessionsDir, mainSessionId, startedAtMs })
+  const matched = findSessionTraceFiles({ sessionsDir, mainSessionId, sessionIds, startedAtMs })
   const analyzed = matched.map(analyzeSingleSessionTrace)
 
   const toolCounts = {}

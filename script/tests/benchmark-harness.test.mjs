@@ -23,6 +23,7 @@ import {
   collectSecrets,
   redactObject,
   redactText,
+  resolveTaskWorkspaceSubpath,
 } from '../benchmark/common.mjs'
 import { loadManifest } from '../benchmark/fetch-datasets.mjs'
 import { generateBenchmarkReport } from '../benchmark/report.mjs'
@@ -42,8 +43,10 @@ import {
 } from '../benchmark/runner-control-e2b.mjs'
 import {
   archiveTaskTrajectory,
+  buildLayerFsWorkspaceProbeCommand,
   buildScenario4Prompt,
   collectCredentialFileSecrets,
+  ensureAllChangesCommitted,
   evaluateScenario1Gates,
   evaluateScenario2Gates,
   evaluateScenario3Gates,
@@ -51,6 +54,7 @@ import {
   evaluateScenario5Gates,
   extractAuditSignals,
   mapScenarioGatesToCanonicalHardGates,
+  parseLayerFsWorkspaceProbeOutput,
 } from '../benchmark/runner-mayfly-cloud.mjs'
 
 // ---------------------------------------------------------------------------
@@ -937,4 +941,154 @@ test('archiveTaskTrajectory writes all 5 redacted trace files with zero canary s
   assert.ok(digest.includes('## Approval Events'))
   assert.ok(digest.includes('SANDBOX_CONFLICT'))
   assert.ok(digest.includes('subagent:bench-analyzer'))
+})
+
+// ---------------------------------------------------------------------------
+// 11. Regressions: Polyglot C++ basename, S5 multi-session audit, S3 clean-git,
+//     LayerFS workspace disk/decoy probe, and valid JSONL redaction
+// ---------------------------------------------------------------------------
+
+test('resolveTaskWorkspaceSubpath preserves Exercism Polyglot exercise directory basename', () => {
+  const cppGradeSchool = resolveTaskWorkspaceSubpath({
+    id: 'polyglot-cpp-grade-school',
+    suite: 'polyglot',
+    exercisePath: 'cpp/exercises/practice/grade-school',
+  })
+  assert.equal(cppGradeSchool.parentRel, 'polyglot-cpp-grade-school')
+  assert.equal(cppGradeSchool.workRel, 'polyglot-cpp-grade-school/grade-school')
+  assert.equal(cppGradeSchool.exerciseDirName, 'grade-school')
+
+  const cppClock = resolveTaskWorkspaceSubpath({
+    id: 'polyglot-cpp-clock',
+    suite: 'polyglot',
+    exercisePath: 'cpp/exercises/practice/clock',
+  })
+  assert.equal(cppClock.workRel, 'polyglot-cpp-clock/clock')
+
+  const swe = resolveTaskWorkspaceSubpath({
+    id: 'swebench-flask-5014',
+    suite: 'swebench',
+  })
+  assert.equal(swe.parentRel, 'swebench-flask-5014')
+  assert.equal(swe.workRel, 'swebench-flask-5014')
+  assert.equal(swe.exerciseDirName, null)
+})
+
+test('auditSessionTraces aggregates across multiple root sessions (S5 Phase 1 + Phase 2)', t => {
+  const tmpSessions = mkdtempSync(join(tmpdir(), 'mayfly-bench-s5-audit-'))
+  t.after(() => rmSync(tmpSessions, { recursive: true, force: true }))
+
+  writeZstdJsonlTrace(tmpSessions, 'ws-s5', 'sess-phase-1', [
+    { type: 'session', id: 'sess-phase-1', createdAt: 1000 },
+    { type: 'tool/call', seq: 1, data: { callId: 'p1-c1', name: 'sandbox_import', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      seq: 2,
+      data: { callId: 'p1-c1', isError: false, message: { toolCallId: 'p1-c1', content: JSON.stringify({ importedFiles: 10 }) } },
+    },
+    { type: 'tool/call', seq: 3, data: { callId: 'p1-c2', name: 'write', arguments: '{}' } },
+    { type: 'tool/result', seq: 4, data: { callId: 'p1-c2', isError: false, message: { toolCallId: 'p1-c2', content: 'ok' } } },
+  ])
+  writeZstdJsonlTrace(tmpSessions, 'ws-s5', 'sess-phase-2', [
+    { type: 'session', id: 'sess-phase-2', createdAt: 2000 },
+    { type: 'tool/call', seq: 1, data: { callId: 'p2-c1', name: 'read', arguments: '{}' } },
+    { type: 'tool/result', seq: 2, data: { callId: 'p2-c1', isError: false, message: { toolCallId: 'p2-c1', content: 'phase=1' } } },
+    { type: 'tool/call', seq: 3, data: { callId: 'p2-c2', name: 'sandbox_export', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: { callId: 'p2-c2', isError: false, message: { toolCallId: 'p2-c2', content: JSON.stringify({ appliedFiles: ['grade-school.js'] }) } },
+    },
+  ])
+
+  const audit = auditSessionTraces({
+    sessionsDir: tmpSessions,
+    mainSessionId: 'sess-phase-2',
+    sessionIds: ['sess-phase-1', 'sess-phase-2'],
+    startedAtMs: 0,
+    secrets: [],
+  })
+  assert.equal(audit.traceCount, 2)
+  assert.equal(audit.totalToolCalls, 4)
+  assert.equal(audit.sandboxImportCalls, 1)
+  assert.equal(audit.sandboxExportCalls, 1)
+
+  const signals = extractAuditSignals(audit)
+  assert.equal(signals.importOk, true)
+  assert.equal(signals.exportOk, true)
+})
+
+test('ensureAllChangesCommitted cleans uncommitted agent exports before S3 stress', t => {
+  const repoDir = mkdtempSync(join(tmpdir(), 'mayfly-bench-s3-git-'))
+  t.after(() => rmSync(repoDir, { recursive: true, force: true }))
+
+  execFileSync('git', ['init', '-q'], { cwd: repoDir })
+  execFileSync('git', ['config', 'user.email', 'test@mayfly.local'], { cwd: repoDir })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir })
+  writeFileSync(join(repoDir, 'grade_school.cpp'), '// base\n', 'utf8')
+  execFileSync('git', ['add', '-A'], { cwd: repoDir })
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+
+  // Simulate Agent exporting its solution into workDir.
+  writeFileSync(join(repoDir, 'grade_school.cpp'), '// solved\n', 'utf8')
+  writeFileSync(join(repoDir, 'grade_school.h'), '// header\n', 'utf8')
+  assert.equal(ensureAllChangesCommitted(repoDir, 'commit solution'), true)
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: repoDir, encoding: 'utf8' }).trim(), '')
+  assert.equal(ensureAllChangesCommitted(repoDir, 'noop'), false)
+})
+
+test('LayerFS workspace disk/decoy probe builds SDK command and parses output', () => {
+  const cmd = buildLayerFsWorkspaceProbeCommand('main:ws-root')
+  assert.ok(cmd.includes('LAYERFS_HOME=/var/lib/mayfly/storage/layerfs-home'))
+  assert.ok(cmd.includes('node --input-type=module'))
+
+  assert.deepEqual(
+    parseLayerFsWorkspaceProbeOutput('WORKSPACE_DISK_KB=1840\nDECOY_ABSENT\n'),
+    { peakDiskKb: 1840, decoyAbsent: true },
+  )
+  assert.deepEqual(
+    parseLayerFsWorkspaceProbeOutput('WORKSPACE_DISK_KB=64\nDECOY_FOUND\n'),
+    { peakDiskKb: 64, decoyAbsent: false },
+  )
+  assert.deepEqual(
+    parseLayerFsWorkspaceProbeOutput('WORKSPACE_DISK_KB=null\nDECOY_ABSENT\n'),
+    { peakDiskKb: null, decoyAbsent: true },
+  )
+})
+
+test('archiveTaskTrajectory produces strictly valid JSONL even when bash commands reference E2B_API_KEY', t => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'mayfly-bench-jsonl-valid-'))
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
+
+  const sessionsDir = join(tmpDir, 'sessions')
+  const artifactsDir = join(tmpDir, 'artifacts')
+  writeZstdJsonlTrace(sessionsDir, 'ws-q', 'sess-q-1', [
+    { type: 'session', id: 'sess-q-1', createdAt: 3000 },
+    {
+      type: 'tool/call',
+      seq: 1,
+      data: {
+        callId: 'bq1',
+        name: 'bash',
+        arguments: JSON.stringify({ command: 'echo "== E2B_API_KEY =="; if [ -n "${E2B_API_KEY:-}" ]; then echo SET; fi' }),
+      },
+    },
+  ])
+
+  const archived = archiveTaskTrajectory({
+    artifactsDir,
+    track: 'cloud',
+    task: { id: 'polyglot-py-affine-cipher', suite: 'polyglot', language: 'python', title: 'Test', verifyCommand: 'pytest' },
+    passed: true,
+    sessionsDir,
+    sessionIds: ['sess-q-1'],
+    secrets: ['e2b_secret_value_123456'],
+  })
+
+  const raw = readFileSync(archived.sessionFiles[0], 'utf8').trim()
+  const lines = raw.split(/\r?\n/u)
+  assert.equal(lines.length, 2)
+  for (const line of lines) {
+    assert.doesNotThrow(() => JSON.parse(line), `invalid JSONL line: ${line}`)
+  }
 })

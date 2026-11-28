@@ -38,11 +38,15 @@ import {
   CACHE_DIR,
   DEFAULT_PROFILE,
   PROTECTED_SANDBOX_ID,
+  REMOTE_POLYGLOT_JS_DEPS_DIR,
   ROOT,
+  auditSessionTraces,
   collectSecrets,
   createE2bDriver,
+  installPolyglotJsDepsInSandbox,
   redactObject,
   redactText,
+  resolveTaskWorkspaceSubpath,
 } from './common.mjs'
 import { materializeTaskWorkspace } from './fetch-datasets.mjs'
 import {
@@ -864,11 +868,24 @@ export async function runControlTrack({
       dshHome,
       secrets,
     })
-    const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs
+    const jsDepsStart = performance.now()
+    if (tasks.some(t => t.suite === 'polyglot' && t.language === 'javascript')) {
+      await installPolyglotJsDepsInSandbox({
+        driver,
+        instance: controlSandbox,
+        cacheDir,
+        secrets,
+      })
+    }
+    const jsDepsSetupMs = tasks.some(t => t.suite === 'polyglot' && t.language === 'javascript')
+      ? Math.round(performance.now() - jsDepsStart)
+      : 0
+    const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs + jsDepsSetupMs
 
     for (const task of tasks) {
-      const slug = sanitizeTaskSlug(task.id)
-      const remoteWorkDir = `${REMOTE_BENCH_ROOT}/${slug}`
+      const { slug, parentRel, workRel } = resolveTaskWorkspaceSubpath(task)
+      const remoteParentDir = `${REMOTE_BENCH_ROOT}/${parentRel}`
+      const remoteWorkDir = `${REMOTE_BENCH_ROOT}/${workRel}`
       const localStageDir = mkdtempSync(join(tmpdir(), `mayfly-bench-ctrl-${slug}-`))
       const localSessionsDir = mkdtempSync(join(tmpdir(), `mayfly-bench-ctrl-sess-${slug}-`))
       const taskTimeoutMs = task.timeoutMs ?? timeoutMs
@@ -889,7 +906,8 @@ export async function runControlTrack({
           destDir: localStageDir,
         })
 
-        // Upload clean task workspace into /workspace/bench/<task.id> inside Control sandbox.
+        // Upload clean task workspace into /workspace/bench/<slug>[/<exerciseDir>] inside Control sandbox.
+        await execChecked(driver, controlSandbox, `rm -rf "${remoteParentDir}" && mkdir -p "${remoteWorkDir}"`, {}, secrets)
         await uploadDirectoryToSandbox({
           driver,
           instance: controlSandbox,
@@ -898,6 +916,22 @@ export async function runControlTrack({
           exclude: ['.mayfly'],
           secrets,
         })
+
+        if (task?.suite === 'polyglot' && task?.language === 'javascript') {
+          await execChecked(
+            driver,
+            controlSandbox,
+            [
+              `if [ -d "${REMOTE_POLYGLOT_JS_DEPS_DIR}" ] && [ ! -e "${remoteWorkDir}/node_modules" ]; then`,
+              `  ln -sfn "${REMOTE_POLYGLOT_JS_DEPS_DIR}" "${remoteWorkDir}/node_modules"`,
+              `  mkdir -p "${remoteWorkDir}/.git/info"`,
+              `  grep -qxF 'node_modules' "${remoteWorkDir}/.git/info/exclude" 2>/dev/null || echo 'node_modules' >> "${remoteWorkDir}/.git/info/exclude"`,
+              'fi',
+            ].join('\n'),
+            { timeoutMs: 15_000 },
+            secrets,
+          )
+        }
 
         const promptText = buildControlTaskPrompt({
           task,
@@ -968,6 +1002,22 @@ export async function runControlTrack({
           }).catch(() => null)
         }
 
+        // Audit downloaded `.v4.jsonl.zstd` traces (main + subagents) for parity with Track B.
+        const traceAudit = downloadedSessionsDir && capturedSessionId
+          ? auditSessionTraces({
+            sessionsDir: downloadedSessionsDir,
+            mainSessionId: capturedSessionId,
+            sessionIds: [capturedSessionId],
+            startedAtMs: 0,
+            secrets,
+          })
+          : null
+        const useTraceAudit = Boolean(traceAudit && traceAudit.traceCount > 0)
+        const effectiveToolCalls = useTraceAudit ? traceAudit.totalToolCalls : parsed.toolCalls
+        const effectiveToolErrors = useTraceAudit ? traceAudit.toolErrorCount : parsed.toolErrors
+        const effectiveToolCounts = useTraceAudit ? traceAudit.toolCounts : parsed.toolCounts
+        const effectiveSecretLeak = secretLeakDetected || Boolean(traceAudit?.secretLeakDetected)
+
         // Apply official testPatch / hidden tests & execute verifyCommand INSIDE Control sandbox.
         verifyResult = await applyOfficialTestsAndVerifyInSandbox({
           driver,
@@ -979,7 +1029,7 @@ export async function runControlTrack({
           secrets,
         })
 
-        const taskPassed = verifyResult.passed && !secretLeakDetected
+        const taskPassed = verifyResult.passed && !effectiveSecretLeak
 
         // Archive full redacted trajectory for Track A task.
         const trajectory = archiveTaskTrajectory({
@@ -1022,14 +1072,15 @@ export async function runControlTrack({
           doneOk: parsed.doneOk,
           sessionId: parsed.sessionId,
           sandboxId: controlSandbox.id,
-          toolCalls: parsed.toolCalls,
-          toolErrors: parsed.toolErrors,
-          toolErrorCount: parsed.toolErrors,
-          toolCounts: parsed.toolCounts,
-          subagentCount: parsed.subagents.length,
+          toolCalls: effectiveToolCalls,
+          toolErrors: effectiveToolErrors,
+          toolErrorCount: effectiveToolErrors,
+          toolCounts: effectiveToolCounts,
+          subagentCount: useTraceAudit ? traceAudit.subagentSessions.length : parsed.subagents.length,
           subagents: parsed.subagents,
           peakDiskKb: Number.isFinite(peakDiskKb) ? peakDiskKb : null,
-          secretLeakDetected,
+          secretLeakDetected: effectiveSecretLeak,
+          traceAudit: traceAudit ? redactObject(traceAudit, secrets) : null,
           trajectoryDir: trajectory?.traceDir ?? null,
           gitStatusShort,
           gitDiff,
@@ -1123,7 +1174,7 @@ export async function runControlTrack({
         rmSync(localStageDir, { recursive: true, force: true })
         rmSync(localSessionsDir, { recursive: true, force: true })
         await driver.exec(controlSandbox, {
-          command: `rm -rf "${remoteWorkDir}" "/tmp/bench-prompt-${slug}.txt"`,
+          command: `rm -rf "${remoteParentDir}" "/tmp/bench-prompt-${slug}.txt"`,
           timeoutMs: 30_000,
         }).catch(() => undefined)
       }
