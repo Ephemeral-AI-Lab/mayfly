@@ -485,21 +485,65 @@ const LAYERFS_RPC_SCRIPT = [
   '    }',
   '    case "branchFork": result = await lfs.branch.fork(p.projectRef, p.name, p.from ?? "main", p.fromCommit ?? null); break;',
   '    case "branchList": {',
-  '      const listed = await lfs.branch.list(p.projectRef);',
-  '      const branches = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : (Array.isArray(listed?.branches) ? listed.branches : []));',
+  '      const branches = [];',
+  '      let bPos;',
+  '      for (let guard = 0; guard < 200; guard += 1) {',
+  '        const listed = bPos === undefined ? await lfs.branch.list(p.projectRef) : await lfs.branch.list(p.projectRef, { page_pos: bPos });',
+  '        const pageBranches = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : (Array.isArray(listed?.branches) ? listed.branches : []));',
+  '        branches.push(...pageBranches);',
+  '        if (!listed || Array.isArray(listed) || listed.has_more !== true || listed.next_page_pos == null || listed.next_page_pos === bPos) break;',
+  '        bPos = listed.next_page_pos;',
+  '      }',
   '      const commits = p.includeCommits ? {} : undefined;',
   '      if (p.includeCommits) {',
+  '        const listFn = typeof lfs.branch.commits === "function" ? lfs.branch.commits : lfs.commit.list;',
   '        for (const b of branches) {',
   '          const bName = b.name ?? b.branch;',
   '          if (!bName) continue;',
-  '          const cl = typeof lfs.branch.commits === "function" ? await lfs.branch.commits(p.projectRef, bName) : await lfs.commit.list(p.projectRef, bName);',
-  '          commits[bName] = Array.isArray(cl) ? cl : (Array.isArray(cl?.items) ? cl.items : []);',
+  '          const allCommits = [];',
+  '          let cPos;',
+  '          let cPage = 1;',
+  '          for (let guard = 0; guard < 50; guard += 1) {',
+  '            const cOpts = cPos !== undefined ? { page_pos: cPos } : (cPage > 1 ? { page: cPage } : undefined);',
+  '            const cl = cOpts === undefined ? await listFn(p.projectRef, bName) : await listFn(p.projectRef, bName, cOpts);',
+  '            const cItems = Array.isArray(cl) ? cl : (Array.isArray(cl?.items) ? cl.items : []);',
+  '            allCommits.push(...cItems);',
+  '            if (!cl || Array.isArray(cl) || cl.has_more !== true) break;',
+  '            if (cl.next_page_pos != null && cl.next_page_pos !== cPos) { cPos = cl.next_page_pos; }',
+  '            else if (cl.next_page != null && cl.next_page !== cPage) { cPage = cl.next_page; }',
+  '            else { break; }',
+  '          }',
+  '          commits[bName] = allCommits;',
   '        }',
   '      }',
   '      result = { branches, ...(commits ? { commits } : {}) };',
   '      break;',
   '    }',
-  '    case "branchDiff": result = await lfs.branch.diff(p.projectRef, p.from, p.to, p.path ? { path_prefix: p.path } : undefined); break;',
+  '    case "branchDiff": {',
+  '      const allItems = [];',
+  '      let lastPage = null;',
+  '      let cursor;',
+  '      let pagePos;',
+  '      for (let guard = 0; guard < 2000; guard += 1) {',
+  '        const opts = {};',
+  '        if (p.path) opts.path_prefix = p.path;',
+  '        if (cursor !== undefined) opts.cursor = cursor;',
+  '        else if (pagePos !== undefined) opts.page_pos = pagePos;',
+  '        const page = Object.keys(opts).length > 0 ? await lfs.branch.diff(p.projectRef, p.from, p.to, opts) : await lfs.branch.diff(p.projectRef, p.from, p.to);',
+  '        lastPage = page;',
+  '        if (typeof page === "string" || page === null || page === undefined) { result = page; break; }',
+  '        const pageItems = Array.isArray(page.items) ? page.items : (Array.isArray(page.files) ? page.files : []);',
+  '        allItems.push(...pageItems);',
+  '        if (page.has_more !== true) { result = { ...page, items: allItems }; break; }',
+  '        const nextCursor = typeof page.next_cursor === "string" && page.next_cursor.length > 0 ? page.next_cursor : undefined;',
+  '        const nextPos = page.next_page_pos ?? undefined;',
+  '        if (nextCursor !== undefined && nextCursor !== cursor) { cursor = nextCursor; pagePos = undefined; }',
+  '        else if (nextPos !== undefined && nextPos !== pagePos) { pagePos = nextPos; cursor = undefined; }',
+  '        else { result = { ...page, items: allItems }; break; }',
+  '      }',
+  '      if (result === null && lastPage !== null && typeof lastPage === "object") { result = { ...lastPage, items: allItems }; }',
+  '      break;',
+  '    }',
   '    case "branchMerge": result = await lfs.branch.merge(p.projectRef, p.into, p.source, p.target); break;',
   '    case "branchPublish": {',
   '      const opts = {};',
@@ -561,7 +605,19 @@ const LAYERFS_RPC_SCRIPT = [
   '      break;',
   '    }',
   '    case "fileStat": result = await lfs.file.stat(p.projectRef, p.branch, p.filePath); break;',
-  '    case "fileList": result = await lfs.file.list(p.projectRef, p.branch, p.filePath); break;',
+  '    case "fileList": {',
+  '      const allItems = [];',
+  '      let fPos;',
+  '      for (let guard = 0; guard < 2000; guard += 1) {',
+  '        const page = fPos === undefined ? await lfs.file.list(p.projectRef, p.branch, p.filePath) : await lfs.file.list(p.projectRef, p.branch, p.filePath, { page_pos: fPos });',
+  '        const pageItems = Array.isArray(page) ? page : (Array.isArray(page?.items) ? page.items : []);',
+  '        allItems.push(...pageItems);',
+  '        if (!page || Array.isArray(page) || page.has_more !== true || page.next_page_pos == null || page.next_page_pos === fPos) break;',
+  '        fPos = page.next_page_pos;',
+  '      }',
+  '      result = { items: allItems };',
+  '      break;',
+  '    }',
   '    case "fileDelete": result = await lfs.file.rm(p.projectRef, p.branch, p.filePath); break;',
   '    case "fileMove": result = await lfs.file.mv(p.projectRef, p.branch, p.fromPath, p.toPath); break;',
   '    default: { const err = new Error("Unknown action: " + String(payload.action)); err.code = "InvalidInput"; throw err; }',
@@ -818,7 +874,21 @@ export class LayerFsBridge {
       ? rec['items']
       : (Array.isArray(rec['files']) ? rec['files'] : [])
     const files = rawFiles
-      .filter((item): item is Record<string, unknown> => isRecord(item) && typeof item['path'] === 'string' && item['type'] !== 'dir')
+      .filter((item): item is Record<string, unknown> => {
+        if (!isRecord(item) || typeof item['path'] !== 'string' || item['type'] === 'dir') return false
+        const rawStatus = asString(item['kind'] ?? item['status'], 'modified').toLowerCase()
+        if (
+          rawStatus === 'modified'
+          && item['content'] === false
+          && item['metadata'] === false
+          && item['identity'] === true
+        ) {
+          const beforeType = isRecord(item['before']) ? item['before']['type'] : undefined
+          const afterType = isRecord(item['after']) ? item['after']['type'] : undefined
+          if (beforeType === afterType) return false
+        }
+        return true
+      })
       .map(item => {
         const rawStatus = asString(item['kind'] ?? item['status'], 'modified').toLowerCase()
         const status = rawStatus === 'added'

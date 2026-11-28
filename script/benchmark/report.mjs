@@ -358,7 +358,7 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
     '',
     `- **Generated At**: ${generatedAt}`,
     `- **Profile**: \`${String(metadata?.profile ?? 'mayfly-e2b')}\``,
-    `- **Template**: \`${String(metadata?.template ?? 'tpl-5c49a2dd3f984519ac73b4fc')}\``,
+    `- **Template**: \`${String(metadata?.template ?? 'tpl-83f3c19764da489ab82014ad')}\``,
     `- **Suites**: ${escapeCell(Array.isArray(metadata?.suites) ? metadata.suites.join(', ') : String(metadata?.suite ?? 'all'))}`,
     `- **Scenarios**: ${escapeCell(Array.isArray(metadata?.scenarios) ? metadata.scenarios.join(', ') : String(metadata?.scenario ?? 'all'))}`,
     `- **Tracks**: ${escapeCell(String(metadata?.track ?? 'both'))}`,

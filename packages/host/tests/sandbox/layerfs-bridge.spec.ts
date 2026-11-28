@@ -551,4 +551,93 @@ describe('LayerFsBridge', () => {
     const brStr = await bridge.fileRead({ branch: 'main' }, '/d.txt')
     expect(brStr.content).toBe('plain-text')
   })
+
+  it('paginates branchDiff, branchList (+ commits), and fileList across multiple pages and filters inode-only Modified no-ops', async () => {
+    const { execFileSync } = await import('node:child_process')
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+
+    const dir = mkdtempSync(join(tmpdir(), 'mayfly-lfs-pag-'))
+    const sdkPath = join(dir, 'fake-sdk.mjs')
+    writeFileSync(sdkPath, [
+      'export default {',
+      '  async close() {},',
+      '  branch: {',
+      '    async list(_ref, opts) {',
+      '      if (!opts?.page_pos) return { items: [{ name: "main", head: "l0" }], has_more: true, next_page_pos: 1 }',
+      '      return { items: [{ name: "work", head: "c2" }], has_more: false, next_page_pos: null }',
+      '    },',
+      '    async commits(_ref, branch, opts) {',
+      '      if (!opts?.page_pos) return { items: [{ id: branch + "-c2" }], has_more: true, next_page_pos: 1 }',
+      '      return { items: [{ id: branch + "-c1" }], has_more: false, next_page_pos: null }',
+      '    },',
+      '    async diff(_ref, _from, _to, opts) {',
+      '      if (!opts?.cursor && !opts?.page_pos) {',
+      '        return {',
+      '          kind: "ok",',
+      '          items: [',
+      '            { path: "/.git/HEAD", kind: "Modified", type: "file", before: { type: "file", inode: 1 }, after: { type: "file", inode: 2 }, content: false, metadata: false, identity: true },',
+      '            { path: "/src/chmod.sh", kind: "Modified", type: "file", before: { type: "file", inode: 3 }, after: { type: "file", inode: 4 }, content: false, metadata: true, identity: true },',
+      '          ],',
+      '          has_more: true,',
+      '          next_cursor: "/src/chmod.sh",',
+      '          next_page_pos: 2,',
+      '        }',
+      '      }',
+      '      if (opts?.cursor === "/src/chmod.sh") {',
+      '        return {',
+      '          kind: "ok",',
+      '          items: [{ path: "/src/type-change", kind: "Modified", type: "file", before: { type: "symlink", inode: 5 }, after: { type: "file", inode: 6 }, content: false, metadata: false, identity: true }],',
+      '          has_more: true,',
+      '          next_page_pos: 3,',
+      '        }',
+      '      }',
+      '      return {',
+      '        kind: "ok",',
+      '        items: [{ path: "/src/app.mjs", kind: "Modified", type: "file", before: { type: "file", inode: 7 }, after: { type: "file", inode: 7 }, content: true, metadata: true, identity: false }],',
+      '        has_more: false,',
+      '        next_cursor: null,',
+      '        next_page_pos: null,',
+      '      }',
+      '    },',
+      '  },',
+      '  file: {',
+      '    async list(_ref, _branch, _path, opts) {',
+      '      if (!opts?.page_pos) return { items: [{ name: "b.txt", type: "file" }], has_more: true, next_page_pos: 1 }',
+      '      return { items: [{ name: "a.txt", type: "file" }], has_more: false, next_page_pos: null }',
+      '    },',
+      '  },',
+      '}',
+    ].join('\n'), 'utf8')
+
+    try {
+      const realNodeBridge = new LayerFsBridge(
+        async req => {
+          const stdout = execFileSync('sh', ['-c', req.command], {
+            input: req.stdin ?? '',
+            encoding: 'utf8',
+          })
+          return { exitCode: 0, stdout, stderr: '', timedOut: false, aborted: false }
+        },
+        { sdkPath },
+      )
+
+      const bl = await realNodeBridge.branchList(true)
+      expect(bl.branches.map(b => b.name)).toEqual(['main', 'work'])
+      expect(bl.commits?.['work']?.map(c => c.id)).toEqual(['work-c2', 'work-c1'])
+
+      const diff = await realNodeBridge.branchDiff('host-base', 'main')
+      expect(diff.files).toEqual([
+        { path: '/src/chmod.sh', status: 'modified' },
+        { path: '/src/type-change', status: 'modified' },
+        { path: '/src/app.mjs', status: 'modified' },
+      ])
+
+      const fl = await realNodeBridge.fileList({ branch: 'work' }, '/src')
+      expect(fl.map(e => e.name)).toEqual(['a.txt', 'b.txt'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

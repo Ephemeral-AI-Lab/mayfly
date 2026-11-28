@@ -35,6 +35,7 @@ import {
   MAYFLY_CLOUD_PRESET_ID,
   MayflySandboxService,
   emptySandboxStatus,
+  resolveSharedStagingDir,
 } from '../../src/sandbox/service.ts'
 import { BranchPermissionError } from '../../src/sandbox/tools.ts'
 import { SANDBOX_TRANSFER_TOOL_NAMES, SandboxTransferError } from '../../src/sandbox/transfer-tools.ts'
@@ -371,14 +372,24 @@ describe('MayflySandboxService', () => {
     }
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    // Import action uploads workspace archive and copies into real LayerFS workspaceMountPath via outer driver.exec
+    // Import action uploads workspace archive into shared runDir/tmp and extracts inside LayerFS workspaceExec
     const importRes = await service.performAction('sess-1', { sessionId: 'sess-1' as SessionId, action: 'import' }, sig)
     expect(importRes.importedFiles).toBe(2)
     expect(fake.uploads.length).toBe(1)
-    const importCopy = fake.execLog.find(
-      req => req.command.includes('cp -a') && req.env?.['MAYFLY_DEST'] === '/var/lib/layerfs/sbx/workspaces/ws-root',
-    )
-    expect(importCopy).toBeDefined()
+    expect(fake.uploads[0]?.path).toMatch(/^\/var\/lib\/layerfs\/sbx\/tmp\/mayfly-import-.*\.tar\.gz$/u)
+    const wsExecCommands = fake.execLog
+      .filter(req => req.stdin !== undefined)
+      .map(req => JSON.parse(req.stdin!) as { action: string, params: Record<string, unknown> })
+      .filter(p => p.action === 'workspaceExec')
+      .map(p => String(p.params['shellCommand'] ?? ''))
+    expect(wsExecCommands.some(
+      cmd => cmd.includes('tar --no-same-owner --unlink-first -xzf') && cmd.includes("MAYFLY_DEST='/var/lib/layerfs/sbx/workspaces/ws-root'"),
+    )).toBe(true)
+    expect(fake.execLog.some(req => req.env?.['MAYFLY_DEST'] !== undefined)).toBe(false)
+    expect(resolveSharedStagingDir('/var/lib/layerfs/home/machine/native/run/layerfs-abc-main/workspaces/1/'))
+      .toBe('/var/lib/layerfs/home/machine/native/run/layerfs-abc-main/tmp')
+    expect(resolveSharedStagingDir('/workspace')).toBe('/tmp')
+    expect(resolveSharedStagingDir('/workspaces/1')).toBe('/tmp')
 
     // Export preview
     const previewRes = await service.performAction('sess-1', { sessionId: 'sess-1' as SessionId, action: 'export-preview' }, sig)
@@ -1630,14 +1641,7 @@ describe('MayflySandboxService', () => {
     const customDriver: SandboxDriver = {
       ...baseFake.driver,
       async exec(inst, req) {
-        if (
-          failNextExec
-          && (req.command.includes('tar --no-same-owner -xzf') || req.command.includes('cp -a'))
-        ) {
-          failNextExec = false
-          return { exitCode: 1, stdout: '', stderr: 'extract boom', timedOut: false, aborted: false }
-        }
-        if (failHostBaseDiff && req.stdin !== undefined && !req.command.includes('tar -czf')) {
+        if (failHostBaseDiff && req.stdin !== undefined) {
           const parsed = JSON.parse(req.stdin) as { action: string, params: Record<string, unknown> }
           if (parsed.action === 'branchDiff' && parsed.params['from'] === HOST_BASE_BRANCH) {
             return {
@@ -1737,17 +1741,20 @@ describe('MayflySandboxService', () => {
     expect((await ctrl.applyImport(binding, { dryRun: true }, sig)).dryRun).toBe(true)
     expect((await ctrl.applyExport(binding, { dryRun: true }, sig)).dryRun).toBe(true)
 
-    // Workspace import on active branch syncs both current branch and host-base (clearing stale files, never swallowing cp errors)
+    // Workspace import on active branch syncs both current branch and host-base inside workspaceExec (clearing stale files)
     rpcCalls.length = 0
     const wsImport = await ctrl.applyImport(binding, { extraExcludes: ['*.log'] }, sig)
     expect(wsImport).toMatchObject({ dryRun: false, mode: 'workspace', branch: 'work', fileCount: 1, commitId: 'c-commit' })
     expect(rpcCalls.filter(c => c.action === 'workspaceMount' && c.params['branch'] === HOST_BASE_BRANCH)).toHaveLength(1)
     expect(rpcCalls.filter(c => c.action === 'workspaceUnmount')).toHaveLength(1)
-    const outerTransferCmds = baseFake.execLog
-      .filter(req => req.env?.['MAYFLY_DEST'] !== undefined)
-      .map(req => req.command)
-    expect(outerTransferCmds.every(cmd => !cmd.includes('|| true'))).toBe(true)
-    expect(outerTransferCmds.some(cmd => cmd.includes('find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf'))).toBe(true)
+    const wsTransferCmds = rpcCalls
+      .filter(c => c.action === 'workspaceExec')
+      .map(c => String(c.params['shellCommand'] ?? ''))
+      .filter(cmd => cmd.includes('MAYFLY_DEST='))
+    expect(wsTransferCmds.length).toBeGreaterThanOrEqual(2)
+    expect(wsTransferCmds.every(cmd => cmd.includes('tar --no-same-owner --unlink-first -xzf'))).toBe(true)
+    expect(wsTransferCmds.some(cmd => cmd.includes('find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf'))).toBe(true)
+    expect(baseFake.execLog.some(req => req.env?.['MAYFLY_DEST'] !== undefined)).toBe(false)
 
     // Non-active branch import mounts & unmounts feat-1 and NEVER mutates shared host-base
     rpcCalls.length = 0
@@ -1771,7 +1778,9 @@ describe('MayflySandboxService', () => {
     const pathsImportSubdir = await ctrl.applyImport(binding, { paths: ['src/app.ts'], targetDir: 'sub-dest' }, sig)
     expect(pathsImportSubdir).toMatchObject({ mode: 'paths', targetDir: 'sub-dest' })
     expect(rpcCalls.some(c => c.action === 'workspaceMount' && c.params['branch'] === HOST_BASE_BRANCH)).toBe(true)
-    expect(baseFake.execLog.some(req => (req.env?.['MAYFLY_DEST'] ?? '').includes('sub-dest'))).toBe(true)
+    expect(rpcCalls.some(
+      c => c.action === 'workspaceExec' && String(c.params['shellCommand'] ?? '').includes('sub-dest'),
+    )).toBe(true)
 
     // Targeted paths import on non-active branch ('feat-1') does NOT mutate host-base
     rpcCalls.length = 0
@@ -1825,9 +1834,14 @@ describe('MayflySandboxService', () => {
     expect(tarExported.counts).toEqual({ total: 2, added: 2, modified: 0, deleted: 0, conflicts: 0, unchanged: 0 })
     expect((await stat(path.join(hostRoot, 'tar-out', 'bin', 'cli.sh'))).mode & 0o777).toBe(0o755)
     expect(await readFile(path.join(hostRoot, 'tar-out', 'src-out.ts'), 'utf8')).toBe('export const out = true\n')
-    const tarCall = baseFake.execLog.findLast(req => req.command.includes('tar -czf'))
-    expect(tarCall?.command).toContain('--null --no-recursion -T -')
-    expect(tarCall?.stdin).toBe('bin/cli.sh\0src-out.ts')
+    const tarCall = rpcCalls.findLast(
+      c => c.action === 'workspaceExec' && String(c.params['shellCommand'] ?? '').includes('tar -czf'),
+    )
+    const tarShell = String(tarCall?.params['shellCommand'] ?? '')
+    expect(tarShell).toContain('--ignore-failed-read --null --no-recursion -T -')
+    const tarStdinMatch = /printf '%s' '([^']+)' \| base64 -d/u.exec(tarShell)
+    expect(tarStdinMatch?.[1] ? Buffer.from(tarStdinMatch[1], 'base64').toString('utf8') : '').toBe('bin/cli.sh\0src-out.ts')
+    expect(baseFake.execLog.some(req => req.command.includes('tar -czf'))).toBe(false)
     returnRealTar = false
 
     // Paths mode export: skips whole-repo dirty check, expands dirs, computes overwriteCount, reads from non-active branch, maps errors
@@ -1994,10 +2008,6 @@ describe('MayflySandboxService', () => {
     const edgeDriver: SandboxDriver = {
       ...edgeBase.driver,
       async exec(inst, req) {
-        if (req.command.includes('tar -czf')) {
-          if (tarMode === 'aborted') return { exitCode: null, stdout: '', stderr: '', timedOut: false, aborted: true }
-          if (tarMode === 'timedOut') return { exitCode: null, stdout: '', stderr: '', timedOut: true, aborted: false }
-        }
         if (req.command === 'rm -f "$MAYFLY_ARCHIVE_PATH"') {
           cleanupRmCount += 1
           expect(req.signal).toBeUndefined()
@@ -2141,59 +2151,14 @@ describe('MayflySandboxService', () => {
           listCleanupRmCount += 1
           return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
         }
-        if (req.command.includes('tar -czf')) {
-          tarInvokedCount += 1
-          const archivePath = req.env?.['MAYFLY_ARCHIVE_PATH']
-          const mountPath = req.env?.['MAYFLY_MOUNT_PATH'] ?? ''
-          const listPath = req.env?.['MAYFLY_LIST_PATH']
-          const matchedMount = [...mountToBranch.values()].find(
-            m => mountPath === m.mountPath || mountPath.startsWith(`${m.mountPath}/`),
-          )
-          const branchFiles = branches.get(matchedMount?.branch ?? 'work') ?? new Map<string, Uint8Array>()
-          let rawList = req.stdin
-          if (listPath !== undefined) {
-            tarListFileUsed = true
-            const listBytes = uploadedArchives.get(listPath)
-            rawList = listBytes === undefined ? '' : Buffer.from(listBytes).toString('utf8')
-          }
-          if (archivePath !== undefined && rawList !== undefined) {
-            const relList = rawList.split('\0').filter(Boolean)
-            const stage = await makeTempDir()
-            const existingRels: string[] = []
-            for (const rel of relList) {
-              const bytes = branchFiles.get(rel)
-              if (bytes !== undefined) {
-                const dst = path.join(stage, rel)
-                await mkdir(path.dirname(dst), { recursive: true })
-                await writeFile(dst, bytes)
-                existingRels.push(rel)
-              }
-            }
-            const tgz = await createImportTarGz(stage, existingRels)
-            uploadedArchives.set(archivePath, tgz)
-          }
-          return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
+        if (
+          req.command.includes('tar -czf')
+          || req.command.includes('tar --no-same-owner')
+          || req.command.includes('cp -a')
+        ) {
+          throw new Error(`Workspace mount transfer command must run via bridge.workspaceExec, not outer driver.exec: ${req.command}`)
         }
-        if (req.command.includes('tar --no-same-owner -xzf')) {
-          const destPath = req.env?.['MAYFLY_DEST'] ?? ''
-          const archivePath = req.env?.['MAYFLY_ARCHIVE']
-          const matchedMount = [...mountToBranch.values()].find(
-            m => destPath === m.mountPath || destPath.startsWith(`${m.mountPath}/`),
-          )
-          const branchFiles = branches.get(matchedMount?.branch ?? 'work') ?? new Map<string, Uint8Array>()
-          if (req.command.includes('find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf')) {
-            branchFiles.clear()
-          }
-          const arch = archivePath === undefined ? undefined : uploadedArchives.get(archivePath)
-          if (arch !== undefined) {
-            const entries = await extractTarGzEntries(arch)
-            for (const entry of entries) {
-              branchFiles.set(entry.path, entry.content)
-            }
-          }
-          return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
-        }
-        if (req.command.includes('chmod 0700') || req.command.includes('tar -xzf') || req.command.includes('cp -a') || req.command.startsWith('rm -f')) {
+        if (req.command.includes('chmod 0700') || req.command.startsWith('rm -f')) {
           return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
         }
         if (req.stdin === undefined) {
@@ -2358,8 +2323,8 @@ describe('MayflySandboxService', () => {
             }
             if (cmd.includes('tar -czf')) {
               tarInvokedCount += 1
-              const archiveMatch = /'(\/tmp\/[^']+\.tar\.gz)'/u.exec(cmd)
-              const listMatch = /'(\/tmp\/[^']+\.lst)'/u.exec(cmd)
+              const archiveMatch = /MAYFLY_ARCHIVE_PATH='([^']+\.tar\.gz)'/u.exec(cmd)
+              const listMatch = /MAYFLY_LIST_PATH='([^']+\.lst)'/u.exec(cmd)
               let rawList = extractStdinText(cmd)
               if (listMatch?.[1] !== undefined) {
                 tarListFileUsed = true
@@ -2384,11 +2349,11 @@ describe('MayflySandboxService', () => {
               }
               return okRpc({ exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false })
             }
-            if (cmd.includes('tar -xzf')) {
-              if (cmd.includes('find "$2" -mindepth 1 -maxdepth 1 -exec rm -rf')) {
-                branchFiles.clear()
-              }
-              const archPathMatch = /'([^']*\.tar\.gz)'/u.exec(cmd)
+            if (cmd.includes('find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf')) {
+              branchFiles.clear()
+            }
+            if (cmd.includes('-xzf "$MAYFLY_ARCHIVE"')) {
+              const archPathMatch = /MAYFLY_ARCHIVE='([^']+\.tar\.gz)'/u.exec(cmd)
               const arch = archPathMatch?.[1] ? uploadedArchives.get(archPathMatch[1]) : undefined
               if (arch !== undefined) {
                 const entries = await extractTarGzEntries(arch)
@@ -3048,7 +3013,7 @@ describe('MayflySandboxService', () => {
                 ok: false,
                 error: {
                   code: 'INTERNAL',
-                  message: 'Sandbox work already has a Workspace named ws-root: pick another name, or unmount `work:ws-root` first',
+                  message: 'Sandbox main already has a Workspace named ws-root: pick another name, or unmount `main:ws-root` first',
                 },
               })}\n`,
               stderr: '',
@@ -3057,6 +3022,7 @@ describe('MayflySandboxService', () => {
             }
           }
           if (parsed.action === 'workspaceExec' && parsed.params['shellCommand'] === 'pwd') {
+            expect(parsed.params['workspaceKey']).toBe('main:ws-root')
             if (pwdMode === 'fail') {
               return {
                 exitCode: 0,

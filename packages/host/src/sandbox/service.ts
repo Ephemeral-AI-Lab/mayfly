@@ -9,6 +9,7 @@
  */
 
 import { realpath } from 'node:fs/promises'
+import path from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
@@ -62,7 +63,6 @@ import {
   createImportTarGz,
   extractTarGzEntries,
   formatCombinedPatch,
-  importWorkspaceToSandbox,
   isBinaryBytes,
   isWorkspaceMetadataPath,
   normalizeConflictPolicy,
@@ -496,6 +496,27 @@ function makeTempTag(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
 }
 
+/**
+ * Resolve a staging directory visible to BOTH the sandbox root mount namespace
+ * (`driver.uploadBytes`/`driver.downloadBytes`/`driver.exec`) and LayerFS 2.0's
+ * private workspace container namespace (`bridge.workspaceExec`).
+ *
+ * LayerFS `native` containers bind-mount `<runDir>` (grandparent of
+ * `<runDir>/workspaces/<N>`) at the exact same path and expose `<runDir>/tmp`
+ * (`1777`) to both namespaces, whereas `/tmp` is an isolated `tmpfs`.
+ */
+export function resolveSharedStagingDir(mountPath: string): string {
+  const normalized = mountPath.replace(/\/+$/u, '')
+  const workspacesDir = path.posix.dirname(normalized)
+  if (path.posix.basename(workspacesDir) === 'workspaces') {
+    const runDir = path.posix.dirname(workspacesDir)
+    if (runDir !== '' && runDir !== '/') {
+      return `${runDir}/tmp`
+    }
+  }
+  return '/tmp'
+}
+
 async function ensureBranchForked(
   bridge: LayerFsBridge,
   branch: string,
@@ -511,14 +532,13 @@ async function ensureBranchForked(
 
 async function resolveMountedWorkspacePath(
   bridge: LayerFsBridge,
-  branch: string,
   workspaceName: string,
   signal: AbortSignal,
   fallbackMountPath: string,
 ): Promise<string> {
   if (fallbackMountPath !== DEFAULT_SANDBOX_ROOT) return fallbackMountPath
   try {
-    const res = await bridge.workspaceExec(`${branch}:${workspaceName}`, 'pwd', { signal })
+    const res = await bridge.workspaceExec(`${bridge.sandboxName}:${workspaceName}`, 'pwd', { signal })
     const pwd = res.stdout.trim()
     if (res.exitCode === 0 && pwd.startsWith('/')) return pwd
   } catch {
@@ -540,7 +560,7 @@ async function ensureBranchAndMount(
     return mounted.mountPath || fallbackMountPath
   } catch (error) {
     if (isAlreadyExistsError(error)) {
-      return await resolveMountedWorkspacePath(bridge, branch, workspaceName, signal, fallbackMountPath)
+      return await resolveMountedWorkspacePath(bridge, workspaceName, signal, fallbackMountPath)
     }
     throw error
   }
@@ -864,7 +884,6 @@ export class MayflySandboxService extends Service {
               }
               entryRef.workspaceMountPath = await resolveMountedWorkspacePath(
                 directBridge,
-                entryRef.currentBranch,
                 workspaceName,
                 signal,
                 entryRef.workspaceMountPath,
@@ -1724,31 +1743,38 @@ export class MayflySandboxService extends Service {
     relPaths: readonly string[],
     remoteArchivePath: string,
     signal: AbortSignal,
+    stagingDir: string = resolveSharedStagingDir(mount.mountPath),
   ): Promise<SandboxExecResult> {
     const nulList = relPaths.join('\0')
     if (Buffer.byteLength(nulList, 'utf8') <= MAX_WORKSPACE_STDIN_BYTES) {
-      return entry.driver.exec(instance, {
-        command: 'tar -czf "$MAYFLY_ARCHIVE_PATH" -C "$MAYFLY_MOUNT_PATH" --ignore-failed-read --null --no-recursion -T -',
-        env: {
-          MAYFLY_ARCHIVE_PATH: remoteArchivePath,
-          MAYFLY_MOUNT_PATH: mount.mountPath,
+      return entry.bridge.workspaceExec(
+        mount.workspaceKey,
+        ['sh', '-c', 'tar -czf "$MAYFLY_ARCHIVE_PATH" -C "$MAYFLY_MOUNT_PATH" --ignore-failed-read --null --no-recursion -T -'],
+        {
+          env: {
+            MAYFLY_ARCHIVE_PATH: remoteArchivePath,
+            MAYFLY_MOUNT_PATH: mount.mountPath,
+          },
+          stdin: nulList,
+          signal,
         },
-        stdin: nulList,
-        signal,
-      })
+      )
     }
-    const remoteListPath = `/tmp/${makeTempTag('mayfly-tar-list')}.lst`
+    const remoteListPath = `${stagingDir}/${makeTempTag('mayfly-tar-list')}.lst`
     await entry.driver.uploadBytes(instance, remoteListPath, Buffer.from(nulList, 'utf8'), signal)
     try {
-      return await entry.driver.exec(instance, {
-        command: 'tar -czf "$MAYFLY_ARCHIVE_PATH" -C "$MAYFLY_MOUNT_PATH" --ignore-failed-read --null --no-recursion -T "$MAYFLY_LIST_PATH"',
-        env: {
-          MAYFLY_ARCHIVE_PATH: remoteArchivePath,
-          MAYFLY_MOUNT_PATH: mount.mountPath,
-          MAYFLY_LIST_PATH: remoteListPath,
+      return await entry.bridge.workspaceExec(
+        mount.workspaceKey,
+        ['sh', '-c', 'tar -czf "$MAYFLY_ARCHIVE_PATH" -C "$MAYFLY_MOUNT_PATH" --ignore-failed-read --null --no-recursion -T "$MAYFLY_LIST_PATH"'],
+        {
+          env: {
+            MAYFLY_ARCHIVE_PATH: remoteArchivePath,
+            MAYFLY_MOUNT_PATH: mount.mountPath,
+            MAYFLY_LIST_PATH: remoteListPath,
+          },
+          signal,
         },
-        signal,
-      })
+      )
     } finally {
       await entry.driver.exec(instance, {
         command: 'rm -f "$MAYFLY_LIST_PATH"',
@@ -1776,8 +1802,9 @@ export class MayflySandboxService extends Service {
       && targetBranch !== HOST_BASE_BRANCH
 
     if (canBatchTar) {
-      const remoteArchivePath = `/tmp/${makeTempTag('mayfly-export')}.tar.gz`
       const mount = await this.resolveWorkspaceMountForBranch(entry, targetBranch, signal)
+      const stagingDir = resolveSharedStagingDir(mount.mountPath)
+      const remoteArchivePath = `${stagingDir}/${makeTempTag('mayfly-export')}.tar.gz`
       try {
         // Pre-validate every ancestor and leaf inside the sandbox before invoking tar so symlinks cannot be followed.
         const checkChunks = chunkPathsByUtf8Budget(uniquePaths)
@@ -1812,7 +1839,7 @@ export class MayflySandboxService extends Service {
 
         const tarPaths = uniquePaths.filter(p => !oversized.has(p))
         if (tarPaths.length > 0) {
-          const tarExec = await this.runTarCreateFromMount(entry, instance, mount, tarPaths, remoteArchivePath, signal)
+          const tarExec = await this.runTarCreateFromMount(entry, instance, mount, tarPaths, remoteArchivePath, signal, stagingDir)
           if (tarExec.aborted) {
             throw new SandboxImportExportError('ABORTED', 'Batch export archive creation aborted')
           }
@@ -2215,7 +2242,8 @@ export class MayflySandboxService extends Service {
     cleanTargetDir: string | undefined,
     signal: AbortSignal,
   ): Promise<void> {
-    const remoteArchivePath = `/tmp/${makeTempTag('mayfly-hb-sync')}.tar.gz`
+    const stagingDir = resolveSharedStagingDir(targetMount.mountPath)
+    const remoteArchivePath = `${stagingDir}/${makeTempTag('mayfly-hb-sync')}.tar.gz`
     const sourceRoot = cleanTargetDir === undefined
       ? targetMount.mountPath
       : `${targetMount.mountPath}/${cleanTargetDir}`
@@ -2227,29 +2255,10 @@ export class MayflySandboxService extends Service {
         selectionFiles,
         remoteArchivePath,
         signal,
+        stagingDir,
       )
       assertWorkspaceExecSucceeded(tarExec, `Stage host-base mirror from "${sourceRoot}"`)
-
-      await ensureBranchForked(entry.bridge, HOST_BASE_BRANCH, 'main', signal)
-      const mounted = await entry.bridge.workspaceMount(HOST_BASE_BRANCH, makeTempTag('ws-host-base'), signal)
-      try {
-        const destPath = cleanTargetDir === undefined
-          ? mounted.mountPath
-          : `${mounted.mountPath}/${cleanTargetDir}`
-        const syncCmd = 'mkdir -p "$MAYFLY_DEST" && find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && tar --no-same-owner -xzf "$MAYFLY_ARCHIVE" -C "$MAYFLY_DEST"'
-        const syncRes = await entry.driver.exec(instance, {
-          command: syncCmd,
-          env: {
-            MAYFLY_ARCHIVE: remoteArchivePath,
-            MAYFLY_DEST: destPath,
-          },
-          signal,
-        })
-        assertWorkspaceExecSucceeded(syncRes, `Sync host-base baseline at "${destPath}"`)
-        await entry.bridge.workspaceCommit(mounted.workspaceKey, 'mayfly: sync host-base after workspace import', signal)
-      } finally {
-        await entry.bridge.workspaceUnmount(mounted.workspaceKey).catch(ignoreRejection)
-      }
+      await this.syncHostBaseFromArchive(entry, remoteArchivePath, cleanTargetDir, signal, { pruneExisting: true })
     } finally {
       await entry.driver.exec(instance, {
         command: 'rm -f "$MAYFLY_ARCHIVE_PATH"',
@@ -2341,15 +2350,6 @@ export class MayflySandboxService extends Service {
 
       // Empty local workspace in workspace mode still initializes targetDir and clears host-base.
       if (plan.mode === 'workspace' && plan.selectionFiles.length === 0) {
-        const imported = await importWorkspaceToSandbox(entry.hostRoot, {
-          uploadBytes: (remotePath, bytes, s) => entry.driver.uploadBytes(instance, remotePath, bytes, s),
-          exec: req => entry.driver.exec(instance, req),
-          seedDir: DEFAULT_SEED_DIR,
-          ...(request.extraExcludes === undefined ? {} : { extraExcludes: request.extraExcludes }),
-          signal,
-        })
-        await entry.bridge.ensureInitialized(DEFAULT_SEED_DIR, signal)
-
         const targetMount = await this.resolveWorkspaceMountForBranch(entry, plan.targetBranch, signal)
         let commitId: string | null = null
         try {
@@ -2370,7 +2370,7 @@ export class MayflySandboxService extends Service {
         }
 
         if (shouldSyncHostBase) {
-          await this.syncHostBaseFromSeedDir(entry, instance, 0, plan.cleanTargetDir, signal)
+          await this.clearHostBaseDir(entry, plan.cleanTargetDir, signal)
         }
 
         return {
@@ -2380,14 +2380,14 @@ export class MayflySandboxService extends Service {
           hostRoot: entry.hostRoot,
           targetDir: plan.cleanTargetDir ?? null,
           fileCount: 0,
-          archiveBytes: imported.archiveBytes,
+          archiveBytes: 0,
           unchangedCount: 0,
           conflictCount: 0,
           conflicts: [],
           files: [],
           fileDetails: [],
           truncated: false,
-          excludedSecretsCount: imported.excludedSecretsCount,
+          excludedSecretsCount: plan.excludedSecretsCount,
           skipped: [],
           patch: '',
           commitId,
@@ -2434,89 +2434,35 @@ export class MayflySandboxService extends Service {
       const cappedFiles = capTransferFiles(filesToUpload)
       const cappedDetails = capTransferFiles(appliedDetails)
 
-      // Full workspace seed path when every selected file is being uploaded.
-      if (plan.mode === 'workspace' && plan.unchangedCount === 0 && skipped.length === 0) {
-        const imported = await importWorkspaceToSandbox(entry.hostRoot, {
-          uploadBytes: (remotePath, bytes, s) => entry.driver.uploadBytes(instance, remotePath, bytes, s),
-          exec: req => entry.driver.exec(instance, req),
-          seedDir: DEFAULT_SEED_DIR,
-          ...(request.extraExcludes === undefined ? {} : { extraExcludes: request.extraExcludes }),
-          signal,
-        })
-        await entry.bridge.ensureInitialized(DEFAULT_SEED_DIR, signal)
-
-        const targetMount = await this.resolveWorkspaceMountForBranch(entry, plan.targetBranch, signal)
-        let commitId: string | null = null
-        try {
-          await entry.bridge.workspaceCommit(targetMount.workspaceKey, 'mayfly: pre-import checkpoint', signal)
-          const destPath = plan.cleanTargetDir === undefined
-            ? targetMount.mountPath
-            : `${targetMount.mountPath}/${plan.cleanTargetDir}`
-          const copyCmd = plan.cleanTargetDir === undefined
-            ? 'cp -a "$MAYFLY_SRC"/. "$MAYFLY_DEST"/'
-            : 'mkdir -p "$MAYFLY_DEST" && cp -a "$MAYFLY_SRC"/. "$MAYFLY_DEST"/'
-          const copyRes = await entry.driver.exec(instance, {
-            command: copyCmd,
-            env: {
-              MAYFLY_SRC: DEFAULT_SEED_DIR,
-              MAYFLY_DEST: destPath,
-            },
-            signal,
-          })
-          assertWorkspaceExecSucceeded(copyRes, `Copy imported workspace into "${destPath}"`)
-          const commit = await entry.bridge.workspaceCommit(targetMount.workspaceKey, 'mayfly: import local workspace', signal)
-          commitId = commit?.id ?? null
-        } finally {
-          await targetMount.release()
-        }
-
-        if (shouldSyncHostBase) {
-          await this.syncHostBaseFromSeedDir(entry, instance, imported.fileCount, plan.cleanTargetDir, signal)
-        }
-
-        return {
-          dryRun: false,
-          mode: plan.mode,
-          branch: plan.targetBranch,
-          hostRoot: entry.hostRoot,
-          targetDir: plan.cleanTargetDir ?? null,
-          fileCount: imported.fileCount,
-          archiveBytes: imported.archiveBytes,
-          unchangedCount: 0,
-          conflictCount: plan.allConflicts.length,
-          conflicts: cappedConflicts.files,
-          files: cappedFiles.files,
-          fileDetails: cappedDetails.files,
-          truncated: cappedFiles.truncated,
-          excludedSecretsCount: imported.excludedSecretsCount,
-          skipped: [],
-          patch: appliedPatch,
-          commitId,
-        }
-      }
-
-      // Incremental archive upload (paths mode, or workspace re-import with unchanged/skipped files).
+      // Unified archive upload into the shared LayerFS runDir staging tmp so
+      // extraction runs inside the LayerFS private mount namespace (`workspaceExec`).
       const archive = await createImportTarGz(entry.hostRoot, filesToUpload, signal)
-      const remoteArchivePath = `/tmp/${makeTempTag('mayfly-import')}.tar.gz`
-      await entry.driver.uploadBytes(instance, remoteArchivePath, archive, signal)
+      const targetMount = await this.resolveWorkspaceMountForBranch(entry, plan.targetBranch, signal)
+      const stagingDir = resolveSharedStagingDir(targetMount.mountPath)
+      const remoteArchivePath = `${stagingDir}/${makeTempTag('mayfly-import')}.tar.gz`
+      let uploaded = false
 
       let commitId: string | null = null
       try {
-        const targetMount = await this.resolveWorkspaceMountForBranch(entry, plan.targetBranch, signal)
         try {
+          await entry.driver.uploadBytes(instance, remoteArchivePath, archive, signal)
+          uploaded = true
           await entry.bridge.workspaceCommit(targetMount.workspaceKey, 'mayfly: pre-import checkpoint', signal)
           const destPath = plan.cleanTargetDir === undefined
             ? targetMount.mountPath
             : `${targetMount.mountPath}/${plan.cleanTargetDir}`
-          const extractRes = await entry.driver.exec(instance, {
-            command: 'mkdir -p "$MAYFLY_DEST" && tar --no-same-owner -xzf "$MAYFLY_ARCHIVE" -C "$MAYFLY_DEST"',
-            env: {
-              MAYFLY_ARCHIVE: remoteArchivePath,
-              MAYFLY_DEST: destPath,
+          const extractRes = await entry.bridge.workspaceExec(
+            targetMount.workspaceKey,
+            ['sh', '-c', 'mkdir -p "$MAYFLY_DEST" && tar --no-same-owner --unlink-first -xzf "$MAYFLY_ARCHIVE" -C "$MAYFLY_DEST"'],
+            {
+              env: {
+                MAYFLY_ARCHIVE: remoteArchivePath,
+                MAYFLY_DEST: destPath,
+              },
+              signal,
             },
-            signal,
-          })
-          assertWorkspaceExecSucceeded(extractRes, `Extract targeted import archive into "${destPath}"`)
+          )
+          assertWorkspaceExecSucceeded(extractRes, `Extract import archive into "${destPath}"`)
           const commit = await entry.bridge.workspaceCommit(
             targetMount.workspaceKey,
             plan.mode === 'workspace' ? 'mayfly: import local workspace' : 'mayfly: import selected paths',
@@ -2524,22 +2470,26 @@ export class MayflySandboxService extends Service {
           )
           commitId = commit?.id ?? null
 
-          if (shouldSyncHostBase && plan.mode === 'workspace' && skipped.length === 0) {
+          if (shouldSyncHostBase && plan.mode === 'workspace' && skipped.length === 0 && plan.unchangedCount > 0) {
             await this.syncHostBaseFromTargetWorkspace(entry, instance, targetMount, plan.selectionFiles, plan.cleanTargetDir, signal)
           }
         } finally {
           await targetMount.release()
         }
 
-        if (shouldSyncHostBase && (plan.mode !== 'workspace' || skipped.length > 0)) {
-          await this.syncHostBaseFromArchive(entry, instance, remoteArchivePath, plan.cleanTargetDir, signal)
+        if (shouldSyncHostBase && plan.mode === 'workspace' && skipped.length === 0 && plan.unchangedCount === 0) {
+          await this.syncHostBaseFromArchive(entry, remoteArchivePath, plan.cleanTargetDir, signal, { pruneExisting: true })
+        } else if (shouldSyncHostBase && (plan.mode !== 'workspace' || skipped.length > 0)) {
+          await this.syncHostBaseFromArchive(entry, remoteArchivePath, plan.cleanTargetDir, signal, { pruneExisting: false })
         }
       } finally {
-        await entry.driver.exec(instance, {
-          command: 'rm -f "$MAYFLY_ARCHIVE_PATH"',
-          env: { MAYFLY_ARCHIVE_PATH: remoteArchivePath },
-          timeoutMs: CLEANUP_EXEC_TIMEOUT_MS,
-        }).catch(ignoreRejection)
+        if (uploaded) {
+          await entry.driver.exec(instance, {
+            command: 'rm -f "$MAYFLY_ARCHIVE_PATH"',
+            env: { MAYFLY_ARCHIVE_PATH: remoteArchivePath },
+            timeoutMs: CLEANUP_EXEC_TIMEOUT_MS,
+          }).catch(ignoreRejection)
+        }
       }
 
       return {
@@ -2566,10 +2516,8 @@ export class MayflySandboxService extends Service {
     }
   }
 
-  private async syncHostBaseFromSeedDir(
+  private async clearHostBaseDir(
     entry: ManagedSandboxSession,
-    instance: SandboxInstance,
-    fileCount: number,
     cleanTargetDir: string | undefined,
     signal: AbortSignal,
   ): Promise<void> {
@@ -2579,18 +2527,16 @@ export class MayflySandboxService extends Service {
       const destPath = cleanTargetDir === undefined
         ? mounted.mountPath
         : `${mounted.mountPath}/${cleanTargetDir}`
-      const syncCmd = fileCount > 0
-        ? 'mkdir -p "$MAYFLY_DEST" && find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && cp -a "$MAYFLY_SRC"/. "$MAYFLY_DEST"/'
-        : 'mkdir -p "$MAYFLY_DEST" && find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'
-      const syncRes = await entry.driver.exec(instance, {
-        command: syncCmd,
-        env: {
-          MAYFLY_SRC: DEFAULT_SEED_DIR,
-          MAYFLY_DEST: destPath,
+      const clearCmd = 'mkdir -p "$MAYFLY_DEST" && (chmod -R u+w "$MAYFLY_DEST" 2>/dev/null || true) && find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'
+      const clearRes = await entry.bridge.workspaceExec(
+        mounted.workspaceKey,
+        ['sh', '-c', clearCmd],
+        {
+          env: { MAYFLY_DEST: destPath },
+          signal,
         },
-        signal,
-      })
-      assertWorkspaceExecSucceeded(syncRes, `Sync host-base baseline at "${destPath}"`)
+      )
+      assertWorkspaceExecSucceeded(clearRes, `Clear host-base baseline at "${destPath}"`)
       await entry.bridge.workspaceCommit(mounted.workspaceKey, 'mayfly: sync host-base after workspace import', signal)
     } finally {
       await entry.bridge.workspaceUnmount(mounted.workspaceKey).catch(ignoreRejection)
@@ -2599,7 +2545,6 @@ export class MayflySandboxService extends Service {
 
   private async syncHostBaseFromArchive(
     entry: ManagedSandboxSession,
-    instance: SandboxInstance,
     remoteArchivePath: string,
     cleanTargetDir: string | undefined,
     signal: AbortSignal,
@@ -2612,16 +2557,19 @@ export class MayflySandboxService extends Service {
         ? mounted.mountPath
         : `${mounted.mountPath}/${cleanTargetDir}`
       const extractCmd = options.pruneExisting === true
-        ? 'mkdir -p "$MAYFLY_DEST" && find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && tar --no-same-owner -xzf "$MAYFLY_ARCHIVE" -C "$MAYFLY_DEST"'
-        : 'mkdir -p "$MAYFLY_DEST" && tar --no-same-owner -xzf "$MAYFLY_ARCHIVE" -C "$MAYFLY_DEST"'
-      const extractRes = await entry.driver.exec(instance, {
-        command: extractCmd,
-        env: {
-          MAYFLY_ARCHIVE: remoteArchivePath,
-          MAYFLY_DEST: destPath,
+        ? 'mkdir -p "$MAYFLY_DEST" && (chmod -R u+w "$MAYFLY_DEST" 2>/dev/null || true) && find "$MAYFLY_DEST" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && tar --no-same-owner --unlink-first -xzf "$MAYFLY_ARCHIVE" -C "$MAYFLY_DEST"'
+        : 'mkdir -p "$MAYFLY_DEST" && tar --no-same-owner --unlink-first -xzf "$MAYFLY_ARCHIVE" -C "$MAYFLY_DEST"'
+      const extractRes = await entry.bridge.workspaceExec(
+        mounted.workspaceKey,
+        ['sh', '-c', extractCmd],
+        {
+          env: {
+            MAYFLY_ARCHIVE: remoteArchivePath,
+            MAYFLY_DEST: destPath,
+          },
+          signal,
         },
-        signal,
-      })
+      )
       assertWorkspaceExecSucceeded(extractRes, `Sync host-base import at "${destPath}"`)
       const commitMsg = options.pruneExisting === true
         ? 'mayfly: sync host-base after workspace import'

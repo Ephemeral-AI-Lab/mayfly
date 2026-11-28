@@ -20,7 +20,7 @@ export const CACHE_DIR = resolve(ROOT, '.artifacts/benchmarks/cache')
 export const PROTECTED_SANDBOX_ID = 'c77696cefa664bff9693406db109404a'
 export const DEFAULT_E2B_API_URL = 'http://127.0.0.1:30030'
 export const DEFAULT_E2B_SANDBOX_URL = 'http://127.0.0.1:30080'
-export const DEFAULT_TEMPLATE = 'tpl-5c49a2dd3f984519ac73b4fc'
+export const DEFAULT_TEMPLATE = 'tpl-83f3c19764da489ab82014ad'
 export const DEFAULT_PROFILE = 'mayfly-e2b'
 
 const HOST_READY_TIMEOUT_MS = 90_000
