@@ -200,9 +200,9 @@
       "source": "harbor-framework/terminal-bench@e21f92c3de3a89eddbfa3b515a2497dc655c044e",
       "taskDir": "tasks/cargo-flight-dispatch",
       "scenarios": [1, 2],
-      "promptTemplate": "Complete the official Terminal-Bench 2.0 task in this workspace (files corresponding to `/app/` live in the current working directory; do not modify `data/*.json`).\n\n{{INSTRUCTIONS}}",
-      "verifyCommand": "mkdir -p /output && ln -sfn \"$PWD\" /app && python3 /app/dispatch.py --output /output/flight_plan.json && (command -v pytest >/dev/null 2>&1 && PYTHONPATH=/tests pytest -q /tests/test_outputs.py || uv run --with pytest --with harbor-rewardkit pytest -q /tests/test_outputs.py)",
-      "timeoutMs": 420000
+      "promptTemplate": "Complete the official Terminal-Bench 2.0 task in this workspace (files corresponding to `/app/` live in the current working directory; do not modify `data/*.json`). Do NOT use `web_search` or `web_fetch`; work strictly offline from the local workspace files, avoid spawning unnecessary extra review subagents, and ensure all edits, tests, and required publish/export steps complete cleanly.\n\n{{INSTRUCTIONS}}",
+      "verifyCommand": "rm -rf /app /output && mkdir -p /app /output && cp -a \"$PWD/.\" /app && chown -R 0:0 /app && python3 /app/dispatch.py --output /output/flight_plan.json && (command -v pytest >/dev/null 2>&1 && PYTHONPATH=/tests pytest -q /tests/test_outputs.py || uv run --with pytest --with harbor-rewardkit pytest -q /tests/test_outputs.py)",
+      "timeoutMs": 660000
     },
     {
       "id": "tbench-session-window-debug",
@@ -212,9 +212,9 @@
       "source": "harbor-framework/terminal-bench@e21f92c3de3a89eddbfa3b515a2497dc655c044e",
       "taskDir": "tasks/session-window-debug",
       "scenarios": [1, 4],
-      "promptTemplate": "Complete the official Terminal-Bench 2.0 task in this workspace (files corresponding to `/app/app/` live in `./app/`; do not modify `app/types.py`, `app/DESIGN.md`, or `app/__init__.py`).\n\n{{INSTRUCTIONS}}",
-      "verifyCommand": "ln -sfn \"$PWD\" /app && (test -x /tests/test.sh && bash /tests/test.sh && grep -q '^1$' /logs/verifier/reward.txt || uv run --with pytest --with harbor-rewardkit pytest -q /tests/test_outputs.py)",
-      "timeoutMs": 420000
+      "promptTemplate": "Complete the official Terminal-Bench 2.0 task in this workspace (files corresponding to `/app/app/` live in `./app/`; do not modify `app/types.py`, `app/DESIGN.md`, or `app/__init__.py`). Do NOT use `web_search` or `web_fetch`; work strictly offline from the local workspace files and finish verification, publish, and export cleanly.\n\n{{INSTRUCTIONS}}",
+      "verifyCommand": "rm -rf /app && mkdir -p /app && cp -a \"$PWD/.\" /app && chown -R 0:0 /app && (test -x /tests/test.sh && bash /tests/test.sh && grep -q '^1$' /logs/verifier/reward.txt || uv run --with pytest --with harbor-rewardkit pytest -q /tests/test_outputs.py)",
+      "timeoutMs": 660000
     }
   ]
 }

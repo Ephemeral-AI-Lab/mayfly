@@ -1226,7 +1226,7 @@ async function verifyExportedWorkspaceInCleanE2b({
       await driver.exec(verifySandbox, {
         command: [
           `rm -rf "${targetPath}" && mkdir -p "${targetPath}" && tar --no-same-owner -xzf "${remoteTestsTar}" -C "${targetPath}" && rm -f "${remoteTestsTar}"`,
-          `rm -rf /tests /output /logs && ln -sfn "${targetPath}" /tests && chmod +x "${targetPath}"/*.sh 2>/dev/null || true`,
+          `rm -rf /tests /output /logs /run/session-candidate && mkdir -p /tests && cp -a "${targetPath}/." /tests && chown -R 0:0 /tests && chmod 700 /tests && chmod +x /tests/*.sh 2>/dev/null || true`,
         ].join('\n'),
         timeoutMs: 60_000,
       })
@@ -1254,7 +1254,7 @@ async function verifyExportedWorkspaceInCleanE2b({
     }
   } finally {
     await driver.exec(verifySandbox, {
-      command: `rm -rf "${remoteParentDir}" /tests /app /output /logs "/tmp/bench-hidden-tests-${slug}"`,
+      command: `rm -rf "${remoteParentDir}" /tests /app /output /logs /run/session-candidate "/tmp/bench-hidden-tests-${slug}"`,
       timeoutMs: 30_000,
     }).catch(() => undefined)
   }

@@ -779,11 +779,11 @@ async function applyOfficialTestsAndVerifyInSandbox({
       remoteDir: targetPath,
       secrets,
     })
-    // Terminal-Bench verify commands reference `/tests/test_outputs.py` and `/tests/test.sh`.
+    // Terminal-Bench verify commands reference `/tests/test_outputs.py` and `/tests/test.sh` (rewardkit requires `/tests` to be a real root-owned directory, refusing symlinks via O_NOFOLLOW).
     await execChecked(
       driver,
       instance,
-      `rm -rf /tests /output /logs && ln -sfn "${targetPath}" /tests && chmod +x "${targetPath}"/*.sh 2>/dev/null || true`,
+      `rm -rf /tests /output /logs /run/session-candidate && mkdir -p /tests && cp -a "${targetPath}/." /tests && chown -R 0:0 /tests && chmod 700 /tests && chmod +x /tests/*.sh 2>/dev/null || true`,
       { timeoutMs: 30_000 },
       secrets,
     )
@@ -801,7 +801,7 @@ async function applyOfficialTestsAndVerifyInSandbox({
   } finally {
     if (linkedGlobalTests) {
       await driver.exec(instance, {
-        command: `rm -rf /tests /app /output /logs "/tmp/bench-hidden-tests-${slug}"`,
+        command: `rm -rf /tests /app /output /logs /run/session-candidate "/tmp/bench-hidden-tests-${slug}"`,
         timeoutMs: 15_000,
       }).catch(() => undefined)
     }
