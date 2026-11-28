@@ -38,7 +38,49 @@ const SUBAGENT_FORBIDDEN_TOOLS = new Set([
 
 const BRANCH_TOOL_RE = /^branch_/u
 const CONFLICT_SIGNAL_RE = /\bSANDBOX_CONFLICT\b|"status"\s*:\s*"conflict"|"code"\s*:\s*"SANDBOX_CONFLICT"/iu
-const SUBAGENT_BRANCH_RE = /\bsubagent-[a-z0-9-]+\b/gu
+const SUBAGENT_BRANCH_RE = /(?<![a-z0-9_.-])subagent-[a-z0-9-]+(?![a-z0-9_.-])/gu
+
+// ---------------------------------------------------------------------------
+// Timeout resolution helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve the effective per-task turn timeout (ms) with precedence:
+ * explicit CLI `timeoutOverrideMs` -> manifest `task.timeoutMs` -> `timeoutMs` -> `fallbackMs`.
+ */
+export function resolveTaskTimeoutMs(
+  task,
+  { timeoutMs, timeoutOverrideMs } = {},
+  fallbackMs = 300_000,
+) {
+  if (typeof timeoutOverrideMs === 'number' && Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0) {
+    return timeoutOverrideMs
+  }
+  if (typeof task?.timeoutMs === 'number' && Number.isFinite(task.timeoutMs) && task.timeoutMs > 0) {
+    return task.timeoutMs
+  }
+  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    return timeoutMs
+  }
+  return fallbackMs
+}
+
+/**
+ * Compute E2B sandbox TTL (`timeoutSec`) covering the sum of effective
+ * per-task timeouts across `tasks` plus setup/verification headroom.
+ */
+export function computeSandboxTimeoutSec(
+  tasks = [],
+  { timeoutMs, timeoutOverrideMs } = {},
+  fallbackMs = 300_000,
+) {
+  const list = Array.isArray(tasks) && tasks.length > 0 ? tasks : [null]
+  const totalTaskMs = list.reduce(
+    (sum, task) => sum + resolveTaskTimeoutMs(task, { timeoutMs, timeoutOverrideMs }, fallbackMs),
+    0,
+  )
+  return Math.max(600, Math.ceil(totalTaskMs / 1000) + 600)
+}
 
 // ---------------------------------------------------------------------------
 // Secret collection & redaction
@@ -1400,6 +1442,11 @@ export function auditSessionTraces({
       }
 
       if (exec.name === 'sandbox_import') {
+        const importedFilesVal = typeof parsedOutput?.importedFiles === 'number'
+          ? parsedOutput.importedFiles
+          : typeof parsedOutput?.fileCount === 'number'
+            ? parsedOutput.fileCount
+            : null
         sandboxImportCalls += 1
         sandboxImportEvents.push({
           sessionId: session.sessionId,
@@ -1410,10 +1457,25 @@ export function auditSessionTraces({
           unchangedCount: typeof parsedOutput?.unchangedCount === 'number' ? parsedOutput.unchangedCount : null,
           conflictCount: typeof parsedOutput?.conflictCount === 'number' ? parsedOutput.conflictCount : null,
           excludedSecretsCount: typeof parsedOutput?.excludedSecretsCount === 'number' ? parsedOutput.excludedSecretsCount : null,
-          importedFiles: typeof parsedOutput?.importedFiles === 'number' ? parsedOutput.importedFiles : null,
+          importedFiles: importedFilesVal,
           outputExcerpt: redactedOut,
         })
       } else if (exec.name === 'sandbox_export') {
+        const appliedFilesVal = Array.isArray(parsedOutput?.appliedFiles)
+          ? parsedOutput.appliedFiles
+          : Array.isArray(parsedOutput?.applied)
+            ? parsedOutput.applied
+            : null
+        const deletedFilesVal = Array.isArray(parsedOutput?.deletedFiles)
+          ? parsedOutput.deletedFiles
+          : Array.isArray(parsedOutput?.deleted)
+            ? parsedOutput.deleted
+            : null
+        const skippedFilesVal = Array.isArray(parsedOutput?.skippedFiles)
+          ? parsedOutput.skippedFiles
+          : Array.isArray(parsedOutput?.skipped)
+            ? parsedOutput.skipped
+            : null
         sandboxExportCalls += 1
         sandboxExportEvents.push({
           sessionId: session.sessionId,
@@ -1423,9 +1485,9 @@ export function auditSessionTraces({
           branch: typeof redactedArgs?.branch === 'string' ? redactedArgs.branch : (typeof parsedOutput?.branch === 'string' ? parsedOutput.branch : null),
           isError: exec.isError,
           conflictCount: typeof parsedOutput?.conflictCount === 'number' ? parsedOutput.conflictCount : null,
-          appliedFiles: Array.isArray(parsedOutput?.appliedFiles) ? parsedOutput.appliedFiles : null,
-          deletedFiles: Array.isArray(parsedOutput?.deletedFiles) ? parsedOutput.deletedFiles : null,
-          skippedFiles: Array.isArray(parsedOutput?.skippedFiles) ? parsedOutput.skippedFiles : null,
+          appliedFiles: appliedFilesVal,
+          deletedFiles: deletedFilesVal,
+          skippedFiles: skippedFilesVal,
           outputExcerpt: redactedOut,
         })
       } else if (BRANCH_TOOL_RE.test(exec.name)) {

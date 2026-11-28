@@ -39,11 +39,13 @@ import {
   callHostSandboxAction,
   cleanupNewCubeSandboxes,
   collectSecrets,
+  computeSandboxTimeoutSec,
   createE2bDriver,
   installPolyglotJsDepsInSandbox,
   listCubeSandboxes,
   redactObject,
   redactText,
+  resolveTaskTimeoutMs,
   resolveTaskWorkspaceSubpath,
   runMayflyHeadless,
   startDshHost,
@@ -83,6 +85,7 @@ export function buildScenario4Prompt({ task, basePrompt, mode = 'cloud' }) {
     '2. Spawn TWO subagents IN PARALLEL in the same step using the `subagent` tool:',
     '   - Subagent A (label `bench-analyzer`): read the relevant source files, diagnose the root cause of the issue/requirements, write a short note to `.bench-subagent-analysis.md`, and report whether `sandbox_import`, `sandbox_export`, or `branch_publish` are available in its tool list.',
     '   - Subagent B (label `bench-tester`): run the existing test suite or reproducer to inspect current behavior and edge cases, and write its findings to `.bench-subagent-tests.md`.',
+    '   - Keep each subagent focused (<=5 tool calls; inspect/run existing tests without creating scratch projects, write a brief <=20-line note, and return immediately).',
     '3. Wait for both subagents to finish.',
     ...(isCloud
       ? [
@@ -840,6 +843,32 @@ export function evaluateScenario3Gates({
   ]
 }
 
+/**
+ * Build fail-closed Scenario 3 gate results when `runScenario3Stress` throws an
+ * unexpected RPC/infra error, preserving task `verifyResult` while marking all
+ * S3 gates `FAIL` with the redacted error detail (never `NOT RUN`).
+ */
+export function buildFailedScenario3Gates(errorMessage) {
+  const detail = `s3_stress_error: ${String(errorMessage ?? 'unknown error')}`
+  return evaluateScenario3Gates({
+    cleanGitExportLocalDirty: null,
+    exportConflictDetected: false,
+    exportUnifiedDiffPresent: false,
+    agentExportConflictDenied: false,
+    exportSkipPreservedHostAndCopiedClean: false,
+    exportOverwriteAppliedSandbox: false,
+    importConflictDetected: false,
+    importUnifiedDiffPresent: false,
+    importRecoveryOk: false,
+    deletionConflictDetected: false,
+    deletionFailBlocked: false,
+    deletionSkipPreservedLocalFile: false,
+  }).map(gate => ({
+    ...gate,
+    detail: `${gate.detail} (${detail})`,
+  }))
+}
+
 /** Evaluate Scenario 4 (Parallel Subagent CoW Isolation & Merge/Publish) gates. */
 export function evaluateScenario4Gates({
   subagentBranches = [],
@@ -1021,8 +1050,8 @@ export function ensureAllChangesCommitted(workDir, message = 'bench: commit work
  * Build a sandbox command that measures actual LayerFS workspace disk usage
  * (`du -sk .` inside `main:ws-root`) and checks whether decoy secret files
  * (`.env`, `server.key`) exist inside the mounted LayerFS workspace or outer
- * `/workspace`. Falls back to `/var/lib/mayfly/storage/layerfs-home` if the
- * workspace is not currently mounted.
+ * `/workspace`. Falls back to `/var/lib/layerfs/home` if the workspace is not
+ * currently mounted.
  */
 export function buildLayerFsWorkspaceProbeCommand(workspaceKey = 'main:ws-root') {
   const probeJs = [
@@ -1048,7 +1077,7 @@ export function buildLayerFsWorkspaceProbeCommand(workspaceKey = 'main:ws-root')
     '}',
     'if (kb === null) {',
     '  try {',
-    '    const raw = execFileSync("sh", ["-c", "du -sk /var/lib/mayfly/storage/layerfs-home /workspace 2>/dev/null | awk \'{s+=$1} END{print s+0}\'"], { encoding: "utf8" }).trim();',
+    '    const raw = execFileSync("sh", ["-c", "du -sk /var/lib/layerfs/home /workspace 2>/dev/null | awk \'{s+=$1} END{print s+0}\'"], { encoding: "utf8" }).trim();',
     '    const parsed = Number.parseInt(raw, 10);',
     '    if (Number.isFinite(parsed)) kb = parsed;',
     '  } catch {}',
@@ -1062,7 +1091,7 @@ export function buildLayerFsWorkspaceProbeCommand(workspaceKey = 'main:ws-root')
   ].join('\n')
   const b64 = Buffer.from(probeJs, 'utf8').toString('base64')
   return [
-    'LAYERFS_HOME=/var/lib/mayfly/storage/layerfs-home',
+    'LAYERFS_HOME=/var/lib/layerfs/home',
     'XDG_CACHE_HOME=/var/lib/layerfs/cache',
     `node --input-type=module -e "$(printf '%s' '${b64}' | base64 -d)"`,
   ].join(' ')
@@ -1122,7 +1151,7 @@ async function verifyExportedWorkspaceInCleanE2b({
     const wsBytes = createTarGzBuffer(workDir, ['.mayfly', '.env', 'server.key', 'build'])
     await driver.uploadBytes(verifySandbox, remoteTar, wsBytes)
     const unpack = await driver.exec(verifySandbox, {
-      command: `rm -rf "${remoteParentDir}" && mkdir -p "${remoteDir}" && tar -xzf "${remoteTar}" -C "${remoteDir}" && rm -f "${remoteTar}"`,
+      command: `rm -rf "${remoteParentDir}" && mkdir -p "${remoteDir}" && tar --no-same-owner -xzf "${remoteTar}" -C "${remoteDir}" && rm -f "${remoteTar}"`,
       timeoutMs: 120_000,
     })
     if (unpack.exitCode !== 0 || unpack.timedOut) {
@@ -1143,7 +1172,7 @@ async function verifyExportedWorkspaceInCleanE2b({
       const applyRes = await driver.exec(verifySandbox, {
         command: [
           `cd "${remoteDir}"`,
-          `if ! git apply --whitespace=nowarn "${remotePatch}" 2>/dev/null; then`,
+          `if ! git -c safe.directory='*' apply --whitespace=nowarn "${remotePatch}" 2>/dev/null; then`,
           `  patch -p1 --batch --forward < "${remotePatch}"`,
           'fi',
           `rm -f "${remotePatch}"`,
@@ -1171,7 +1200,7 @@ async function verifyExportedWorkspaceInCleanE2b({
       await driver.uploadBytes(verifySandbox, remoteTestsTar, testsBytes)
       await driver.exec(verifySandbox, {
         command: [
-          `mkdir -p "${targetPath}" && tar -xzf "${remoteTestsTar}" -C "${targetPath}" && rm -f "${remoteTestsTar}"`,
+          `mkdir -p "${targetPath}" && tar --no-same-owner -xzf "${remoteTestsTar}" -C "${targetPath}" && rm -f "${remoteTestsTar}"`,
           `rm -rf /tests && ln -sfn "${targetPath}" /tests && chmod +x "${targetPath}"/*.sh 2>/dev/null || true`,
         ].join('\n'),
         timeoutMs: 60_000,
@@ -1503,6 +1532,7 @@ export async function runMayflyCloudTrack({
   cacheDir = CACHE_DIR,
   artifactsDir,
   timeoutMs = DEFAULT_TASK_TIMEOUT_MS,
+  timeoutOverrideMs = null,
   keepSandboxes = false,
   secrets: inputSecrets = [],
   pricing = {},
@@ -1552,7 +1582,7 @@ export async function runMayflyCloudTrack({
     // Dedicated isolated E2B sandbox strictly for official hidden-test verification.
     verifySandbox = await driver.create({
       template: e2bConfig.template,
-      timeoutSec: Math.max(600, Math.ceil((timeoutMs * Math.max(1, tasks.length)) / 1000) + 600),
+      timeoutSec: computeSandboxTimeoutSec(tasks, { timeoutMs, timeoutOverrideMs }, DEFAULT_TASK_TIMEOUT_MS),
       metadata: {
         role: 'mayfly-bench-verify',
         track: 'cloud-verify',
@@ -1574,7 +1604,7 @@ export async function runMayflyCloudTrack({
     for (const task of tasks) {
       const slug = sanitizeTaskSlug(task.id)
       const workDir = mkdtempSync(join(tmpdir(), `mayfly-bench-ws-${slug}-`))
-      const taskTimeoutMs = task.timeoutMs ?? timeoutMs
+      const taskTimeoutMs = resolveTaskTimeoutMs(task, { timeoutMs, timeoutOverrideMs }, DEFAULT_TASK_TIMEOUT_MS)
       const taskDefinedScenarios = Array.isArray(task.scenarios) ? task.scenarios.map(String) : ['1']
       const activeScenarios = taskDefinedScenarios.filter(s => selectedScenarioSet.has(s))
       if (activeScenarios.length === 0) activeScenarios.push('1')
@@ -1838,14 +1868,19 @@ export async function runMayflyCloudTrack({
         // Scenario 3: Real 3-way conflict & diff stress on the live sandbox session.
         let s3Gates = []
         if (runS3 && mainSessionId) {
-          s3Gates = await runScenario3Stress({
-            startupUrl: host.startupUrl,
-            sessionId: mainSessionId,
-            workDir,
-            timeoutMs: taskTimeoutMs,
-            secrets: secretsRef.secrets,
-            headlessTurns,
-          })
+          try {
+            s3Gates = await runScenario3Stress({
+              startupUrl: host.startupUrl,
+              sessionId: mainSessionId,
+              workDir,
+              timeoutMs: taskTimeoutMs,
+              secrets: secretsRef.secrets,
+              headlessTurns,
+            })
+          } catch (err) {
+            const s3Err = redactText(err instanceof Error ? err.message : String(err), secretsRef.secrets)
+            s3Gates = buildFailedScenario3Gates(s3Err)
+          }
         }
 
         // Scenario 5: Destroy (confirm guard + confirm: true) & verify .mayfly/ cleanup.

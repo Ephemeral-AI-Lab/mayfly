@@ -21,8 +21,10 @@ import {
   auditSessionTraces,
   cleanupNewCubeSandboxes,
   collectSecrets,
+  computeSandboxTimeoutSec,
   redactObject,
   redactText,
+  resolveTaskTimeoutMs,
   resolveTaskWorkspaceSubpath,
 } from '../benchmark/common.mjs'
 import { loadManifest } from '../benchmark/fetch-datasets.mjs'
@@ -52,6 +54,7 @@ import {
 } from '../benchmark/runner-control-e2b.mjs'
 import {
   archiveTaskTrajectory,
+  buildFailedScenario3Gates,
   buildLayerFsWorkspaceProbeCommand,
   buildScenario4Prompt,
   collectCredentialFileSecrets,
@@ -1048,7 +1051,7 @@ test('ensureAllChangesCommitted cleans uncommitted agent exports before S3 stres
 
 test('LayerFS workspace disk/decoy probe builds SDK command and parses output', () => {
   const cmd = buildLayerFsWorkspaceProbeCommand('main:ws-root')
-  assert.ok(cmd.includes('LAYERFS_HOME=/var/lib/mayfly/storage/layerfs-home'))
+  assert.ok(cmd.includes('LAYERFS_HOME=/var/lib/layerfs/home'))
   assert.ok(cmd.includes('node --input-type=module'))
 
   assert.deepEqual(
@@ -1314,4 +1317,188 @@ test('computePatchStats, classifyTaskFailure, Pass@k, pricing, CLI flags, and CS
   assert.ok(rep.markdown.includes('## Failure Taxonomy'))
   assert.ok(rep.markdown.includes('4-Stage Pass Funnel'))
   assert.ok(formatTasksCsv(rep.results.results, { runId: 'bench-7d-test' }).split('\n').length >= 3)
+})
+
+// ---------------------------------------------------------------------------
+// 13. Regressions: --timeout-ms override precedence, tightened subagent branch
+//     regex + slimmed JSON aliases, S3 fail-closed error gates, and S4 bound
+// ---------------------------------------------------------------------------
+
+test('--timeout-ms CLI flag overrides manifest task.timeoutMs while default preserves per-task timeoutMs', () => {
+  const defaults = parseBenchmarkArgs([])
+  assert.equal(defaults.timeoutMs, 300_000)
+  assert.equal(defaults.timeoutOverrideMs, null)
+  assert.equal(resolveTaskTimeoutMs({ timeoutMs: 240_000 }, defaults), 240_000)
+  assert.equal(resolveTaskTimeoutMs({ timeoutMs: 420_000 }, defaults), 420_000)
+  assert.equal(resolveTaskTimeoutMs({}, defaults), 300_000)
+
+  const overridden = parseBenchmarkArgs(['--timeout-ms', '360000'])
+  assert.equal(overridden.timeoutMs, 360_000)
+  assert.equal(overridden.timeoutOverrideMs, 360_000)
+  assert.equal(resolveTaskTimeoutMs({ timeoutMs: 240_000 }, overridden), 360_000)
+  assert.equal(resolveTaskTimeoutMs({ timeoutMs: 300_000 }, overridden), 360_000)
+
+  assert.equal(
+    computeSandboxTimeoutSec(
+      [{ timeoutMs: 240_000 }, { timeoutMs: 300_000 }],
+      defaults,
+    ),
+    540 + 600,
+  )
+  assert.equal(
+    computeSandboxTimeoutSec(
+      [{ timeoutMs: 240_000 }, { timeoutMs: 300_000 }],
+      overridden,
+    ),
+    720 + 600,
+  )
+
+  const plan = buildExecutionPlan({
+    options: overridden,
+    tasks: [{ id: 'polyglot-rs-grade-school', suite: 'polyglot', language: 'rust', title: 'RS', scenarios: [1, 4], timeoutMs: 300_000 }],
+    e2bConfig: { apiUrl: 'http://127.0.0.1:30030', sandboxUrl: 'http://127.0.0.1:30080', template: 'tpl-1', apiKey: '' },
+    health: { reachable: true, status: 200 },
+    runId: 'bench-timeout-test',
+    runArtifactsDir: '/tmp/bench-timeout-test',
+  })
+  assert.equal(plan.tasks[0].timeoutMs, 360_000)
+})
+
+test('auditSessionTraces ignores .bench-subagent-*.md and merge-subagent-* false positives and reads slimmed JSON aliases', t => {
+  const tmpSessions = mkdtempSync(join(tmpdir(), 'mayfly-bench-slim-audit-'))
+  t.after(() => rmSync(tmpSessions, { recursive: true, force: true }))
+
+  writeZstdJsonlTrace(tmpSessions, 'ws-slim', 'main-slim-1', [
+    { type: 'session', id: 'main-slim-1', createdAt: 1000 },
+    { type: 'tool/call', seq: 1, data: { callId: 'c1', name: 'sandbox_import', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        callId: 'c1',
+        isError: false,
+        message: {
+          toolCallId: 'c1',
+          content: JSON.stringify({
+            dryRun: false,
+            mode: 'workspace',
+            branch: 'work',
+            fileCount: 4,
+            unchangedCount: 0,
+            conflictCount: 0,
+            excludedSecretsCount: 2,
+          }),
+        },
+      },
+    },
+    {
+      type: 'tool/call',
+      seq: 3,
+      data: {
+        callId: 'c2',
+        name: 'branch_checkout',
+        arguments: JSON.stringify({ branch: 'merge-subagent-6876348-work-mx0mwixc' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        callId: 'c2',
+        isError: false,
+        message: { toolCallId: 'c2', content: JSON.stringify({ branch: 'merge-subagent-6876348-work-mx0mwixc' }) },
+      },
+    },
+    {
+      type: 'tool/call',
+      seq: 5,
+      data: {
+        callId: 'c3',
+        name: 'bash',
+        arguments: JSON.stringify({ command: 'rm -f .bench-subagent-analysis.md .bench-subagent-tests.md' }),
+      },
+    },
+    { type: 'tool/result', seq: 6, data: { callId: 'c3', isError: false, message: { toolCallId: 'c3', content: 'ok' } } },
+    { type: 'tool/call', seq: 7, data: { callId: 'c4', name: 'sandbox_export', arguments: JSON.stringify({ branch: 'main' }) } },
+    {
+      type: 'tool/result',
+      seq: 8,
+      data: {
+        callId: 'c4',
+        isError: false,
+        message: {
+          toolCallId: 'c4',
+          content: JSON.stringify({
+            dryRun: false,
+            mode: 'branch',
+            branch: 'main',
+            fileCount: 1,
+            unchangedCount: 3,
+            conflictCount: 0,
+            applied: ['src/lib.rs'],
+            deleted: ['old.rs'],
+            skipped: ['conflicted.rs'],
+          }),
+        },
+      },
+    },
+    {
+      type: 'assistant/message',
+      seq: 9,
+      data: {
+        message: {
+          content: [
+            {
+              type: 'text',
+              text: 'Merged branches subagent-6876348b-d07 and subagent-69073012-a87 after removing .bench-subagent-analysis.md.',
+            },
+          ],
+        },
+      },
+    },
+  ])
+
+  const audit = auditSessionTraces({
+    sessionsDir: tmpSessions,
+    mainSessionId: 'main-slim-1',
+    sessionIds: ['main-slim-1'],
+    startedAtMs: 0,
+    secrets: [],
+  })
+
+  assert.deepEqual(audit.subagentBranches, ['subagent-6876348b-d07', 'subagent-69073012-a87'])
+  assert.equal(audit.sandboxImportEvents[0].importedFiles, 4)
+  assert.equal(audit.sandboxImportEvents[0].excludedSecretsCount, 2)
+  assert.deepEqual(audit.sandboxExportEvents[0].appliedFiles, ['src/lib.rs'])
+  assert.deepEqual(audit.sandboxExportEvents[0].deletedFiles, ['old.rs'])
+  assert.deepEqual(audit.sandboxExportEvents[0].skippedFiles, ['conflicted.rs'])
+
+  const signals = extractAuditSignals(audit)
+  assert.equal(signals.maxExcludedSecretsCount, 2)
+  assert.equal(signals.exportFromMainOk, true)
+})
+
+test('buildFailedScenario3Gates fails closed on S3 stress errors while preserving verify pass classification', () => {
+  const failedS3 = buildFailedScenario3Gates('import failed: text contains NUL')
+  assert.equal(failedS3.length, 4)
+  assert.ok(failedS3.every(g => g.passed === false))
+  assert.ok(failedS3.every(g => g.detail.includes('s3_stress_error: import failed: text contains NUL')))
+
+  const canonical = mapScenarioGatesToCanonicalHardGates({ s3Gates: failedS3 })
+  assert.equal(canonical.length, 3)
+  assert.ok(canonical.every(g => g.passed === false))
+
+  assert.equal(
+    classifyTaskFailure({
+      passed: true,
+      allGatesPassed: false,
+      verify: { passed: true },
+    }),
+    'hard_gate_violation',
+  )
+
+  const ctrlS4 = buildScenario4Prompt({ task: { id: 't4', title: 'T4' }, basePrompt: 'Solve', mode: 'control' })
+  const cloudS4 = buildScenario4Prompt({ task: { id: 't4', title: 'T4' }, basePrompt: 'Solve', mode: 'cloud' })
+  assert.ok(ctrlS4.includes('<=5 tool calls'))
+  assert.ok(cloudS4.includes('<=5 tool calls'))
 })

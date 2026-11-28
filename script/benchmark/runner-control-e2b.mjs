@@ -42,10 +42,12 @@ import {
   ROOT,
   auditSessionTraces,
   collectSecrets,
+  computeSandboxTimeoutSec,
   createE2bDriver,
   installPolyglotJsDepsInSandbox,
   redactObject,
   redactText,
+  resolveTaskTimeoutMs,
   resolveTaskWorkspaceSubpath,
 } from './common.mjs'
 import { materializeTaskWorkspace } from './fetch-datasets.mjs'
@@ -573,7 +575,7 @@ async function setupControlSandbox({
   await execChecked(
     driver,
     instance,
-    `mkdir -p ${REMOTE_RUNTIME_DIR} ${REMOTE_DSH_HOME}/profiles/${CONTROL_PROFILE_NAME} ${REMOTE_BENCH_ROOT} && chmod 0700 ${REMOTE_DSH_HOME}`,
+    `mkdir -p ${REMOTE_RUNTIME_DIR} ${REMOTE_DSH_HOME}/profiles/${CONTROL_PROFILE_NAME} ${REMOTE_BENCH_ROOT} && chmod 0700 ${REMOTE_DSH_HOME} && git config --global --add safe.directory '*'`,
     {},
     secrets,
   )
@@ -689,7 +691,7 @@ async function uploadDirectoryToSandbox({ driver, instance, localDir, remoteDir,
     await execChecked(
       driver,
       instance,
-      `rm -rf "${remoteDir}" && mkdir -p "${remoteDir}" && tar -xzf "${remoteTar}" -C "${remoteDir}" && rm -f "${remoteTar}"`,
+      `rm -rf "${remoteDir}" && mkdir -p "${remoteDir}" && tar --no-same-owner -xzf "${remoteTar}" -C "${remoteDir}" && rm -f "${remoteTar}"`,
       { timeoutMs: 120_000 },
       secrets,
     )
@@ -743,7 +745,7 @@ async function applyOfficialTestsAndVerifyInSandbox({
       instance,
       [
         `cd "${remoteWorkDir}"`,
-        `if ! git apply --whitespace=nowarn "${remotePatch}" 2>/dev/null; then`,
+        `if ! git -c safe.directory='*' apply --whitespace=nowarn "${remotePatch}" 2>/dev/null; then`,
         `  patch -p1 --batch --forward < "${remotePatch}"`,
         'fi',
         `rm -f "${remotePatch}"`,
@@ -829,6 +831,7 @@ export async function runControlTrack({
   cacheDir = CACHE_DIR,
   artifactsDir,
   timeoutMs = DEFAULT_TASK_TIMEOUT_MS,
+  timeoutOverrideMs = null,
   keepSandboxes = false,
   secrets: inputSecrets = [],
   pricing = {},
@@ -852,7 +855,7 @@ export async function runControlTrack({
     const createStart = performance.now()
     controlSandbox = await driver.create({
       template: e2bConfig.template,
-      timeoutSec: Math.max(600, Math.ceil((timeoutMs * Math.max(1, tasks.length)) / 1000) + 600),
+      timeoutSec: computeSandboxTimeoutSec(tasks, { timeoutMs, timeoutOverrideMs }, DEFAULT_TASK_TIMEOUT_MS),
       metadata: {
         role: 'mayfly-bench-control',
         track: 'control',
@@ -891,7 +894,7 @@ export async function runControlTrack({
       const remoteWorkDir = `${REMOTE_BENCH_ROOT}/${workRel}`
       const localStageDir = mkdtempSync(join(tmpdir(), `mayfly-bench-ctrl-${slug}-`))
       const localSessionsDir = mkdtempSync(join(tmpdir(), `mayfly-bench-ctrl-sess-${slug}-`))
-      const taskTimeoutMs = task.timeoutMs ?? timeoutMs
+      const taskTimeoutMs = resolveTaskTimeoutMs(task, { timeoutMs, timeoutOverrideMs }, DEFAULT_TASK_TIMEOUT_MS)
       const taskScenarios = Array.isArray(task.scenarios) ? task.scenarios.map(String) : ['1']
       const scenario4Enabled = taskScenarios.includes('4') && selectedScenarioSet.has('4')
 
@@ -986,7 +989,7 @@ export async function runControlTrack({
 
         // Capture git diff before applying official hidden tests.
         const diffProbe = await driver.exec(controlSandbox, {
-          command: `cd "${remoteWorkDir}" && git status --short && echo "===GIT_DIFF===" && git diff`,
+          command: `cd "${remoteWorkDir}" && git -c safe.directory='*' status --short && echo "===GIT_DIFF===" && git -c safe.directory='*' diff`,
           timeoutMs: 30_000,
         })
         const rawDiffParts = diffProbe.stdout.split('===GIT_DIFF===')

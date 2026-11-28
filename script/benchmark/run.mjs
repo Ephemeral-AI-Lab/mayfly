@@ -20,6 +20,7 @@ import {
   collectSecrets,
   redactText,
   resolveE2bConfig,
+  resolveTaskTimeoutMs,
 } from './common.mjs'
 import { ensureDatasetsCached, loadManifest } from './fetch-datasets.mjs'
 import { loadPricingTable } from './metrics.mjs'
@@ -99,6 +100,7 @@ export function parseBenchmarkArgs(argv = []) {
   let fetchOnly = false
   let dryRun = false
   let timeoutMs = DEFAULT_TIMEOUT_MS
+  let timeoutOverrideMs = null
   let artifactsDir = resolve(ROOT, '.artifacts/benchmarks')
   let profile = DEFAULT_PROFILE
   let apiUrl
@@ -158,6 +160,7 @@ export function parseBenchmarkArgs(argv = []) {
         throw new Error('--timeout-ms requires a positive integer')
       }
       timeoutMs = parsed
+      timeoutOverrideMs = parsed
     } else if (arg === '--artifacts' || arg.startsWith('--artifacts=')) {
       artifactsDir = resolve(readValue('--artifacts'))
     } else if (arg === '--profile' || arg.startsWith('--profile=')) {
@@ -190,6 +193,7 @@ export function parseBenchmarkArgs(argv = []) {
     fetchOnly,
     dryRun,
     timeoutMs,
+    timeoutOverrideMs,
     artifactsDir,
     profile,
     apiUrl,
@@ -315,7 +319,7 @@ export function buildExecutionPlan({ options, tasks, e2bConfig, health, runId, r
       language: t.language,
       title: t.title,
       scenarios: t.scenarios.map(String).filter(s => options.scenarios.includes(s)),
-      timeoutMs: t.timeoutMs,
+      timeoutMs: resolveTaskTimeoutMs(t, options, DEFAULT_TIMEOUT_MS),
     })),
   }
 }
@@ -447,6 +451,7 @@ export async function main(argv = process.argv.slice(2)) {
         cacheDir: CACHE_DIR,
         artifactsDir: repArtifactsDir,
         timeoutMs: options.timeoutMs,
+        timeoutOverrideMs: options.timeoutOverrideMs,
         keepSandboxes: options.keepSandboxes,
         pricing,
         repeat: rep,
@@ -466,6 +471,7 @@ export async function main(argv = process.argv.slice(2)) {
         cacheDir: CACHE_DIR,
         artifactsDir: repArtifactsDir,
         timeoutMs: options.timeoutMs,
+        timeoutOverrideMs: options.timeoutOverrideMs,
         keepSandboxes: options.keepSandboxes,
         pricing,
         repeat: rep,
