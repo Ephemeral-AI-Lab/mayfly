@@ -42,11 +42,11 @@ export const HARD_SECRET_EXCLUDES: readonly string[] = [
   '.credentials.yaml',
 ]
 
-/** Default build artifact and dependency exclusions applied during workspace import. */
+/** Default workspace metadata, VCS, dependency, and build artifact exclusions applied during workspace import. */
 export const DEFAULT_IMPORT_EXCLUDES: readonly string[] = [
   '.mayfly/',
+  '.git/',
   'node_modules/',
-  '.git/objects/pack/*.tmp',
   'dist/',
   'build/',
   'target/',
@@ -561,6 +561,96 @@ export function formatCombinedPatch(
   }
   if (blocks.length === 0) return ''
   return truncateDiffText(blocks.join('\n'), maxTotalChars)
+}
+
+/** Effective unified-diff computation mode for Host <-> Sandbox transfers. */
+export type SandboxTransferDiffMode = 'all' | 'conflicts' | 'none'
+
+/**
+ * Resolve `includeDiff` into an explicit diff computation mode:
+ * - `true`: compute bounded unified diffs for all changed files
+ * - `false`: skip unified diff computation completely
+ * - `undefined` (default): compute unified diffs only for `conflict` files
+ */
+export function resolveTransferDiffMode(includeDiff: boolean | undefined): SandboxTransferDiffMode {
+  if (includeDiff === true) return 'all'
+  if (includeDiff === false) return 'none'
+  return 'conflicts'
+}
+
+/** Return true when a file with `disposition` should include a unified diff under `mode`. */
+export function shouldComputeTransferDiff(
+  mode: SandboxTransferDiffMode,
+  disposition: SandboxTransferDisposition,
+): boolean {
+  if (mode === 'none') return false
+  if (mode === 'all') return true
+  return disposition === 'conflict'
+}
+
+function stripDiffHeaderLabelPrefix(rawLabel: string, cleanTargetDir: string | undefined): readonly string[] {
+  const trimmed = rawLabel.split('\t')[0]?.trim() ?? ''
+  if (trimmed === '' || trimmed === '/dev/null') return []
+  const stripped = trimmed
+    .replace(/^(?:a|b|host|sandbox(?::[^/]+)?)\//u, '')
+    .replace(/^\/+/u, '')
+  if (stripped === '') return []
+  if (cleanTargetDir !== undefined && stripped.startsWith(`${cleanTargetDir}/`)) {
+    return [stripped, stripped.slice(cleanTargetDir.length + 1)]
+  }
+  return [stripped]
+}
+
+/**
+ * Filter a combined unified diff patch, dropping file blocks whose normalized
+ * path belongs to `excludedPaths` (optionally accounting for `targetDir`).
+ */
+export function filterUnifiedPatchExcludingPaths(
+  patch: string,
+  excludedPaths: ReadonlySet<string>,
+  targetDir?: string | null,
+): string {
+  if (patch === '' || excludedPaths.size === 0) return patch
+  const cleanTargetDir = targetDir === undefined || targetDir === null
+    ? undefined
+    : normalizeTargetDir(targetDir)
+  const lines = patch.split('\n')
+  const keptBlocks: string[] = []
+  let blockStart = -1
+  let blockExcluded = false
+
+  const flushBlock = (endIdx: number): void => {
+    if (blockStart < 0 || blockExcluded) return
+    const slice = lines.slice(blockStart, endIdx).join('\n').trimEnd()
+    if (slice !== '') {
+      keptBlocks.push(slice)
+    }
+  }
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!
+    const next = lines[idx + 1]
+    const third = lines[idx + 2]
+    const isHeader = line.startsWith('--- ')
+      && next !== undefined
+      && next.startsWith('+++ ')
+      && (idx === 0 || third === undefined || third.startsWith('@@ ') || third.startsWith('Binary files '))
+    if (isHeader) {
+      flushBlock(idx)
+      blockStart = idx
+      const candidates = [
+        ...stripDiffHeaderLabelPrefix(line.slice(4), cleanTargetDir),
+        ...stripDiffHeaderLabelPrefix(next.slice(4), cleanTargetDir),
+      ]
+      blockExcluded = candidates.some(candidate => excludedPaths.has(candidate))
+      idx += 1
+    } else if (blockStart < 0 && line.trim() !== '') {
+      blockStart = idx
+      blockExcluded = false
+    }
+  }
+  flushBlock(lines.length)
+  return keptBlocks.join('\n')
 }
 
 function normalizePosixRelPath(raw: string): string {
@@ -1334,8 +1424,11 @@ export async function previewExportFromSandbox(
     }
 
     files.push({
-      ...file,
       path: rel,
+      status: file.status,
+      ...(file.disposition === undefined ? {} : { disposition: file.disposition }),
+      ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
+      ...(file.binary === undefined ? {} : { binary: file.binary }),
     })
   }
 

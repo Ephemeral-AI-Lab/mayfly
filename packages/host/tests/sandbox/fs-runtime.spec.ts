@@ -7,6 +7,8 @@
  * @module
  */
 
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { FileSystem, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
@@ -15,6 +17,7 @@ import { SubprocessError, SubprocessExecutableNotFoundError, SubprocessRuntime, 
 import { describe, expect, it, vi } from 'vitest'
 import type { SandboxAgentBinding, SandboxExecResult } from '../../src/sandbox/contracts.ts'
 import {
+  DEFAULT_STREAM_CHUNK_BYTES,
   SandboxFileSystem,
   SandboxRoutingFileSystem,
   SandboxRoutingSubprocessRuntime,
@@ -948,10 +951,212 @@ describe('SandboxRoutingFileSystem & SandboxRoutingSubprocessRuntime', () => {
     }
     expect(routingFs.sandboxMode).toBe('workspace-write')
     expect(await routingFs.readText(probeTarget)).toBe('remote')
+    expect((await routingFs.resolve('a')).displayPath).toBe('remote:a')
+    expect((await routingFs.lstat('a'))?.version).toBe('remote:1')
+    expect(routingFs.processPathFromHostPath('/a')).toBe('remote:/a')
     expect(routingFs.contains(probeTarget, probeTarget)).toBe(true)
     expect(await routingSub.resolveExecutable('git')).toBe('remote/git')
     expect((await routingSub.terminalEnvironment()).defaultShell).toBe('/remote/sh')
     expect((await routingSub.spawn({ argv: ['x'], cwd: '/', stdio: { stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' }, graceMs: 100 }).done).exitCode).toBe(7)
     await expect(routingSub.spawnTerminal({ argv: ['x'], cwd: '/', rows: 24, cols: 80, terminalType: 'xterm', graceMs: 100 })).rejects.toThrow('remote')
+  })
+
+  it('executes 1-RPC compound atomic writes/edits/deletes and 2-RPC patches when bridge provides atomic methods', async () => {
+    expect(DEFAULT_STREAM_CHUNK_BYTES).toBe(1024 * 1024)
+    expect(mapToFsError('read', '/link', new LayerFsBridgeError('EXEC_FAILED', 'ELOOP')).code).toBe('FS_NOT_REGULAR_FILE')
+
+    const base = createFakeFsBridge()
+    let rpcCount = 0
+    const atomicBridge: SandboxFileSystemBridge = {
+      ...base.bridge,
+      async fileStat(s, p, o) { rpcCount += 1; return base.bridge.fileStat(s, p, o) },
+      async fileRead(s, p, o) { rpcCount += 1; return base.bridge.fileRead(s, p, o) },
+      async fileList(s, p, sig) { rpcCount += 1; return base.bridge.fileList(s, p, sig) },
+      async fileWriteAtomic(scope, filePath, content, opts = {}) {
+        rpcCount += 1
+        const beforeSt = await base.bridge.fileStat(scope, filePath)
+        const beforeBytes = beforeSt?.type === 'file' ? Buffer.from((await base.bridge.fileRead(scope, filePath, { encoding: 'base64' })).content, 'base64') : null
+        const w = await base.bridge.fileWrite(scope, filePath, content, { encoding: opts.encoding ?? 'utf8' })
+        return { existed: beforeSt !== undefined, beforeBytes, ...(w.stat === undefined ? {} : { stat: w.stat }) }
+      },
+      async fileEditAtomic(scope, filePath, edit) {
+        rpcCount += 1
+        const r = await base.bridge.fileRead(scope, filePath, { encoding: 'utf8' })
+        const before = r.content.replace(/\r\n/gu, '\n')
+        const after = edit.replaceAll ? before.split(edit.oldString).join(edit.newString) : before.replace(edit.oldString, edit.newString)
+        const w = await base.bridge.fileWrite(scope, filePath, after, { encoding: 'utf8' })
+        return { replacements: 1, before, after, ...(w.stat === undefined ? {} : { stat: w.stat }) }
+      },
+      async fileDeleteAtomic(scope, filePath) {
+        rpcCount += 1
+        const r = await base.bridge.fileRead(scope, filePath, { encoding: 'base64' })
+        await base.bridge.fileDelete(scope, filePath)
+        return { beforeBytes: Buffer.from(r.content, 'base64') }
+      },
+    }
+
+    const fs = new SandboxFileSystem(new Context(), {
+      bridge: atomicBridge,
+      mapper: new WorkspacePathMapper('/host/app', '/workspace'),
+      scope: { workspaceKey: 'main:ws-1' },
+    })
+    const target = await fs.resolve('src/fast.txt')
+
+    rpcCount = 0
+    const created = await fs.writeText(target, 'one\ntwo\n', { kind: 'createIfAbsent' })
+    expect(created.operation).toBe('create')
+    expect(rpcCount).toBe(1)
+
+    rpcCount = 0
+    expect(await fs.readText(target)).toBe('one\ntwo\n')
+    expect(rpcCount).toBe(1)
+
+    rpcCount = 0
+    const edited = await fs.editText(target, { oldString: 'two', newString: 'TWO', replaceAll: false }, { version: created.version })
+    expect(edited.after).toBe('one\nTWO\n')
+    expect(rpcCount).toBe(1)
+
+    const patchOps = parsePatch(['*** Begin Patch', '*** Update File: src/fast.txt', '@@', ' one', '-TWO', '+THREE', '*** End Patch'].join('\n'))
+    const hunks = patchOps[0]?.kind === 'update' ? patchOps[0].hunks : []
+    rpcCount = 0
+    const patched = await fs.patchText(target, hunks, { version: edited.version })
+    expect(patched.after).toBe('one\nTHREE\n')
+    expect(rpcCount).toBe(2)
+
+    rpcCount = 0
+    expect((await fs.listDir(await fs.resolve('src'))).map(e => e.name)).toEqual(['fast.txt'])
+    expect(rpcCount).toBe(1)
+
+    rpcCount = 0
+    const deleted = await fs.deleteFile(target, { version: patched.version })
+    expect(deleted.before).toBe('one\nTHREE\n')
+    expect(rpcCount).toBe(1)
+
+    // Binary basis in writeTextAtomic yields before: null without failing
+    base.nodes.set('/workspace/src/bin.dat', { type: 'file', bytes: Buffer.from([0x00, 0xff]), ino: 77, rev: 1 })
+    const binOverwrite = await fs.writeText(await fs.resolve('src/bin.dat'), 'clean-text')
+    expect(binOverwrite.before).toBeNull()
+
+    // Error mapping across atomic edit/patch/delete
+    const failingAtomic: SandboxFileSystemBridge = {
+      ...atomicBridge,
+      async fileEditAtomic() { throw new LayerFsBridgeError('EXEC_FAILED', 'FS_STALE_VERSION') },
+      async fileWriteAtomic() { throw new LayerFsBridgeError('EXEC_FAILED', 'FS_STALE_VERSION') },
+      async fileDeleteAtomic() { throw new LayerFsBridgeError('EXEC_FAILED', 'FS_STALE_VERSION') },
+    }
+    const failFs = new SandboxFileSystem(new Context(), {
+      bridge: failingAtomic,
+      mapper: new WorkspacePathMapper('/host/app', '/workspace'),
+      scope: { workspaceKey: 'main:ws-1' },
+    })
+    const binTarget = await failFs.resolve('src/bin.dat')
+    await expect(failFs.editText(binTarget, { oldString: 'clean', newString: 'X', replaceAll: false })).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+    const failPatchOps = parsePatch(['*** Begin Patch', '*** Update File: src/bin.dat', '@@', '-clean-text', '+Y', '*** End Patch'].join('\n'))
+    const failHunks = failPatchOps[0]?.kind === 'update' ? failPatchOps[0].hunks : []
+    await expect(failFs.patchText(binTarget, failHunks)).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+    await expect(failFs.deleteFile(binTarget)).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+  })
+
+  it('routes readonlyHostDirs to localFs with zero sandbox wake, blocks writes with FS_SANDBOX_DENIED, and rejects symlink escapes', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'mayfly-ro-host-'))
+    try {
+      const skillsDir = path.join(tmp, 'skills')
+      const refsDir = path.join(skillsDir, 'cloud', 'references')
+      const outsideDir = path.join(tmp, 'outside')
+      mkdirSync(refsDir, { recursive: true })
+      mkdirSync(outsideDir, { recursive: true })
+
+      const guidePath = path.join(refsDir, 'guide.md')
+      const secretPath = path.join(outsideDir, 'secret.txt')
+      writeFileSync(guidePath, '# Guide\n', 'utf8')
+      writeFileSync(secretPath, 'top-secret', 'utf8')
+      symlinkSync(guidePath, path.join(refsDir, 'valid-link.md'))
+      symlinkSync(secretPath, path.join(refsDir, 'escape-link.md'))
+
+      let remoteCalls = 0
+      class RealishLocalFs extends FileSystem {
+        override get sandboxMode() { return undefined }
+        override async watch() { return async () => undefined }
+        override async resolve(p: string, opts?: { cwd?: string }) {
+          const abs = p.startsWith('/') ? p : path.resolve(opts?.cwd ?? '/', p)
+          return { targetKey: FsTargetKey(abs), displayPath: abs }
+        }
+        override processPath(t: { targetKey: FsTargetKey }) { return String(t.targetKey) }
+        override processPathFromHostPath(p: string) { return p }
+        override fileUrl(t: { targetKey: FsTargetKey }) { return `file://${String(t.targetKey)}` }
+        override contains(a: { targetKey: FsTargetKey }, b: { targetKey: FsTargetKey }) {
+          return String(b.targetKey).startsWith(String(a.targetKey))
+        }
+        override async stat() { return { version: FsVersion('local:1'), type: 'file' as const, size: 8 } }
+        override async lstat() { return { version: FsVersion('local:1'), type: 'file' as const, size: 8 } }
+        override async readText() { return '# Guide\n' }
+        override async streamText() { async function* g() { yield '# Guide\n' }; return g() }
+        override async readBytes() { return Buffer.from('# Guide\n') }
+        override async readByteRange() { return Buffer.from('#') }
+        override async listDir() { return [] }
+        override async writeText(): Promise<never> { throw new Error('unexpected') }
+        override async editText(): Promise<never> { throw new Error('unexpected') }
+        override async patchText(): Promise<never> { throw new Error('unexpected') }
+        override async deleteFile(): Promise<never> { throw new Error('unexpected') }
+        override async moveFile(): Promise<never> { throw new Error('unexpected') }
+      }
+
+      class CountingRemoteFs extends RealishLocalFs {
+        override async resolve(p: string) { remoteCalls += 1; return { targetKey: FsTargetKey(`/ws/${p}`), displayPath: p } }
+        override async readText() { remoteCalls += 1; return 'remote' }
+      }
+
+      const localFs = new RealishLocalFs(new Context())
+      const remoteFs = new CountingRemoteFs(new Context())
+      const dummySub = {} as SubprocessRuntime
+      const routing = new SandboxRoutingFileSystem(
+        new Context(),
+        localFs,
+        () => ({ binding: {} as SandboxAgentBinding, fileSystem: remoteFs, subprocess: dummySub }),
+        { readonlyHostDirs: [skillsDir, path.join(tmp, 'nonexistent-yet')] },
+      )
+
+      // Read-only methods inside skillsDir hit localFs with ZERO remoteCalls!
+      const guideTarget = await routing.resolve(guidePath)
+      expect(await routing.readText(guideTarget)).toBe('# Guide\n')
+      expect((await routing.stat(guideTarget))?.version).toBe('local:1')
+      expect((await routing.lstat('guide.md', { cwd: refsDir }))?.version).toBe('local:1')
+      expect((await routing.readBytes(guideTarget, undefined, 64)).byteLength).toBe(8)
+      expect((await routing.readByteRange(guideTarget, { offset: 0, length: 1 })).byteLength).toBe(1)
+      expect(await routing.listDir(await routing.resolve(refsDir))).toEqual([])
+      expect(routing.processPath(guideTarget)).toBe(guidePath)
+      expect(routing.processPathFromHostPath(guidePath)).toBe(guidePath)
+      expect(routing.fileUrl(guideTarget)).toContain(guidePath)
+      expect(routing.contains(await routing.resolve(skillsDir), guideTarget)).toBe(true)
+      const stopWatch = await routing.watch(guideTarget, () => undefined, new AbortController().signal)
+      await stopWatch()
+      for await (const c of await routing.streamText(guideTarget)) expect(c).toBe('# Guide\n')
+
+      // Internal symlink & missing leaf inside skillsDir are permitted
+      const validLinkTarget = await routing.resolve(path.join(refsDir, 'valid-link.md'))
+      expect(await routing.readText(validLinkTarget)).toBe('# Guide\n')
+      const missingLeaf = await routing.resolve(path.join(refsDir, 'future', 'doc.md'))
+      expect(missingLeaf.displayPath).toContain('doc.md')
+      expect(remoteCalls).toBe(0)
+
+      // Symlink escaping outside skillsDir is rejected with FS_SANDBOX_DENIED!
+      const escapePath = path.join(refsDir, 'escape-link.md')
+      await expect(routing.resolve(escapePath)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(routing.lstat(escapePath)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(routing.readText({ targetKey: FsTargetKey(escapePath), displayPath: escapePath }))
+        .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+
+      // Mutations inside skillsDir are rejected with FS_SANDBOX_DENIED!
+      await expect(routing.writeText(guideTarget, 'hack')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(routing.editText(guideTarget, { oldString: 'a', newString: 'b', replaceAll: false })).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(routing.patchText(guideTarget, [])).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(routing.deleteFile(guideTarget)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      const wsTarget = await routing.resolve('src/app.ts')
+      expect(remoteCalls).toBe(1)
+      await expect(routing.moveFile(guideTarget, wsTarget, {})).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(routing.moveFile(wsTarget, guideTarget, {})).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })

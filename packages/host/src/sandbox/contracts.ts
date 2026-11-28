@@ -86,6 +86,27 @@ export interface SandboxExecResult {
   readonly aborted: boolean
 }
 
+/** Parameters for starting a persistent interactive process session inside a cloud sandbox. */
+export interface SandboxSessionStartRequest {
+  readonly command: string
+  readonly cwd?: string
+  readonly user?: string
+  readonly env?: Readonly<Record<string, string>>
+  readonly signal?: AbortSignal
+  readonly onStdout?: (chunk: string) => void
+  readonly onStderr?: (chunk: string) => void
+}
+
+/** Persistent bidirectional process handle running inside a cloud sandbox. */
+export interface SandboxProcessSession {
+  readonly pid: number
+  readonly alive: boolean
+  writeStdin(data: string | Uint8Array, signal?: AbortSignal): Promise<void>
+  closeStdin(signal?: AbortSignal): Promise<void>
+  kill(): Promise<void>
+  readonly closed: Promise<void>
+}
+
 /** Provider-neutral cloud sandbox driver seam (E2B default, extensible to Boat/Sprites). */
 export interface SandboxDriver {
   readonly kind: SandboxDriverKind
@@ -95,6 +116,7 @@ export interface SandboxDriver {
   pause(sandboxId: string, signal?: AbortSignal): Promise<void>
   kill(sandboxId: string, signal?: AbortSignal): Promise<void>
   exec(instance: SandboxInstance, request: SandboxExecRequest): Promise<SandboxExecResult>
+  startSession?(instance: SandboxInstance, request: SandboxSessionStartRequest): Promise<SandboxProcessSession>
   uploadBytes(instance: SandboxInstance, remotePath: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void>
   downloadBytes(instance: SandboxInstance, remotePath: string, signal?: AbortSignal): Promise<Uint8Array>
   getPortUrl(instance: SandboxInstance, port: number): string
@@ -154,13 +176,24 @@ export interface LayerFsConflictFile {
 
 /** Structured outcome of a LayerFS 2.0 branch merge. */
 export type LayerFsMergeOutcome =
-  | { readonly status: 'merged', readonly commitId: string | null, readonly summary: string, readonly branch?: string }
+  | {
+    readonly status: 'merged'
+    readonly commitId: string | null
+    readonly summary: string
+    readonly branch?: string
+    readonly mainHead?: string | null
+  }
   | { readonly status: 'conflict', readonly files: readonly LayerFsConflictFile[], readonly message: string }
 
 /** Structured outcome of publishing a branch to main. */
 export type LayerFsPublishOutcome =
-  | { readonly status: 'published', readonly layer: string | null, readonly commitId: string | null }
-  | { readonly status: 'head_moved', readonly message: string }
+  | {
+    readonly status: 'published'
+    readonly layer: string | null
+    readonly commitId: string | null
+    readonly mainHead?: string | null
+  }
+  | { readonly status: 'head_moved', readonly message: string, readonly mainHead?: string | null }
 
 /** Conflict policy when a path changed on both Host and Sandbox sides. */
 export type SandboxTransferConflictPolicy = 'fail' | 'overwrite' | 'skip'
@@ -175,7 +208,6 @@ export interface SandboxExportFileDiff {
   readonly disposition?: SandboxTransferDisposition
   readonly sizeBytes?: number
   readonly binary?: boolean
-  readonly diff?: string
 }
 
 /** Preview snapshot before applying an explicit human-approved export to local disk. */
@@ -200,7 +232,6 @@ export interface SandboxImportFileDiff {
   readonly disposition: 'added' | 'fast-forward' | 'conflict'
   readonly sizeBytes?: number
   readonly binary?: boolean
-  readonly diff?: string
 }
 
 /** Request parameters for Agent-layer `sandbox_import` (Host -> Cloud Sandbox). */
@@ -233,6 +264,8 @@ export interface SandboxImportResult {
   readonly skipped: readonly string[]
   readonly patch: string
   readonly commitId: string | null
+  readonly head?: string | null
+  readonly mainHead?: string | null
 }
 
 /** Request parameters for Agent-layer `sandbox_export` (Cloud Sandbox -> Host). */

@@ -8,8 +8,9 @@
  * @module @ephemeral-ai/mayfly-host/sandbox/service
  */
 
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
@@ -70,8 +71,10 @@ import {
   previewExportFromSandbox,
   readHostFileBytesSafe,
   readHostFileForDiffSafe,
+  resolveTransferDiffMode,
   sha256FileSafe,
   sha256Hex,
+  shouldComputeTransferDiff,
   shouldExcludeExportPath,
   type ExportGitStatusRunner,
   type SandboxExportChange,
@@ -86,6 +89,7 @@ import {
   type LayerFsFileScope,
   type LayerFsFileStat,
 } from './layerfs-bridge.ts'
+import type { ResidentSessionStarter } from './resident-worker.ts'
 import {
   DEFAULT_APPROVAL_HOLD_TIMEOUT_MS,
   DEFAULT_IDLE_PAUSE_MS,
@@ -132,10 +136,10 @@ const DEFAULT_SANDBOX_ROOT = '/workspace'
 const DEFAULT_WORKING_BRANCH = 'work'
 const MAX_TRANSFER_RESULT_FILES = 200
 const CLEANUP_EXEC_TIMEOUT_MS = 5_000
-const BATCH_HASH_MOUNT_THRESHOLD = 4
 const MAX_WORKSPACE_STDIN_BYTES = 24_576
 const HASH_RESULT_SENTINEL = '__MAYFLY_HASH_RESULT__:'
 const SYMLINK_CHECK_SENTINEL = '__MAYFLY_SYMLINK_CHECK__:'
+const CLOUD_SKILLS_DIR = fileURLToPath(new URL('../../presets/mayfly-cloud/skills', import.meta.url))
 
 const BATCH_HASH_SCRIPT = [
   'import { createHash } from "node:crypto";',
@@ -351,7 +355,6 @@ function chunkPathsByUtf8Budget(
 interface ParsedBatchHashOutput {
   readonly hashes: Map<string, string | null>
   readonly symlinks: readonly string[]
-  readonly rootFileCount?: number | undefined
 }
 
 function parseBatchHashOutput(stdout: string): ParsedBatchHashOutput | null {
@@ -377,11 +380,9 @@ function parseBatchHashOutput(stdout: string): ParsedBatchHashOutput | null {
       for (const [key, val] of Object.entries(rawHashes)) {
         hashes.set(key, typeof val === 'string' ? val : null)
       }
-      const rootFileCount = typeof parsed['rootFileCount'] === 'number' ? parsed['rootFileCount'] : undefined
       return {
         hashes,
         symlinks: rawSymlinks,
-        ...(rootFileCount === undefined ? {} : { rootFileCount }),
       }
     }
   }
@@ -522,11 +523,13 @@ async function ensureBranchForked(
   branch: string,
   from: string,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<string | null> {
   try {
-    await bridge.branchFork(branch, from, signal)
+    const summary = await bridge.branchFork(branch, from, signal)
+    return summary.base ?? summary.head
   } catch (error) {
     if (!isAlreadyExistsError(error)) throw error
+    return null
   }
 }
 
@@ -547,22 +550,21 @@ async function resolveMountedWorkspacePath(
   return fallbackMountPath
 }
 
-async function ensureBranchAndMount(
+async function mountWorkspaceRecoveringExisting(
   bridge: LayerFsBridge,
   branch: string,
   workspaceName: string,
   signal: AbortSignal,
   fallbackMountPath: string,
 ): Promise<string> {
-  await ensureBranchForked(bridge, branch, 'main', signal)
   try {
     const mounted = await bridge.workspaceMount(branch, workspaceName, signal)
-    return mounted.mountPath || fallbackMountPath
+    return mounted.mountPath || DEFAULT_SANDBOX_ROOT
   } catch (error) {
-    if (isAlreadyExistsError(error)) {
-      return await resolveMountedWorkspacePath(bridge, workspaceName, signal, fallbackMountPath)
+    if (!isAlreadyExistsError(error)) {
+      throw error
     }
-    throw error
+    return await resolveMountedWorkspacePath(bridge, workspaceName, signal, fallbackMountPath)
   }
 }
 
@@ -615,6 +617,7 @@ export interface ManagedSandboxSession {
   readonly subprocess: SandboxSubprocessRuntime
   readonly subagents: SubagentBranchCoordinator
   readonly approvalLeases: Map<string, SandboxLeaseHandle>
+  readonly pendingTurnEnds: Set<Promise<void>>
   readonly sandboxName: string
   readonly workspaceName: string
   readonly workspaceKey: string
@@ -623,6 +626,7 @@ export interface ManagedSandboxSession {
   currentBranch: string
   storageTier: SandboxStorageTier | null
   publishedLayer: string | null
+  knownMainHead: string | null
   cachedGitStatus: MayflyGitStatus | null
   generation: number
   workspaceConfig: MayflySandboxWorkspaceConfig | null
@@ -687,11 +691,14 @@ interface AnalyzedImportPlan {
   readonly targetBranch: string
   readonly cleanTargetDir: string | undefined
   readonly hasHostBase: boolean
+  readonly targetHead: string | null
+  readonly mainHead: string | null
   readonly selectionFiles: readonly string[]
   readonly hostHashes: ReadonlyMap<string, string>
   readonly excludedSecretsCount: number
   readonly unchangedCount: number
   readonly changedFiles: readonly SandboxImportFileDiff[]
+  readonly diffByPath: ReadonlyMap<string, string>
   readonly allConflicts: readonly string[]
   readonly patch: string
 }
@@ -702,6 +709,11 @@ interface ReadSandboxFilesResult {
 }
 
 interface ComputedExportPlan {
+  readonly mode: 'branch' | 'paths'
+  readonly targetBranch: string
+  readonly cleanTargetDir: string | undefined
+  readonly overwriteCount: number
+  readonly cappedConflicts: readonly string[]
   readonly preview: SandboxExportPreview
   readonly allFiles: readonly SandboxExportFileDiff[]
   readonly allConflicts: readonly string[]
@@ -810,27 +822,45 @@ export class MayflySandboxService extends Service {
       () => entryRef?.workspaceConfig ?? workspaceConfig,
     )
 
-    const runExec: LayerFsExecCallback = async req => {
+    const withRpcScope = async <T>(
+      signal: AbortSignal | undefined,
+      fn: (instance: SandboxInstance) => Promise<T>,
+    ): Promise<T> => {
       const lease = entryRef.leaseManager.acquireLease('tool')
       try {
-        const instance = await entryRef.leaseManager.ensureAwake(req.signal)
-        return await driver.exec(instance, req)
+        const instance = await entryRef.leaseManager.ensureAwake(signal)
+        return await fn(instance)
       } finally {
         lease.release()
       }
+    }
+
+    const resolveScopedInstance = async (
+      explicitInstance: SandboxInstance | undefined,
+      signal: AbortSignal | undefined,
+    ): Promise<SandboxInstance> =>
+      explicitInstance ?? withRpcScope(signal, instance => Promise.resolve(instance))
+
+    const runExec: LayerFsExecCallback = async (req, explicitInstance) => {
+      const instance = await resolveScopedInstance(explicitInstance, req.signal)
+      return driver.exec(instance, req)
+    }
+
+    const runStartSession: ResidentSessionStarter = async (req, explicitInstance) => {
+      const instance = await resolveScopedInstance(explicitInstance, req.signal)
+      return driver.startSession!(instance, req)
     }
 
     const bridgeConfig: LayerFsBridgeConfig = {
       home: `${DEFAULT_LAYERFS_ROOT}/home`,
       cacheDir: DEFAULT_LAYERFS_CACHE,
       sandboxName,
+      withRpcScope,
+      ...(typeof driver.startSession === 'function' ? { startSession: runStartSession } : {}),
     }
-    const makeBridge = (execFn: LayerFsExecCallback): LayerFsBridge =>
-      this.options.bridgeFactory !== undefined
-        ? this.options.bridgeFactory(execFn, bridgeConfig)
-        : new LayerFsBridge(execFn, bridgeConfig)
-
-    const bridge = makeBridge(runExec)
+    const bridge = this.options.bridgeFactory !== undefined
+      ? this.options.bridgeFactory(runExec, bridgeConfig)
+      : new LayerFsBridge(runExec, bridgeConfig)
 
     const leaseManager = new SandboxLeaseManager({
       driver,
@@ -843,15 +873,20 @@ export class MayflySandboxService extends Service {
       ...(this.options.now === undefined ? {} : { now: this.options.now }),
       hooks: {
         onCreated: async (instance: SandboxInstance, signal: AbortSignal) => {
-          const directBridge = makeBridge(req => driver.exec(instance, req))
+          const directBridge = bridge.withInstance(instance)
           const mountScript = buildStorageMountScript({ imageSizeGb: entryRef.loopImageSizeGb })
           const mountRes = await driver.exec(instance, { command: mountScript, signal })
           entryRef.storageTier = parseStorageTier(mountRes.stdout)
           entryRef.publishedLayer = null
+          entryRef.knownMainHead = null
           entryRef.sandboxTemplate = instance.template
           await directBridge.ensureInitialized(DEFAULT_SEED_DIR, signal)
-          await ensureBranchForked(directBridge, HOST_BASE_BRANCH, 'main', signal)
-          entryRef.workspaceMountPath = await ensureBranchAndMount(
+          const [baseForkHead, workForkHead] = await Promise.all([
+            ensureBranchForked(directBridge, HOST_BASE_BRANCH, 'main', signal),
+            ensureBranchForked(directBridge, entryRef.currentBranch, 'main', signal),
+          ])
+          entryRef.knownMainHead = workForkHead ?? baseForkHead
+          entryRef.workspaceMountPath = await mountWorkspaceRecoveringExisting(
             directBridge,
             entryRef.currentBranch,
             workspaceName,
@@ -861,12 +896,13 @@ export class MayflySandboxService extends Service {
           entryRef.mapper.setSandboxRoot(entryRef.workspaceMountPath)
         },
         onPrePause: async (instance: SandboxInstance, signal: AbortSignal) => {
-          const directBridge = makeBridge(req => driver.exec(instance, req))
+          const directBridge = bridge.withInstance(instance)
           try {
             await directBridge.workspaceCommit(workspaceKey, 'mayfly: auto pre-pause checkpoint', signal)
           } catch {
             // Best-effort checkpoint before pause.
           }
+          await bridge.closeResidentSession()
           if (entryRef.storageTier === 'loop-ext4') {
             await driver.exec(instance, { command: buildFstrimCommand(), signal })
           }
@@ -874,21 +910,14 @@ export class MayflySandboxService extends Service {
         onPostResume: async (instance: SandboxInstance, signal: AbortSignal) => {
           entryRef.sandboxTemplate = instance.template
           if (!driver.capabilities.preservesFuseAcrossPause || entryRef.workspaceMountPath === DEFAULT_SANDBOX_ROOT) {
-            const directBridge = makeBridge(req => driver.exec(instance, req))
-            try {
-              const mounted = await directBridge.workspaceMount(entryRef.currentBranch, workspaceName, signal)
-              entryRef.workspaceMountPath = mounted.mountPath || DEFAULT_SANDBOX_ROOT
-            } catch (error) {
-              if (!isAlreadyExistsError(error)) {
-                throw error
-              }
-              entryRef.workspaceMountPath = await resolveMountedWorkspacePath(
-                directBridge,
-                workspaceName,
-                signal,
-                entryRef.workspaceMountPath,
-              )
-            }
+            const directBridge = bridge.withInstance(instance)
+            entryRef.workspaceMountPath = await mountWorkspaceRecoveringExisting(
+              directBridge,
+              entryRef.currentBranch,
+              workspaceName,
+              signal,
+              entryRef.workspaceMountPath,
+            )
             entryRef.mapper.setSandboxRoot(entryRef.workspaceMountPath)
           }
         },
@@ -960,6 +989,7 @@ export class MayflySandboxService extends Service {
       subprocess,
       subagents,
       approvalLeases: new Map(),
+      pendingTurnEnds: new Set(),
       sandboxName,
       workspaceName,
       workspaceKey,
@@ -968,6 +998,7 @@ export class MayflySandboxService extends Service {
       currentBranch: params.initialBranch ?? persistedState?.currentBranch ?? DEFAULT_WORKING_BRANCH,
       storageTier: persistedState?.storageTier ?? null,
       publishedLayer: persistedState?.publishedLayer ?? null,
+      knownMainHead: persistedState?.publishedLayer ?? null,
       cachedGitStatus: null,
       generation: this.generation,
       workspaceConfig,
@@ -1096,7 +1127,9 @@ export class MayflySandboxService extends Service {
     if (localFs === undefined || localSubprocess === undefined) {
       throw new Error('mayfly-sandbox-preset requires root fs and subprocess services')
     }
-    new SandboxRoutingFileSystem(presetCtx, localFs, () => this.resolveSessionRuntime())
+    new SandboxRoutingFileSystem(presetCtx, localFs, () => this.resolveSessionRuntime(), {
+      readonlyHostDirs: [CLOUD_SKILLS_DIR],
+    })
     new SandboxRoutingSubprocessRuntime(presetCtx, localSubprocess, () => this.resolveSessionRuntime())
   }
 
@@ -1217,22 +1250,36 @@ export class MayflySandboxService extends Service {
   async handleTurnEnd(sessionId: string): Promise<void> {
     if (this.disposed) return
     const subParentId = this.subagentToParent.get(sessionId)
-    if (subParentId !== undefined) {
-      const parent = this.resolveWorkspaceForSession(subParentId)
-      if (parent !== undefined && parent.leaseManager.snapshot().state === 'running') {
-        await parent.subagents.onSubagentTurnEnd(sessionId, { includeDiff: false })
-      }
-      return
-    }
-    const entry = this.resolveWorkspaceForSession(sessionId)
+    const entry = subParentId !== undefined
+      ? this.resolveWorkspaceForSession(subParentId)
+      : this.resolveWorkspaceForSession(sessionId)
     if (entry === undefined || entry.leaseManager.snapshot().state !== 'running') return
+
     const capturedGen = this.generation
-    const lease = entry.leaseManager.acquireLease('tool')
+    const run = (async () => {
+      if (subParentId !== undefined) {
+        await entry.subagents.onSubagentTurnEnd(sessionId, { includeDiff: false })
+        return
+      }
+      const lease = entry.leaseManager.acquireLease('tool')
+      try {
+        if (this.disposed || this.generation !== capturedGen) return
+        await entry.bridge.workspaceCommit(entry.workspaceKey, 'mayfly: turn checkpoint')
+      } finally {
+        lease.release()
+      }
+    })()
+    entry.pendingTurnEnds.add(run)
     try {
-      if (this.disposed || this.generation !== capturedGen) return
-      await entry.bridge.workspaceCommit(entry.workspaceKey, 'mayfly: turn checkpoint')
+      await run
     } finally {
-      lease.release()
+      entry.pendingTurnEnds.delete(run)
+    }
+  }
+
+  private async drainPendingTurnEnds(entry: ManagedSandboxSession): Promise<void> {
+    while (entry.pendingTurnEnds.size > 0) {
+      await Promise.allSettled(entry.pendingTurnEnds)
     }
   }
 
@@ -1323,11 +1370,14 @@ export class MayflySandboxService extends Service {
           return { action: 'wake', status: this.getStatus(sessionId), message: 'Cloud sandbox is running' }
         }
         case 'pause': {
+          await this.drainPendingTurnEnds(entry)
           await entry.leaseManager.pauseNow(combinedSignal)
           this.assertNotStale(capturedGen, sessionId, request.sessionId)
           return { action: 'pause', status: this.getStatus(sessionId), message: 'Cloud sandbox paused' }
         }
         case 'rebuild': {
+          await this.drainPendingTurnEnds(entry)
+          await entry.bridge.closeResidentSession()
           await entry.leaseManager.rebuild(combinedSignal)
           this.assertNotStale(capturedGen, sessionId, request.sessionId)
           return { action: 'rebuild', status: this.getStatus(sessionId), message: 'Cloud sandbox rebuilt' }
@@ -1340,9 +1390,11 @@ export class MayflySandboxService extends Service {
             lease.release()
           }
           entry.approvalLeases.clear()
+          await entry.bridge.closeResidentSession()
           await entry.leaseManager.destroy(combinedSignal)
           entry.currentBranch = DEFAULT_WORKING_BRANCH
           entry.publishedLayer = null
+          entry.knownMainHead = null
           entry.storageTier = null
           entry.workspaceMountPath = DEFAULT_SANDBOX_ROOT
           entry.mapper.setSandboxRoot(DEFAULT_SANDBOX_ROOT)
@@ -1357,6 +1409,7 @@ export class MayflySandboxService extends Service {
           }
         }
         case 'import-preview': {
+          await this.drainPendingTurnEnds(entry)
           const onConflict = normalizeConflictPolicy(request.onConflict)
           const preview = await this.previewImportForEntry(entry, {
             ...(request.branch === undefined ? {} : { branch: request.branch }),
@@ -1364,7 +1417,7 @@ export class MayflySandboxService extends Service {
             ...(request.targetDir === undefined ? {} : { targetDir: request.targetDir }),
             ...(request.extraExcludes === undefined ? {} : { extraExcludes: request.extraExcludes }),
             onConflict,
-            ...(request.includeDiff === undefined ? {} : { includeDiff: request.includeDiff }),
+            includeDiff: request.includeDiff ?? true,
             dryRun: true,
           }, combinedSignal)
           this.assertNotStale(capturedGen, sessionId, request.sessionId)
@@ -1391,6 +1444,7 @@ export class MayflySandboxService extends Service {
           }
         }
         case 'import': {
+          await this.drainPendingTurnEnds(entry)
           const onConflict = normalizeConflictPolicy(request.onConflict)
           const imported = await this.applyImportForEntry(entry, {
             ...(request.branch === undefined ? {} : { branch: request.branch }),
@@ -1413,6 +1467,7 @@ export class MayflySandboxService extends Service {
           }
         }
         case 'export-preview': {
+          await this.drainPendingTurnEnds(entry)
           const onConflict = normalizeConflictPolicy(request.onConflict)
           const preview = await this.computeExportPreviewForEntry(entry, {
             ...(request.branch === undefined ? {} : { branch: request.branch }),
@@ -1420,7 +1475,7 @@ export class MayflySandboxService extends Service {
             ...(request.targetDir === undefined ? {} : { targetDir: request.targetDir }),
             ...(request.includeIgnored === undefined ? {} : { includeIgnored: request.includeIgnored }),
             onConflict,
-            ...(request.includeDiff === undefined ? {} : { includeDiff: request.includeDiff }),
+            includeDiff: request.includeDiff ?? true,
           }, combinedSignal)
           this.assertNotStale(capturedGen, sessionId, request.sessionId)
           return {
@@ -1431,6 +1486,7 @@ export class MayflySandboxService extends Service {
           }
         }
         case 'export-apply': {
+          await this.drainPendingTurnEnds(entry)
           const onConflict = normalizeConflictPolicy(request.onConflict)
           const result = await this.applyExportResultForEntry(entry, {
             ...(request.branch === undefined ? {} : { branch: request.branch }),
@@ -1494,6 +1550,7 @@ export class MayflySandboxService extends Service {
       }
       await entry.subagents.dispose({ unmount: false })
       await entry.leaseManager.dispose()
+      await entry.bridge.closeResidentSession()
       await entry.isolatedCtx.fiber.dispose()
     }
     this.subagentToParent.clear()
@@ -1514,6 +1571,7 @@ export class MayflySandboxService extends Service {
     const combinedSignal = AbortSignal.any([this.lifetime.signal, signal])
     combinedSignal.throwIfAborted()
     const entry = this.requireManagedSession(binding.sessionId)
+    await this.drainPendingTurnEnds(entry)
     try {
       return await fn(entry, combinedSignal)
     } catch (error) {
@@ -1536,6 +1594,7 @@ export class MayflySandboxService extends Service {
     cachedList?: LayerFsBranchListResult,
   ): Promise<LayerFsBranchListResult> {
     const listRes = cachedList ?? await entry.bridge.branchList(false, signal)
+    entry.knownMainHead = listRes.mainHead ?? null
     const known = targetBranch === entry.currentBranch
       || entry.subagents.listBindings().some(sub => sub.branchName === targetBranch)
       || listRes.branches.some(b => b.name === targetBranch)
@@ -1552,7 +1611,8 @@ export class MayflySandboxService extends Service {
   ): Promise<ResolvedWorkspaceMount> {
     if (branch === entry.currentBranch) {
       if (entry.workspaceMountPath === DEFAULT_SANDBOX_ROOT) {
-        entry.workspaceMountPath = await ensureBranchAndMount(
+        await ensureBranchForked(entry.bridge, entry.currentBranch, 'main', signal)
+        entry.workspaceMountPath = await mountWorkspaceRecoveringExisting(
           entry.bridge,
           entry.currentBranch,
           entry.workspaceName,
@@ -1573,6 +1633,24 @@ export class MayflySandboxService extends Service {
         workspaceKey: subMatch.workspaceKey,
         mountPath: subMatch.workspaceMountPath,
         release: async () => undefined,
+      }
+    }
+    if (branch === 'main') {
+      const tempBranch = makeTempTag('__mf_ro_main')
+      await entry.bridge.branchFork(tempBranch, 'main', signal)
+      try {
+        const mounted = await entry.bridge.workspaceMount(tempBranch, makeTempTag('ws-xfer'), signal)
+        return {
+          workspaceKey: mounted.workspaceKey,
+          mountPath: mounted.mountPath,
+          release: async () => {
+            await entry.bridge.workspaceUnmount(mounted.workspaceKey).catch(ignoreRejection)
+            await entry.bridge.branchDelete(tempBranch).catch(ignoreRejection)
+          },
+        }
+      } catch (err) {
+        await entry.bridge.branchDelete(tempBranch).catch(ignoreRejection)
+        throw err
       }
     }
     const mounted = await entry.bridge.workspaceMount(branch, makeTempTag('ws-xfer'), signal)
@@ -1632,14 +1710,10 @@ export class MayflySandboxService extends Service {
     const runBatchHash = async (
       workspaceKey: string,
       mountPath: string,
-    ): Promise<{ readonly hashes: Map<string, string | null>, readonly rootFileCount?: number | undefined } | null> => {
+    ): Promise<Map<string, string | null> | null> => {
       const merged = new Map<string, string | null>()
-      let rootFileCount: number | undefined
       for (let i = 0; i < chunks.length; i += 1) {
         signal.throwIfAborted()
-        const countRoot = i === 0 && options.countSubdir !== undefined
-          ? (options.countSubdir === '' ? mountPath : `${mountPath}/${options.countSubdir}`)
-          : undefined
         const res = await entry.bridge.workspaceExec(
           workspaceKey,
           ['node', '--input-type=module', '-e', BATCH_HASH_SCRIPT],
@@ -1647,7 +1721,6 @@ export class MayflySandboxService extends Service {
             stdin: JSON.stringify({
               root: mountPath,
               paths: chunks[i],
-              ...(countRoot === undefined ? {} : { countRoot }),
             }),
             signal,
           },
@@ -1666,52 +1739,53 @@ export class MayflySandboxService extends Service {
         for (const [k, v] of parsed.hashes.entries()) {
           merged.set(k, v)
         }
-        if (parsed.rootFileCount !== undefined) {
-          rootFileCount = parsed.rootFileCount
-        }
       }
-      return {
-        hashes: merged,
-        ...(rootFileCount === undefined ? {} : { rootFileCount }),
-      }
+      return merged
     }
 
     if (branch === entry.currentBranch) {
-      const parsed = await runBatchHash(entry.workspaceKey, entry.workspaceMountPath)
-      return parsed === null
-        ? { available: false, hashes: new Map() }
-        : {
-          available: true,
-          hashes: parsed.hashes,
-          ...(parsed.rootFileCount === undefined ? {} : { rootFileCount: parsed.rootFileCount }),
-        }
+      const hashes = await runBatchHash(entry.workspaceKey, entry.workspaceMountPath)
+      return hashes === null ? { available: false, hashes: new Map() } : { available: true, hashes }
     }
 
     const subMatch = entry.subagents.listBindings().find(sub => sub.branchName === branch)
     if (subMatch !== undefined) {
-      const parsed = await runBatchHash(subMatch.workspaceKey, subMatch.workspaceMountPath)
-      return parsed === null
-        ? { available: false, hashes: new Map() }
-        : {
-          available: true,
-          hashes: parsed.hashes,
-          ...(parsed.rootFileCount === undefined ? {} : { rootFileCount: parsed.rootFileCount }),
-        }
+      const hashes = await runBatchHash(subMatch.workspaceKey, subMatch.workspaceMountPath)
+      return hashes === null ? { available: false, hashes: new Map() } : { available: true, hashes }
     }
 
-    if (branch !== 'main' && (uniquePaths.length >= BATCH_HASH_MOUNT_THRESHOLD || options.countSubdir !== undefined)) {
-      const mounted = await entry.bridge.workspaceMount(branch, makeTempTag('ws-hash'), signal)
-      try {
-        const parsed = await runBatchHash(mounted.workspaceKey, mounted.mountPath)
-        if (parsed !== null) {
-          return {
-            available: true,
-            hashes: parsed.hashes,
-            ...(parsed.rootFileCount === undefined ? {} : { rootFileCount: parsed.rootFileCount }),
+    {
+      const mergedBatch = new Map<string, string | null>()
+      let rootFileCount: number | undefined
+      let gotBatchResponse = false
+      for (let i = 0; i < chunks.length; i += 1) {
+        signal.throwIfAborted()
+        const batchRes = await entry.bridge.fileHashBatch(branch, chunks[i]!, {
+          ...(i === 0 && options.countSubdir !== undefined ? { countSubdir: options.countSubdir } : {}),
+          signal,
+        })
+        if (batchRes.symlinks.length > 0) {
+          throw new SandboxImportExportError(
+            'SYMLINK_ESCAPE',
+            `Refusing to access symbolic link "${batchRes.symlinks[0]}" inside sandbox`,
+          )
+        }
+        if (batchRes.hashes.size > 0 || batchRes.rootFileCount !== undefined) {
+          gotBatchResponse = true
+          for (const [k, v] of batchRes.hashes.entries()) {
+            mergedBatch.set(k, v)
+          }
+          if (batchRes.rootFileCount !== undefined) {
+            rootFileCount = batchRes.rootFileCount
           }
         }
-      } finally {
-        await entry.bridge.workspaceUnmount(mounted.workspaceKey).catch(ignoreRejection)
+      }
+      if (gotBatchResponse) {
+        return {
+          available: true,
+          hashes: mergedBatch,
+          ...(rootFileCount === undefined ? {} : { rootFileCount }),
+        }
       }
     }
 
@@ -1798,8 +1872,6 @@ export class MayflySandboxService extends Service {
 
     const uniquePaths = [...new Set(relPaths)]
     const canBatchTar = entry.driver.capabilities.supportsFileTransfer
-      && targetBranch !== 'main'
-      && targetBranch !== HOST_BASE_BRANCH
 
     if (canBatchTar) {
       const mount = await this.resolveWorkspaceMountForBranch(entry, targetBranch, signal)
@@ -1911,7 +1983,7 @@ export class MayflySandboxService extends Service {
     const mode = resolveTransferMode(request.paths, 'workspace')
     const targetBranch = this.resolveTargetImportBranch(entry, request.branch)
     const cleanTargetDir = normalizeTargetDir(request.targetDir)
-    const includeDiff = request.includeDiff !== false
+    const diffMode = resolveTransferDiffMode(request.includeDiff)
 
     const snap = entry.leaseManager.snapshot()
     const isColdCurrentBranch = options.wasColdBeforeWake ?? (
@@ -1927,6 +1999,9 @@ export class MayflySandboxService extends Service {
       const canonicalRoot = await realpath(entry.hostRoot)
       const validSelection: string[] = []
       const changedFiles: SandboxImportFileDiff[] = []
+      const diffBlocks: Array<{ readonly path: string, readonly disposition: string, readonly diff: string }> = []
+      const diffByPath = new Map<string, string>()
+      const computeAddedDiff = shouldComputeTransferDiff(diffMode, 'added')
       for (let i = 0; i < selection.files.length; i += 1) {
         signal.throwIfAborted()
         const rel = selection.files[i]!
@@ -1943,39 +2018,37 @@ export class MayflySandboxService extends Service {
           continue
         }
         validSelection.push(rel)
-        if (includeDiff) {
+        if (computeAddedDiff) {
+          let diff: string
+          let binary: boolean
           if (hostDiffFile.tooLarge || hostDiffFile.bytes === null) {
             const hashed = await sha256FileSafe(entry.hostRoot, rel, canonicalRoot)
-            const diff = formatOversizedImportDiff(
+            binary = hostDiffFile.binary
+            diff = formatOversizedImportDiff(
               '/dev/null',
               `host/${rel}`,
               null,
               hostDiffFile.size,
               hashed?.hash ?? '00000000',
-              hostDiffFile.binary,
+              binary,
             )
-            changedFiles.push({
-              path: rel,
-              status: 'added',
-              disposition: 'added',
-              sizeBytes: hostDiffFile.size,
-              binary: hostDiffFile.binary,
-              diff,
-            })
           } else {
-            const { binary, diff } = computeUnifiedDiff(rel, null, hostDiffFile.bytes, {
+            const computed = computeUnifiedDiff(rel, null, hostDiffFile.bytes, {
               oldLabel: '/dev/null',
               newLabel: `host/${rel}`,
             })
-            changedFiles.push({
-              path: rel,
-              status: 'added',
-              disposition: 'added',
-              sizeBytes: hostDiffFile.size,
-              binary,
-              diff,
-            })
+            binary = computed.binary
+            diff = computed.diff
           }
+          changedFiles.push({
+            path: rel,
+            status: 'added',
+            disposition: 'added',
+            sizeBytes: hostDiffFile.size,
+            binary,
+          })
+          diffBlocks.push({ path: rel, disposition: 'added', diff })
+          diffByPath.set(rel, diff)
         } else {
           changedFiles.push({
             path: rel,
@@ -1986,27 +2059,40 @@ export class MayflySandboxService extends Service {
           })
         }
       }
-      const patch = includeDiff ? formatCombinedPatch(changedFiles) : ''
+      const patch = computeAddedDiff ? formatCombinedPatch(diffBlocks) : ''
       return {
         mode,
         targetBranch,
         cleanTargetDir,
         hasHostBase: false,
+        targetHead: null,
+        mainHead: null,
         selectionFiles: validSelection,
         hostHashes: new Map(),
         excludedSecretsCount: selection.excludedSecretsCount,
         unchangedCount: 0,
         changedFiles,
+        diffByPath,
         allConflicts: [],
         patch,
       }
     }
 
     const runWarmAnalysis = async (instance: SandboxInstance): Promise<AnalyzedImportPlan> => {
-      const listRes = targetBranch !== entry.currentBranch
-        ? await this.assertTargetBranchExists(entry, targetBranch, signal)
-        : await entry.bridge.branchList(false, signal)
-      const hasHostBase = listRes.branches.some(b => b.name === HOST_BASE_BRANCH)
+      let hasHostBase: boolean
+      let targetHead: string | null = null
+      let mainHead: string | null = entry.knownMainHead
+      if (isColdCurrentBranch) {
+        hasHostBase = true
+      } else {
+        const listRes = targetBranch !== entry.currentBranch
+          ? await this.assertTargetBranchExists(entry, targetBranch, signal)
+          : await entry.bridge.branchList(false, signal)
+        mainHead = listRes.mainHead ?? null
+        entry.knownMainHead = mainHead
+        hasHostBase = listRes.branches.some(b => b.name === HOST_BASE_BRANCH)
+        targetHead = listRes.branches.find(b => b.name === targetBranch)?.head ?? null
+      }
 
       const selection = await collectImportSelection(entry.hostRoot, {
         paths: request.paths,
@@ -2019,11 +2105,14 @@ export class MayflySandboxService extends Service {
           targetBranch,
           cleanTargetDir,
           hasHostBase,
+          targetHead,
+          mainHead,
           selectionFiles: [],
           hostHashes: new Map(),
           excludedSecretsCount: selection.excludedSecretsCount,
           unchangedCount: 0,
           changedFiles: [],
+          diffByPath: new Map(),
           allConflicts: [],
           patch: '',
         }
@@ -2057,11 +2146,14 @@ export class MayflySandboxService extends Service {
           targetBranch,
           cleanTargetDir,
           hasHostBase,
+          targetHead,
+          mainHead,
           selectionFiles: [],
           hostHashes,
           excludedSecretsCount: selection.excludedSecretsCount,
           unchangedCount: 0,
           changedFiles: [],
+          diffByPath: new Map(),
           allConflicts: [],
           patch: '',
         }
@@ -2118,7 +2210,14 @@ export class MayflySandboxService extends Service {
         })
       }
 
-      const diffEligible = includeDiff ? selectDiffEligibleIndices(pending, MAX_TRANSFER_RESULT_FILES) : new Set<number>()
+      const rawEligible = diffMode === 'none' ? new Set<number>() : selectDiffEligibleIndices(pending, MAX_TRANSFER_RESULT_FILES)
+      const diffEligible = new Set<number>()
+      for (const idx of rawEligible) {
+        const item = pending[idx]
+        if (item !== undefined && shouldComputeTransferDiff(diffMode, item.disposition)) {
+          diffEligible.add(idx)
+        }
+      }
       const remoteDiffPaths: string[] = []
       for (const idx of diffEligible) {
         const item = pending[idx]
@@ -2135,10 +2234,26 @@ export class MayflySandboxService extends Service {
         : { files: new Map<string, { readonly content: Uint8Array, readonly mode?: number }>(), oversized: new Map<string, number>() }
 
       const changedFiles: SandboxImportFileDiff[] = []
+      const diffBlocks: Array<{ readonly path: string, readonly disposition: string, readonly diff: string }> = []
+      const diffByPath = new Map<string, string>()
       for (let i = 0; i < pending.length; i += 1) {
         const item = pending[i]!
         const status: 'added' | 'modified' = item.disposition === 'added' ? 'added' : 'modified'
         if (!diffEligible.has(i)) {
+          let stillRegularFile = false
+          try {
+            const st = await lstat(path.join(canonicalRoot, item.rel))
+            stillRegularFile = st.isFile() && !st.isSymbolicLink()
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err
+          }
+          if (!stillRegularFile) {
+            if (mode === 'paths') {
+              throw new SandboxImportExportError('PATH_NOT_FOUND', `Import path vanished or is not a regular file: "${item.rel}"`)
+            }
+            continue
+          }
           changedFiles.push({
             path: item.rel,
             status,
@@ -2166,8 +2281,9 @@ export class MayflySandboxService extends Service {
             disposition: item.disposition,
             sizeBytes: hostDiffFile.size,
             binary: hostDiffFile.binary,
-            diff,
           })
+          diffBlocks.push({ path: item.rel, disposition: item.disposition, diff })
+          diffByPath.set(item.rel, diff)
           continue
         }
         const { binary, diff } = computeUnifiedDiff(item.rel, remoteBytes, hostDiffFile.bytes, {
@@ -2180,21 +2296,25 @@ export class MayflySandboxService extends Service {
           disposition: item.disposition,
           sizeBytes: hostDiffFile.size,
           binary,
-          diff,
         })
+        diffBlocks.push({ path: item.rel, disposition: item.disposition, diff })
+        diffByPath.set(item.rel, diff)
       }
 
-      const patch = includeDiff ? formatCombinedPatch(prioritizeConflictsForPatch(changedFiles)) : ''
+      const patch = diffBlocks.length > 0 ? formatCombinedPatch(prioritizeConflictsForPatch(diffBlocks)) : ''
       return {
         mode,
         targetBranch,
         cleanTargetDir,
         hasHostBase,
+        targetHead,
+        mainHead,
         selectionFiles: hostEntries.map(e => e.rel),
         hostHashes,
         excludedSecretsCount: selection.excludedSecretsCount,
         unchangedCount,
         changedFiles,
+        diffByPath,
         allConflicts,
         patch,
       }
@@ -2300,6 +2420,8 @@ export class MayflySandboxService extends Service {
       skipped: [],
       patch: plan.patch,
       commitId: null,
+      head: plan.targetHead,
+      mainHead: plan.mainHead,
     }
   }
 
@@ -2339,7 +2461,9 @@ export class MayflySandboxService extends Service {
         skipped = plan.allConflicts
       } else {
         if (plan.allConflicts.length > 0) {
-          throw new SandboxImportExportError('TRANSFER_CONFLICT', formatConflictMessage('import', plan.allConflicts))
+          const conflictHeader = formatConflictMessage('import', plan.allConflicts)
+          const conflictDetail = plan.patch !== '' ? `${conflictHeader}\n\n${plan.patch}` : conflictHeader
+          throw new SandboxImportExportError('TRANSFER_CONFLICT', conflictDetail)
         }
         appliedDetails = plan.changedFiles
         skipped = []
@@ -2353,7 +2477,9 @@ export class MayflySandboxService extends Service {
         const targetMount = await this.resolveWorkspaceMountForBranch(entry, plan.targetBranch, signal)
         let commitId: string | null = null
         try {
-          await entry.bridge.workspaceCommit(targetMount.workspaceKey, 'mayfly: pre-import checkpoint', signal)
+          if (!wasColdBeforeWake) {
+            await entry.bridge.workspaceCommit(targetMount.workspaceKey, 'mayfly: pre-import checkpoint', signal)
+          }
           if (plan.cleanTargetDir !== undefined) {
             const destPath = `${targetMount.mountPath}/${plan.cleanTargetDir}`
             const mkdirRes = await entry.bridge.workspaceExec(
@@ -2391,6 +2517,8 @@ export class MayflySandboxService extends Service {
           skipped: [],
           patch: '',
           commitId,
+          head: commitId ?? plan.targetHead,
+          mainHead: plan.mainHead,
         }
       }
 
@@ -2425,12 +2553,17 @@ export class MayflySandboxService extends Service {
           skipped,
           patch: '',
           commitId: null,
+          head: plan.targetHead,
+          mainHead: plan.mainHead,
         }
       }
 
-      const appliedPatch = request.includeDiff === false
+      const appliedDiffEntries = appliedDetails
+        .map(f => ({ path: f.path, disposition: f.disposition, diff: plan.diffByPath.get(f.path) }))
+        .filter((f): f is { path: string, disposition: SandboxImportFileDiff['disposition'], diff: string } => f.diff !== undefined)
+      const appliedPatch = request.includeDiff === false || appliedDiffEntries.length === 0
         ? ''
-        : formatCombinedPatch(prioritizeConflictsForPatch(appliedDetails))
+        : formatCombinedPatch(prioritizeConflictsForPatch(appliedDiffEntries))
       const cappedFiles = capTransferFiles(filesToUpload)
       const cappedDetails = capTransferFiles(appliedDetails)
 
@@ -2447,7 +2580,9 @@ export class MayflySandboxService extends Service {
         try {
           await entry.driver.uploadBytes(instance, remoteArchivePath, archive, signal)
           uploaded = true
-          await entry.bridge.workspaceCommit(targetMount.workspaceKey, 'mayfly: pre-import checkpoint', signal)
+          if (!wasColdBeforeWake) {
+            await entry.bridge.workspaceCommit(targetMount.workspaceKey, 'mayfly: pre-import checkpoint', signal)
+          }
           const destPath = plan.cleanTargetDir === undefined
             ? targetMount.mountPath
             : `${targetMount.mountPath}/${plan.cleanTargetDir}`
@@ -2510,6 +2645,8 @@ export class MayflySandboxService extends Service {
         skipped,
         patch: appliedPatch,
         commitId,
+        head: commitId ?? plan.targetHead,
+        mainHead: plan.mainHead,
       }
     } finally {
       lease.release()
@@ -2681,7 +2818,7 @@ export class MayflySandboxService extends Service {
       throw new SandboxTransferError('SANDBOX_BRANCH_NOT_FOUND', 'Source LayerFS branch name must be non-empty')
     }
     const cleanTargetDir = normalizeTargetDir(request.targetDir)
-    const includeDiff = request.includeDiff !== false
+    const diffMode = resolveTransferDiffMode(request.includeDiff)
 
     const lease = entry.leaseManager.acquireLease('tool')
     try {
@@ -2789,8 +2926,16 @@ export class MayflySandboxService extends Service {
         })
       }
 
-      const diffEligible = includeDiff ? selectDiffEligibleIndices(classified, MAX_TRANSFER_RESULT_FILES) : new Set<number>()
+      const rawEligible = diffMode === 'none' ? new Set<number>() : selectDiffEligibleIndices(classified, MAX_TRANSFER_RESULT_FILES)
+      const diffEligible = new Set<number>()
+      for (const idx of rawEligible) {
+        const item = classified[idx]
+        if (item !== undefined && shouldComputeTransferDiff(diffMode, item.disposition)) {
+          diffEligible.add(idx)
+        }
+      }
       const allFiles: SandboxExportFileDiff[] = []
+      const diffBlocks: Array<{ readonly path: string, readonly disposition: string, readonly diff: string }> = []
       for (let i = 0; i < classified.length; i += 1) {
         const item = classified[i]!
         if (diffEligible.has(i)) {
@@ -2804,8 +2949,8 @@ export class MayflySandboxService extends Service {
             disposition: item.disposition,
             ...(item.sourceBytes === null ? {} : { sizeBytes: item.sourceBytes.byteLength }),
             binary,
-            diff,
           })
+          diffBlocks.push({ path: item.rel, disposition: item.disposition, diff })
         } else {
           const binary = (item.destBytes !== null && isBinaryBytes(item.destBytes))
             || (item.sourceBytes !== null && isBinaryBytes(item.sourceBytes))
@@ -2819,7 +2964,7 @@ export class MayflySandboxService extends Service {
         }
       }
 
-      const patch = includeDiff ? formatCombinedPatch(prioritizeConflictsForPatch(allFiles)) : ''
+      const patch = diffBlocks.length > 0 ? formatCombinedPatch(prioritizeConflictsForPatch(diffBlocks)) : ''
       const basePreview = await previewExportFromSandbox(entry.hostRoot, allFiles, patch, {
         mode,
         branch: targetBranch,
@@ -2830,6 +2975,7 @@ export class MayflySandboxService extends Service {
         ...(this.options.gitStatusRunner === undefined ? {} : { gitStatusRunner: this.options.gitStatusRunner }),
       })
       const cappedConflicts = capTransferFiles(allConflicts)
+      const overwriteCount = basePreview.overwriteCount!
       const preview: SandboxExportPreview = {
         ...basePreview,
         unchangedCount,
@@ -2837,6 +2983,11 @@ export class MayflySandboxService extends Service {
         conflicts: cappedConflicts.files,
       }
       return {
+        mode,
+        targetBranch,
+        cleanTargetDir,
+        overwriteCount,
+        cappedConflicts: cappedConflicts.files,
         preview,
         allFiles,
         allConflicts,
@@ -2867,15 +3018,15 @@ export class MayflySandboxService extends Service {
     const capped = capTransferFiles(plan.allFiles)
     return {
       dryRun: true,
-      mode: plan.preview.mode ?? 'branch',
-      branch: plan.preview.branch ?? entry.currentBranch,
+      mode: plan.mode,
+      branch: plan.targetBranch,
       hostRoot: plan.preview.hostRoot,
-      targetDir: plan.preview.targetDir ?? null,
+      targetDir: plan.cleanTargetDir ?? null,
       localDirty: plan.preview.localDirty,
-      overwriteCount: plan.preview.overwriteCount ?? 0,
+      overwriteCount: plan.overwriteCount,
       unchangedCount: plan.unchangedCount,
       conflictCount: plan.allConflicts.length,
-      conflicts: plan.preview.conflicts ?? [],
+      conflicts: plan.cappedConflicts,
       fileCount: counts.total,
       counts,
       files: capped.files,
@@ -2900,10 +3051,7 @@ export class MayflySandboxService extends Service {
     const lease = entry.leaseManager.acquireLease('tool')
     try {
       const plan = await this.computeExportPlanForEntry(entry, request, signal)
-      const { preview } = plan
-      const mode = preview.mode ?? 'branch'
-      const targetBranch = preview.branch ?? entry.currentBranch
-      const cleanTargetDir = preview.targetDir ?? undefined
+      const { preview, mode, targetBranch, cleanTargetDir } = plan
 
       let filesToApply: readonly SandboxExportFileDiff[]
       let skippedConflicts: readonly string[]
@@ -2915,7 +3063,9 @@ export class MayflySandboxService extends Service {
         skippedConflicts = plan.allConflicts
       } else {
         if (plan.allConflicts.length > 0) {
-          throw new SandboxImportExportError('TRANSFER_CONFLICT', formatConflictMessage('export', plan.allConflicts))
+          const conflictHeader = formatConflictMessage('export', plan.allConflicts)
+          const conflictDetail = preview.patch !== '' ? `${conflictHeader}\n\n${preview.patch}` : conflictHeader
+          throw new SandboxImportExportError('TRANSFER_CONFLICT', conflictDetail)
         }
         filesToApply = plan.allFiles
         skippedConflicts = []
@@ -2930,12 +3080,12 @@ export class MayflySandboxService extends Service {
           mode,
           branch: targetBranch,
           hostRoot: preview.hostRoot,
-          targetDir: preview.targetDir ?? null,
+          targetDir: cleanTargetDir ?? null,
           localDirty: preview.localDirty,
-          overwriteCount: preview.overwriteCount ?? 0,
+          overwriteCount: plan.overwriteCount,
           unchangedCount: plan.unchangedCount,
           conflictCount: plan.allConflicts.length,
-          conflicts: preview.conflicts ?? [],
+          conflicts: plan.cappedConflicts,
           fileCount: counts.total,
           counts,
           files: capped.files,
@@ -2985,12 +3135,12 @@ export class MayflySandboxService extends Service {
         mode,
         branch: targetBranch,
         hostRoot: preview.hostRoot,
-        targetDir: preview.targetDir ?? null,
+        targetDir: cleanTargetDir ?? null,
         localDirty: preview.localDirty,
-        overwriteCount: preview.overwriteCount ?? 0,
+        overwriteCount: plan.overwriteCount,
         unchangedCount: plan.unchangedCount,
         conflictCount: plan.allConflicts.length,
-        conflicts: preview.conflicts ?? [],
+        conflicts: plan.cappedConflicts,
         fileCount: counts.total,
         counts,
         files: capped.files,
@@ -3209,6 +3359,16 @@ export class MayflySandboxService extends Service {
       exec: async (inst, req) => (await ensureDriver()).exec(inst, req),
       uploadBytes: async (inst, remotePath, bytes, sig) => (await ensureDriver()).uploadBytes(inst, remotePath, bytes, sig),
       downloadBytes: async (inst, remotePath, sig) => (await ensureDriver()).downloadBytes(inst, remotePath, sig),
+      startSession: async (inst, req) => {
+        const underlying = await ensureDriver()
+        if (typeof underlying.startSession !== 'function') {
+          throw Object.assign(
+            new Error('Underlying sandbox driver does not support persistent sessions'),
+            { code: 'SANDBOX_UNSUPPORTED' as const },
+          )
+        }
+        return underlying.startSession(inst, req)
+      },
       getPortUrl: (inst, port) => cached !== undefined
         ? cached.driver.getPortUrl(inst, port)
         : `https://${String(port)}-${inst.id}.${mergeWorkspaceSandboxSettings(this.readSandboxSettings(), getWorkspaceConfig?.()).domain ?? settings.domain ?? 'e2b.app'}`,
@@ -3271,15 +3431,19 @@ export class MayflySandboxService extends Service {
       resolveAgentBinding: agent => this.resolveAgentBindingForAgent(agent),
       branchList: async (binding, includeCommits, signal) => {
         const entry = this.requireManagedSession(binding.sessionId)
+        await this.drainPendingTurnEnds(entry)
         const lease = entry.leaseManager.acquireLease('tool')
         try {
-          return await entry.bridge.branchList(includeCommits, signal)
+          const listed = await entry.bridge.branchList(includeCommits, signal)
+          entry.knownMainHead = listed.mainHead ?? null
+          return listed
         } finally {
           lease.release()
         }
       },
-      branchDiff: async (binding, from, to, pathFilter, signal) => {
+      branchDiff: async (binding, from, to, pathFilter, signal, _options) => {
         const entry = this.requireManagedSession(binding.sessionId)
+        await this.drainPendingTurnEnds(entry)
         const trimmedFrom = from.trim()
         const trimmedTo = to.trim()
         const lease = entry.leaseManager.acquireLease('tool')
@@ -3293,15 +3457,23 @@ export class MayflySandboxService extends Service {
       branchCheckout: async (binding, branch, create, signal) => {
         const targetBranch = assertMutableBranch(branch, 'check out')
         const entry = this.requireManagedSession(binding.sessionId)
+        await this.drainPendingTurnEnds(entry)
         const lease = entry.leaseManager.acquireLease('tool')
         try {
           const previousBranch = entry.currentBranch
           await entry.bridge.workspaceCommit(entry.workspaceKey, `mayfly: checkout from ${previousBranch}`, signal)
+          let head: string | null = null
           if (create) {
-            await entry.bridge.branchFork(targetBranch, previousBranch, signal)
+            const forked = await entry.bridge.branchFork(targetBranch, previousBranch, signal)
+            head = forked.head
           }
           await entry.bridge.workspaceUnmount(entry.workspaceKey, signal)
           const mounted = await entry.bridge.workspaceMount(targetBranch, entry.workspaceName, signal)
+          if (!create) {
+            const listed = await entry.bridge.branchList(false, signal)
+            entry.knownMainHead = listed.mainHead ?? null
+            head = listed.branches.find(b => b.name === targetBranch)?.head ?? null
+          }
           entry.currentBranch = targetBranch
           entry.workspaceMountPath = mounted.mountPath || DEFAULT_SANDBOX_ROOT
           entry.mapper.setSandboxRoot(entry.workspaceMountPath)
@@ -3311,6 +3483,8 @@ export class MayflySandboxService extends Service {
             previousBranch,
             workspaceKey: mounted.workspaceKey,
             created: create,
+            head,
+            mainHead: entry.knownMainHead,
           }
         } finally {
           lease.release()
@@ -3324,13 +3498,22 @@ export class MayflySandboxService extends Service {
           ? undefined
           : assertMutableBranch(rawInto, 'merge into')
         const entry = this.requireManagedSession(binding.sessionId)
+        await this.drainPendingTurnEnds(entry)
         const lease = entry.leaseManager.acquireLease('tool')
         try {
           await this.commitReferencedWorkspaces(entry, binding, [trimmedSource, trimmedTarget], 'mayfly: pre-merge checkpoint', signal)
-          return await entry.bridge.branchMerge(trimmedSource, trimmedTarget, {
+          const outcome = await entry.bridge.branchMerge(trimmedSource, trimmedTarget, {
             ...(trimmedInto === undefined ? {} : { into: trimmedInto }),
             signal,
           })
+          if (outcome.status === 'merged') {
+            if (outcome.mainHead !== undefined) {
+              entry.knownMainHead = outcome.mainHead
+              return outcome
+            }
+            return { ...outcome, mainHead: entry.knownMainHead }
+          }
+          return outcome
         } finally {
           lease.release()
         }
@@ -3338,6 +3521,7 @@ export class MayflySandboxService extends Service {
       branchRewind: async (binding, branch, toCommit, signal) => {
         const targetBranch = assertMutableBranch(branch, 'rewind')
         const entry = this.requireManagedSession(binding.sessionId)
+        await this.drainPendingTurnEnds(entry)
         const lease = entry.leaseManager.acquireLease('tool')
         try {
           return await entry.bridge.branchRewind(targetBranch, toCommit, signal)
@@ -3348,15 +3532,25 @@ export class MayflySandboxService extends Service {
       branchPublish: async (binding, branch, expectedBase, expectedHead, signal) => {
         const targetBranch = assertMutableBranch(branch, 'publish')
         const entry = this.requireManagedSession(binding.sessionId)
+        await this.drainPendingTurnEnds(entry)
         const lease = entry.leaseManager.acquireLease('tool')
         try {
           await this.commitReferencedWorkspaces(entry, binding, [targetBranch], 'mayfly: pre-publish checkpoint', signal)
           const outcome = await entry.bridge.branchPublish(targetBranch, expectedBase, expectedHead, signal)
-          if (outcome.status === 'published' && outcome.layer !== null) {
-            entry.publishedLayer = outcome.layer
-            this.persistWorkspaceState(entry)
+          if (outcome.status === 'published') {
+            if (outcome.layer !== null) {
+              entry.publishedLayer = outcome.layer
+              this.persistWorkspaceState(entry)
+            }
+            const nextMainHead = outcome.mainHead ?? outcome.layer ?? entry.knownMainHead
+            entry.knownMainHead = nextMainHead
+            return { ...outcome, mainHead: nextMainHead }
           }
-          return outcome
+          if (outcome.mainHead !== undefined) {
+            entry.knownMainHead = outcome.mainHead
+            return outcome
+          }
+          return { ...outcome, mainHead: entry.knownMainHead }
         } finally {
           lease.release()
         }

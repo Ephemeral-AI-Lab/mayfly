@@ -126,7 +126,7 @@ export function buildStorageMountScript(options?: StorageMountOptions): string {
     '      if [ -s "$IMG" ] || [ "$TARGET_BYTES" -ge "$MIN_BYTES" ]; then',
     '        if [ ! -s "$IMG" ]; then',
     '          CREATED_IMG=1',
-    '          if truncate -s "$TARGET_BYTES" "$IMG" 2>/dev/null && mkfs.ext4 -q -F -m 1 "$IMG" >/dev/null 2>&1; then',
+    '          if truncate -s "$TARGET_BYTES" "$IMG" 2>/dev/null && mkfs.ext4 -q -F -m 0 -E lazy_itable_init=1,lazy_journal_init=1,nodiscard "$IMG" >/dev/null 2>&1; then',
     '            :',
     '          else',
     '            rm -f "$IMG" 2>/dev/null || true',

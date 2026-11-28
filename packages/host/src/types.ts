@@ -566,7 +566,6 @@ export interface MayflySandboxExportFileDiff {
   readonly disposition?: MayflySandboxTransferDisposition | undefined
   readonly sizeBytes?: number | undefined
   readonly binary?: boolean | undefined
-  readonly diff?: string | undefined
 }
 
 /** Readonly preview before applying an explicit human-approved export to local disk. */
@@ -591,7 +590,6 @@ export interface MayflySandboxImportFileDiff {
   readonly disposition: 'added' | 'fast-forward' | 'conflict'
   readonly sizeBytes?: number | undefined
   readonly binary?: boolean | undefined
-  readonly diff?: string | undefined
 }
 
 /** Readonly preview before applying a Host -> Sandbox import when conflicts exist. */

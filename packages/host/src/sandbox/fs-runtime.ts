@@ -1,12 +1,14 @@
 /**
  * Transparent cloud-sandbox execution-world services (`FileSystem` and
- * `SubprocessRuntime`), bidirectional `WorkspacePathMapper`, LayerFS-backed
- * optimistic-locking filesystem with `dsh-fs-patch` support, ripgrep path
- * rewriting, and zero-overhead Host-plane routing proxies.
+ * `SubprocessRuntime`), bidirectional `WorkspacePathMapper`, compound-RPC
+ * LayerFS-backed optimistic-locking filesystem with `dsh-fs-patch` support,
+ * ripgrep path rewriting, and Host-plane routing proxies (including read-only
+ * Host skill directory passthrough).
  *
  * @module @ephemeral-ai/mayfly-host/sandbox/fs-runtime
  */
 
+import { lstatSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
@@ -54,7 +56,7 @@ import {
 } from './layerfs-bridge.ts'
 
 const DEFAULT_DIFF_BASIS_MAX_BYTES = 10 * 1024 * 1024
-const DEFAULT_STREAM_CHUNK_BYTES = 64 * 1024
+export const DEFAULT_STREAM_CHUNK_BYTES = 1024 * 1024
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 const HOST_RG_PATTERN = /(?:^|[\\/])@vscode[\\/]ripgrep(?:-[^\\/]+)?[\\/].*rg(?:\.exe)?$/iu
 const HOST_LOCAL_ENV_PATTERN = /^DSH_(?:HOME|INSTALL_DIR|NODE_EXECUTABLE|PROFILE_DIR|BIN)$/iu
@@ -66,11 +68,11 @@ export interface SandboxSessionRuntime {
   readonly subprocess: SubprocessRuntime
 }
 
-/** Narrow bridge surface required by `SandboxFileSystem`. */
+/** Narrow bridge surface required by `SandboxFileSystem` (with optional compound atomic fast-paths). */
 export type SandboxFileSystemBridge = Pick<
   LayerFsBridge,
   'fileRead' | 'fileWrite' | 'fileEdit' | 'fileStat' | 'fileList' | 'fileDelete' | 'fileMove'
->
+> & Partial<Pick<LayerFsBridge, 'fileWriteAtomic' | 'fileEditAtomic' | 'fileDeleteAtomic'>>
 
 /** Narrow bridge surface required by `SandboxSubprocessRuntime`. */
 export type SandboxSubprocessBridge = Pick<LayerFsBridge, 'workspaceExec'>
@@ -95,6 +97,11 @@ export interface SandboxSubprocessRuntimeOptions {
   readonly ensureSandboxRoot?: (signal?: AbortSignal) => Promise<void>
   readonly sandboxRgPath?: string
   readonly defaultShell?: string
+}
+
+/** Options for `SandboxRoutingFileSystem`, including read-only Host skill directory passthrough. */
+export interface SandboxRoutingFileSystemOptions {
+  readonly readonlyHostDirs?: readonly string[]
 }
 
 function normalizePosix(input: string): string {
@@ -199,6 +206,10 @@ function restoreEol(lfText: string, eol: '\n' | '\r\n'): string {
   return eol === '\r\n' ? lfText.replace(/\n/gu, '\r\n') : lfText
 }
 
+function optionalSignal(signal: AbortSignal | undefined): { readonly signal?: AbortSignal } {
+  return signal === undefined ? {} : { signal }
+}
+
 function decodeStrictUtf8(bytes: Uint8Array, displayPath: string): string {
   if (bytes.includes(0)) {
     throw new FsError(`"${displayPath}" appears to be binary (contains NUL bytes)`, 'FS_NOT_TEXT')
@@ -207,6 +218,18 @@ function decodeStrictUtf8(bytes: Uint8Array, displayPath: string): string {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch (cause) {
     throw new FsError(`"${displayPath}" is not valid UTF-8 text`, 'FS_NOT_TEXT', { cause })
+  }
+}
+
+function decodeOptionalBasis(bytes: Uint8Array | null | undefined, maxBytes: number): string | null {
+  if (bytes === null || bytes === undefined || bytes.byteLength >= maxBytes) return null
+  if (bytes.includes(0)) return null
+  try {
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const normalized = normalizeToLf(raw).text
+    return Buffer.byteLength(normalized, 'utf8') < maxBytes ? normalized : null
+  } catch {
+    return null
   }
 }
 
@@ -234,7 +257,7 @@ export function mapToFsError(operation: string, displayPath: string, error: unkn
       [/\bFS_TOO_LARGE\b/u, 'FS_TOO_LARGE'],
       [/\bFS_NOT_TEXT\b/u, 'FS_NOT_TEXT'],
       [/\bFS_NOT_DIRECTORY\b|\bENOTDIR\b/u, 'FS_NOT_DIRECTORY'],
-      [/\bFS_NOT_REGULAR_FILE\b|\bEISDIR\b/u, 'FS_NOT_REGULAR_FILE'],
+      [/\bFS_NOT_REGULAR_FILE\b|\bEISDIR\b|\bELOOP\b/u, 'FS_NOT_REGULAR_FILE'],
       [/\bFS_PERMISSION_DENIED\b|\bEACCES\b|\bEPERM\b/u, 'FS_PERMISSION_DENIED'],
       [/\bFS_SANDBOX_DENIED\b/u, 'FS_SANDBOX_DENIED'],
       [/\bFS_STALE_VERSION\b/u, 'FS_STALE_VERSION'],
@@ -261,8 +284,8 @@ export function mapToFsError(operation: string, displayPath: string, error: unkn
 }
 
 /**
- * Cloud-sandbox `FileSystem` backed by `LayerFsBridge` private namespace /
- * `lfs.file.*` operations, per-target locking, `FsVersion` optimistic guards,
+ * Cloud-sandbox `FileSystem` backed by `LayerFsBridge` compound atomic
+ * operations, per-target locking, `FsVersion` optimistic guards,
  * `sandboxPolicy` fencing, and `@deepseek-ai/dsh-fs-patch` hunk application.
  */
 export class SandboxFileSystem extends FileSystem {
@@ -330,7 +353,7 @@ export class SandboxFileSystem extends FileSystem {
     try {
       const st = await this.bridge.fileStat(this.scope, String(target.targetKey), {
         followSymlinks: true,
-        ...(signal === undefined ? {} : { signal }),
+        ...optionalSignal(signal),
       })
       if (st === undefined) return undefined
       const type: FsInfo['type'] = st.type === 'file' || st.type === 'directory' ? st.type : 'other'
@@ -357,7 +380,7 @@ export class SandboxFileSystem extends FileSystem {
       displayPath = resolved.displayPath
       const st = await this.bridge.fileStat(this.scope, resolved.sandboxPath, {
         followSymlinks: false,
-        ...(signal === undefined ? {} : { signal }),
+        ...optionalSignal(signal),
       })
       if (st === undefined) return undefined
       return {
@@ -380,7 +403,7 @@ export class SandboxFileSystem extends FileSystem {
       const res = await this.bridge.fileRead(this.scope, String(target.targetKey), {
         encoding: 'base64',
         maxBytes,
-        ...(signal === undefined ? {} : { signal }),
+        ...optionalSignal(signal),
       })
       const bytes = Buffer.from(res.content, 'base64')
       if (bytes.byteLength > maxBytes) {
@@ -407,7 +430,7 @@ export class SandboxFileSystem extends FileSystem {
         encoding: 'base64',
         offset: range.offset,
         length: range.length,
-        ...(signal === undefined ? {} : { signal }),
+        ...optionalSignal(signal),
       })
       const bytes = Buffer.from(res.content, 'base64')
       return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -418,18 +441,15 @@ export class SandboxFileSystem extends FileSystem {
 
   override async readText(target: FsTarget, signal?: AbortSignal): Promise<string> {
     this.checkAborted('read', target.displayPath, signal)
-    const info = await this.stat(target, signal)
-    if (info === undefined) {
-      throw new FsError(`cannot read "${target.displayPath}": not found`, 'FS_NOT_FOUND')
-    }
-    if (info.type !== 'file') {
-      throw new FsError(`cannot read "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
-    }
     try {
       const res = await this.bridge.fileRead(this.scope, String(target.targetKey), {
         encoding: 'base64',
-        ...(signal === undefined ? {} : { signal }),
+        followSymlinks: true,
+        ...optionalSignal(signal),
       })
+      if (res.stat !== undefined && res.stat.type !== 'file') {
+        throw new FsError(`cannot read "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
       const bytes = Buffer.from(res.content, 'base64')
       return decodeStrictUtf8(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), target.displayPath)
     } catch (error) {
@@ -488,13 +508,6 @@ export class SandboxFileSystem extends FileSystem {
 
   override async listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]> {
     this.checkAborted('list', target.displayPath, signal)
-    const info = await this.stat(target, signal)
-    if (info === undefined) {
-      throw new FsError(`cannot list "${target.displayPath}": not found`, 'FS_NOT_FOUND')
-    }
-    if (info.type !== 'directory') {
-      throw new FsError(`cannot list "${target.displayPath}": not a directory`, 'FS_NOT_DIRECTORY')
-    }
     try {
       const entries = await this.bridge.fileList(this.scope, String(target.targetKey), signal)
       return entries.map(entry => {
@@ -536,13 +549,28 @@ export class SandboxFileSystem extends FileSystem {
     this.enforceSandboxPolicy('edit', target, sandboxPolicy)
     return this.withLocks([String(target.targetKey)], async () => {
       this.checkAborted('edit', target.displayPath, signal)
-      const current = await this.readObservedRegularText(target, expected, signal, 'edit')
-      const { text: beforeLf, eol } = normalizeToLf(current.rawText)
       const oldLf = normalizeToLf(edit.oldString).text
-      const newLf = normalizeToLf(edit.newString).text
       if (oldLf === '') {
         throw new FsError(`cannot edit "${target.displayPath}": oldString must be non-empty`, 'FS_EDIT_NOT_FOUND')
       }
+
+      if (this.bridge.fileEditAtomic !== undefined) {
+        try {
+          const atomic = await this.bridge.fileEditAtomic(this.scope, String(target.targetKey), edit, {
+            sandboxEpoch: this.sandboxEpoch,
+            ...(expected === undefined ? {} : { expectedVersion: String(expected.version) }),
+            ...optionalSignal(signal),
+          })
+          const version = await this.resolveResultVersion(target, atomic.stat, atomic.commitId, signal)
+          return { version, before: atomic.before, after: atomic.after }
+        } catch (error) {
+          throw mapToFsError('edit', target.displayPath, error)
+        }
+      }
+
+      const current = await this.readObservedRegularText(target, expected, signal, 'edit')
+      const { text: beforeLf, eol } = normalizeToLf(current.rawText)
+      const newLf = normalizeToLf(edit.newString).text
 
       const parts = beforeLf.split(oldLf)
       const matches = parts.length - 1
@@ -580,6 +608,21 @@ export class SandboxFileSystem extends FileSystem {
         )
       }
       const storedAfter = restoreEol(applied.after, eol)
+      if (this.bridge.fileWriteAtomic !== undefined) {
+        try {
+          const written = await this.bridge.fileWriteAtomic(this.scope, String(target.targetKey), storedAfter, {
+            encoding: 'utf8',
+            expected: { kind: 'replaceIfVersion', version: current.info.version },
+            sandboxEpoch: this.sandboxEpoch,
+            readBefore: false,
+            ...optionalSignal(signal),
+          })
+          const version = await this.resolveResultVersion(target, written.stat, written.commitId, signal)
+          return { version, before: beforeLf, after: applied.after }
+        } catch (error) {
+          throw mapToFsError('patch', target.displayPath, error)
+        }
+      }
       const version = await this.commitWrite(target, storedAfter, signal)
       return { version, before: beforeLf, after: applied.after }
     })
@@ -594,6 +637,20 @@ export class SandboxFileSystem extends FileSystem {
     this.enforceSandboxPolicy('delete', target, sandboxPolicy)
     return this.withLocks([String(target.targetKey)], async () => {
       this.checkAborted('delete', target.displayPath, signal)
+      if (this.bridge.fileDeleteAtomic !== undefined) {
+        try {
+          const deleted = await this.bridge.fileDeleteAtomic(this.scope, String(target.targetKey), {
+            sandboxEpoch: this.sandboxEpoch,
+            diffBasisMaxBytes: this.diffBasisMaxBytes,
+            ...(expected === undefined ? {} : { expectedVersion: String(expected.version) }),
+            ...optionalSignal(signal),
+          })
+          return { before: decodeOptionalBasis(deleted.beforeBytes, this.diffBasisMaxBytes) }
+        } catch (error) {
+          throw mapToFsError('delete', target.displayPath, error)
+        }
+      }
+
       const info = await this.stat(target, signal)
       if (info === undefined) {
         if (expected !== undefined) {
@@ -682,6 +739,34 @@ export class SandboxFileSystem extends FileSystem {
     signal?: AbortSignal,
   ): Promise<FsWriteOutcome> {
     this.checkAborted('write', target.displayPath, signal)
+    const afterLf = normalizeToLf(content).text
+    const afterExceeds = Buffer.byteLength(afterLf, 'utf8') >= this.diffBasisMaxBytes
+
+    if (this.bridge.fileWriteAtomic !== undefined) {
+      try {
+        const written = await this.bridge.fileWriteAtomic(this.scope, String(target.targetKey), content, {
+          encoding: 'utf8',
+          sandboxEpoch: this.sandboxEpoch,
+          readBefore: !afterExceeds,
+          diffBasisMaxBytes: this.diffBasisMaxBytes,
+          ...(expected === undefined ? {} : { expected }),
+          ...optionalSignal(signal),
+        })
+        const version = await this.resolveResultVersion(target, written.stat, written.commitId, signal)
+        const before = !written.existed || afterExceeds
+          ? null
+          : decodeOptionalBasis(written.beforeBytes, this.diffBasisMaxBytes)
+        return {
+          operation: written.existed ? 'update' : 'create',
+          version,
+          before,
+          after: afterLf,
+        }
+      } catch (error) {
+        throw mapToFsError('write', target.displayPath, error)
+      }
+    }
+
     const existing = await this.stat(target, signal)
     if (expected?.kind === 'createIfAbsent' && existing !== undefined) {
       throw new FsError(`cannot create "${target.displayPath}": file already exists`, 'FS_NOT_OBSERVED')
@@ -695,8 +780,6 @@ export class SandboxFileSystem extends FileSystem {
       throw new FsError(`cannot write "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
     }
 
-    const afterLf = normalizeToLf(content).text
-    const afterExceeds = Buffer.byteLength(afterLf, 'utf8') >= this.diffBasisMaxBytes
     const before = existing === undefined || afterExceeds
       ? null
       : await this.readBoundedBasis(target, existing.size, signal)
@@ -716,21 +799,37 @@ export class SandboxFileSystem extends FileSystem {
     signal: AbortSignal | undefined,
     operation: string,
   ): Promise<{ readonly info: FsInfo, readonly rawText: string }> {
-    const info = await this.stat(target, signal)
-    if (info === undefined) {
-      if (expected !== undefined) {
-        throw new FsError(`cannot ${operation} "${target.displayPath}": target no longer exists`, 'FS_STALE_VERSION')
+    try {
+      const res = await this.bridge.fileRead(this.scope, String(target.targetKey), {
+        encoding: 'base64',
+        followSymlinks: true,
+        ...optionalSignal(signal),
+      })
+      const info: FsInfo | undefined = res.stat !== undefined
+        ? { version: buildFsVersion(this.sandboxEpoch, res.stat), type: 'file', size: res.stat.size }
+        : await this.stat(target, signal)
+      if (info === undefined) {
+        if (expected !== undefined) {
+          throw new FsError(`cannot ${operation} "${target.displayPath}": target no longer exists`, 'FS_STALE_VERSION')
+        }
+        throw new FsError(`cannot ${operation} "${target.displayPath}": not found`, 'FS_NOT_FOUND')
       }
-      throw new FsError(`cannot ${operation} "${target.displayPath}": not found`, 'FS_NOT_FOUND')
+      if (info.type !== 'file') {
+        throw new FsError(`cannot ${operation} "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (expected !== undefined && info.version !== expected.version) {
+        throw new FsError(`cannot ${operation} "${target.displayPath}": stale version`, 'FS_STALE_VERSION')
+      }
+      const bytes = Buffer.from(res.content, 'base64')
+      const rawText = decodeStrictUtf8(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), target.displayPath)
+      return { info, rawText }
+    } catch (error) {
+      const mapped = mapToFsError(operation, target.displayPath, error)
+      if (mapped.code === 'FS_NOT_FOUND' && expected !== undefined) {
+        throw new FsError(`cannot ${operation} "${target.displayPath}": target no longer exists`, 'FS_STALE_VERSION', { cause: error })
+      }
+      throw mapped
     }
-    if (info.type !== 'file') {
-      throw new FsError(`cannot ${operation} "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
-    }
-    if (expected !== undefined && info.version !== expected.version) {
-      throw new FsError(`cannot ${operation} "${target.displayPath}": stale version`, 'FS_STALE_VERSION')
-    }
-    const rawText = await this.readText(target, signal)
-    return { info, rawText }
   }
 
   private async readBoundedBasis(
@@ -748,18 +847,27 @@ export class SandboxFileSystem extends FileSystem {
     }
   }
 
+  private async resolveResultVersion(
+    target: FsTarget,
+    stat: LayerFsFileStat | undefined,
+    commitId: string | null | undefined,
+    signal?: AbortSignal,
+  ): Promise<FsVersion> {
+    if (stat !== undefined) {
+      return buildFsVersion(this.sandboxEpoch, stat)
+    }
+    const refreshed = await this.stat(target, signal)
+    if (refreshed !== undefined) return refreshed.version
+    return FsVersion(`${this.sandboxEpoch}:commit:${commitId ?? String(Date.now())}`)
+  }
+
   private async commitWrite(target: FsTarget, content: string, signal?: AbortSignal): Promise<FsVersion> {
     try {
       const written = await this.bridge.fileWrite(this.scope, String(target.targetKey), content, {
         encoding: 'utf8',
-        ...(signal === undefined ? {} : { signal }),
+        ...optionalSignal(signal),
       })
-      if (written.stat !== undefined) {
-        return buildFsVersion(this.sandboxEpoch, written.stat)
-      }
-      const refreshed = await this.stat(target, signal)
-      if (refreshed !== undefined) return refreshed.version
-      return FsVersion(`${this.sandboxEpoch}:commit:${written.commitId ?? String(Date.now())}`)
+      return await this.resolveResultVersion(target, written.stat, written.commitId, signal)
     } catch (error) {
       throw mapToFsError('write', target.displayPath, error)
     }
@@ -1123,27 +1231,143 @@ export class SandboxSubprocessRuntime extends SubprocessRuntime {
   }
 }
 
+interface ReadonlyHostRootEntry {
+  readonly lexicalRoot: string
+  readonly canonicalRoot: string
+}
+
+function resolveReadonlyHostRoots(dirs: readonly string[] | undefined): readonly ReadonlyHostRootEntry[] {
+  if (dirs === undefined || dirs.length === 0) return []
+  const out: ReadonlyHostRootEntry[] = []
+  for (const raw of dirs) {
+    const lexicalRoot = normalizePosix(raw)
+    let canonicalRoot = lexicalRoot
+    try {
+      canonicalRoot = normalizePosix(realpathSync(raw))
+    } catch {
+      // Keep lexical path when directory has not been materialized yet.
+    }
+    out.push({ lexicalRoot, canonicalRoot })
+  }
+  return out
+}
+
+function verifyCanonicalContainment(candidatePath: string, entry: ReadonlyHostRootEntry, displayPath: string): void {
+  const segs = candidatePath.split('/').filter(Boolean)
+  let current = ''
+  let deepestExisting = '/'
+  for (const seg of segs) {
+    current = `${current}/${seg}`
+    try {
+      const st = lstatSync(current)
+      deepestExisting = current
+      if (st.isSymbolicLink()) {
+        const resolvedLink = normalizePosix(realpathSync(current))
+        if (!isWithinRoot(entry.canonicalRoot, resolvedLink)) {
+          throw new FsError(
+            `cannot access "${displayPath}": symbolic link escapes read-only Host directory`,
+            'FS_SANDBOX_DENIED',
+          )
+        }
+      }
+    } catch (err) {
+      if (err instanceof FsError) throw err
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') break
+      throw err
+    }
+  }
+  if (deepestExisting !== '/') {
+    const realDeepest = normalizePosix(realpathSync(deepestExisting))
+    if (!isWithinRoot(entry.canonicalRoot, realDeepest) && !isWithinRoot(realDeepest, entry.canonicalRoot)) {
+      throw new FsError(
+        `cannot access "${displayPath}": path resolves outside read-only Host directory`,
+        'FS_SANDBOX_DENIED',
+      )
+    }
+  }
+}
+
 /**
  * Transparent Host-plane `FileSystem` proxy: zero-overhead passthrough to
- * `localFs` when `resolveBinding()` returns `undefined`, and seamless routing
- * to the bound cloud sandbox `FileSystem` otherwise.
+ * `localFs` when `resolveBinding()` returns `undefined`, read-only zero-wake
+ * `localFs` passthrough for strictly confined `readonlyHostDirs` (e.g. cloud
+ * skill `references/`), and seamless routing to the bound cloud sandbox
+ * `FileSystem` otherwise.
  */
 export class SandboxRoutingFileSystem extends FileSystem {
   private readonly localFs: FileSystem
   private readonly resolveBinding: () => SandboxSessionRuntime | undefined
+  private readonly readonlyRoots: readonly ReadonlyHostRootEntry[]
 
   constructor(
     ctx: Context,
     localFs: FileSystem,
     resolveBinding: () => SandboxSessionRuntime | undefined,
+    options?: SandboxRoutingFileSystemOptions,
   ) {
     super(ctx)
     this.localFs = localFs
     this.resolveBinding = resolveBinding
+    this.readonlyRoots = resolveReadonlyHostRoots(options?.readonlyHostDirs)
   }
 
-  private targetFs(): FileSystem {
-    return this.resolveBinding()?.fileSystem ?? this.localFs
+  private matchReadonlyPath(candidatePosix: string): ReadonlyHostRootEntry | undefined {
+    for (const entry of this.readonlyRoots) {
+      if (isWithinRoot(entry.lexicalRoot, candidatePosix) || isWithinRoot(entry.canonicalRoot, candidatePosix)) {
+        return entry
+      }
+    }
+    return undefined
+  }
+
+  private resolveInputToReadonlyRoot(pathInput: string, cwd?: string): ReadonlyHostRootEntry | undefined {
+    if (this.readonlyRoots.length === 0) return undefined
+    const unified = pathInput.replace(/\\/gu, '/')
+    const resolved = unified.startsWith('/')
+      ? normalizePosix(unified)
+      : (cwd !== undefined ? normalizePosix(path.posix.resolve(cwd, unified)) : undefined)
+    if (resolved === undefined) return undefined
+    const matched = this.matchReadonlyPath(resolved)
+    if (matched !== undefined) {
+      verifyCanonicalContainment(resolved, matched, pathInput)
+    }
+    return matched
+  }
+
+  private matchReadonlyTarget(target: FsTarget): ReadonlyHostRootEntry | undefined {
+    if (this.readonlyRoots.length === 0) return undefined
+    for (const raw of [target.displayPath, String(target.targetKey)]) {
+      if (!raw.startsWith('/')) continue
+      const normalized = normalizePosix(raw)
+      const matched = this.matchReadonlyPath(normalized)
+      if (matched !== undefined) {
+        verifyCanonicalContainment(normalized, matched, target.displayPath)
+        return matched
+      }
+    }
+    return undefined
+  }
+
+  private targetFs(target?: FsTarget): FileSystem {
+    const runtime = this.resolveBinding()
+    if (runtime === undefined) return this.localFs
+    if (target !== undefined && this.matchReadonlyTarget(target) !== undefined) {
+      return this.localFs
+    }
+    return runtime.fileSystem
+  }
+
+  private assertWritableTarget(operation: string, target: FsTarget): FileSystem {
+    const runtime = this.resolveBinding()
+    if (runtime === undefined) return this.localFs
+    if (this.matchReadonlyTarget(target) !== undefined) {
+      throw new FsError(
+        `cannot ${operation} "${target.displayPath}": denied by read-only Host directory policy`,
+        'FS_SANDBOX_DENIED',
+      )
+    }
+    return runtime.fileSystem
   }
 
   override get sandboxMode(): SandboxMode | undefined {
@@ -1155,101 +1379,120 @@ export class SandboxRoutingFileSystem extends FileSystem {
     changed: (error?: Error) => void,
     signal: AbortSignal,
   ): Promise<() => Promise<void>> {
-    return this.targetFs().watch(target, changed, signal)
+    return this.targetFs(target).watch(target, changed, signal)
   }
 
-  override resolve(pathInput: string, opts?: { cwd?: string, signal?: AbortSignal }): Promise<FsTarget> {
-    return this.targetFs().resolve(pathInput, opts)
+  override async resolve(pathInput: string, opts?: { cwd?: string, signal?: AbortSignal }): Promise<FsTarget> {
+    const runtime = this.resolveBinding()
+    if (runtime === undefined || this.resolveInputToReadonlyRoot(pathInput, opts?.cwd) !== undefined) {
+      return this.localFs.resolve(pathInput, opts)
+    }
+    return runtime.fileSystem.resolve(pathInput, opts)
   }
 
   override processPath(target: FsTarget): string {
-    return this.targetFs().processPath(target)
+    return this.targetFs(target).processPath(target)
   }
 
   override processPathFromHostPath(hostPath: string): string | undefined {
-    return this.targetFs().processPathFromHostPath(hostPath)
+    const runtime = this.resolveBinding()
+    if (runtime === undefined) return this.localFs.processPathFromHostPath(hostPath)
+    const normalized = normalizePosix(hostPath)
+    if (this.matchReadonlyPath(normalized) !== undefined) {
+      return this.localFs.processPathFromHostPath(hostPath)
+    }
+    return runtime.fileSystem.processPathFromHostPath(hostPath)
   }
 
   override fileUrl(target: FsTarget): string {
-    return this.targetFs().fileUrl(target)
+    return this.targetFs(target).fileUrl(target)
   }
 
   override contains(parent: FsTarget, child: FsTarget): boolean {
-    return this.targetFs().contains(parent, child)
+    const runtime = this.resolveBinding()
+    if (runtime === undefined) return this.localFs.contains(parent, child)
+    if (this.matchReadonlyTarget(parent) !== undefined || this.matchReadonlyTarget(child) !== undefined) {
+      return this.localFs.contains(parent, child)
+    }
+    return runtime.fileSystem.contains(parent, child)
   }
 
-  override stat(target: FsTarget, signal?: AbortSignal): Promise<FsInfo | undefined> {
-    return this.targetFs().stat(target, signal)
+  override async stat(target: FsTarget, signal?: AbortSignal): Promise<FsInfo | undefined> {
+    return this.targetFs(target).stat(target, signal)
   }
 
-  override lstat(pathInput: string, opts?: { cwd?: string }, signal?: AbortSignal): Promise<FsPathInfo | undefined> {
-    return this.targetFs().lstat(pathInput, opts, signal)
+  override async lstat(pathInput: string, opts?: { cwd?: string }, signal?: AbortSignal): Promise<FsPathInfo | undefined> {
+    const runtime = this.resolveBinding()
+    if (runtime === undefined || this.resolveInputToReadonlyRoot(pathInput, opts?.cwd) !== undefined) {
+      return this.localFs.lstat(pathInput, opts, signal)
+    }
+    return runtime.fileSystem.lstat(pathInput, opts, signal)
   }
 
-  override readText(target: FsTarget, signal?: AbortSignal): Promise<string> {
-    return this.targetFs().readText(target, signal)
+  override async readText(target: FsTarget, signal?: AbortSignal): Promise<string> {
+    return this.targetFs(target).readText(target, signal)
   }
 
-  override streamText(target: FsTarget, signal?: AbortSignal): Promise<AsyncIterable<string>> {
-    return this.targetFs().streamText(target, signal)
+  override async streamText(target: FsTarget, signal?: AbortSignal): Promise<AsyncIterable<string>> {
+    return this.targetFs(target).streamText(target, signal)
   }
 
-  override readBytes(target: FsTarget, signal: AbortSignal | undefined, maxBytes: number): Promise<Uint8Array> {
-    return this.targetFs().readBytes(target, signal, maxBytes)
+  override async readBytes(target: FsTarget, signal: AbortSignal | undefined, maxBytes: number): Promise<Uint8Array> {
+    return this.targetFs(target).readBytes(target, signal, maxBytes)
   }
 
-  override readByteRange(
+  override async readByteRange(
     target: FsTarget,
     range: { offset: number, length: number },
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
-    return this.targetFs().readByteRange(target, range, signal)
+    return this.targetFs(target).readByteRange(target, range, signal)
   }
 
-  override listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]> {
-    return this.targetFs().listDir(target, signal)
+  override async listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]> {
+    return this.targetFs(target).listDir(target, signal)
   }
 
-  override writeText(
+  override async writeText(
     target: FsTarget,
     content: string,
     expected?: FsWriteIntent,
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome> {
-    return this.targetFs().writeText(target, content, expected, signal, sandboxPolicy)
+    return this.assertWritableTarget('write', target).writeText(target, content, expected, signal, sandboxPolicy)
   }
 
-  override editText(
+  override async editText(
     target: FsTarget,
     edit: FsEditRequest,
     expected?: { version: FsVersion },
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
-    return this.targetFs().editText(target, edit, expected, signal, sandboxPolicy)
+    return this.assertWritableTarget('edit', target).editText(target, edit, expected, signal, sandboxPolicy)
   }
 
-  override patchText(
+  override async patchText(
     target: FsTarget,
     hunks: readonly PatchHunk[],
     expected?: { version: FsVersion },
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
-    return this.targetFs().patchText(target, hunks, expected, signal, sandboxPolicy)
+    return this.assertWritableTarget('patch', target).patchText(target, hunks, expected, signal, sandboxPolicy)
   }
 
-  override deleteFile(
+  override async deleteFile(
     target: FsTarget,
     expected?: { version: FsVersion },
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsDeleteOutcome> {
-    return this.targetFs().deleteFile(target, expected, signal, sandboxPolicy)
+    return this.assertWritableTarget('delete', target).deleteFile(target, expected, signal, sandboxPolicy)
   }
 
-  override moveFile(
+  override async moveFile(
     source: FsTarget,
     destination: FsTarget,
     options: {
@@ -1260,7 +1503,9 @@ export class SandboxRoutingFileSystem extends FileSystem {
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsMoveOutcome> {
-    return this.targetFs().moveFile(source, destination, options, signal, sandboxPolicy)
+    const fs = this.assertWritableTarget('move', source)
+    this.assertWritableTarget('move', destination)
+    return fs.moveFile(source, destination, options, signal, sandboxPolicy)
   }
 }
 

@@ -143,32 +143,169 @@ describe('registerSandboxBranchTools', () => {
     expect(visibleFor(subAgent)).toEqual(['branch_list', 'branch_diff', 'branch_rewind'])
     expect(visibleFor(mainAgent)).toEqual([...SANDBOX_BRANCH_TOOL_NAMES])
 
-    // Main Agent executes all 6 tools
+    // Main Agent executes all 6 tools and renders single-line compact JSON
     const listTool = registered.get('branch_list')!.def
     expect(listTool.isConcurrencySafe?.({})).toBe(true)
     const listOut = await listTool.execute({ includeCommits: true }, makeRunContext(mainAgent))
-    expect(listOut).toMatchObject({ currentBranch: 'main' })
-    expect(listTool.output.render({}, listOut as never)[0]?.type).toBe('text')
+    expect(listOut).toMatchObject({ currentBranch: 'main', mainHead: 'c1' })
+    const renderedText = (block: unknown): string => String((block as { readonly text?: string }).text ?? '')
+    const listRendered = listTool.output.render({}, listOut as never)[0]!
+    expect(listRendered.type).toBe('text')
+    expect(renderedText(listRendered)).not.toContain('\n')
 
     const listSimple = await listTool.execute({}, makeRunContext(subAgent))
-    expect(listSimple).toMatchObject({ currentBranch: 'subagent/worker-1' })
+    expect(listSimple).toMatchObject({ currentBranch: 'subagent/worker-1', mainHead: 'c1' })
+    vi.mocked(controller.branchList).mockResolvedValueOnce({ branches: [] })
+    expect(await listTool.execute({}, makeRunContext(mainAgent))).toMatchObject({ mainHead: null })
+    vi.mocked(controller.branchList).mockResolvedValueOnce({
+      branches: [{ name: 'work', head: 'w1', base: 'm0', isMain: false, workspace: null }],
+      mainHead: 'layer-explicit',
+    } as never)
+    expect(await listTool.execute({}, makeRunContext(mainAgent))).toMatchObject({ mainHead: 'layer-explicit' })
 
     const diffTool = registered.get('branch_diff')!.def
     expect(diffTool.isConcurrencySafe?.({ from: 'main', to: 'subagent/worker-1' })).toBe(true)
     const diffOut = await diffTool.execute({ from: 'main', to: 'subagent/worker-1', path: 'src/a.ts' }, makeRunContext(subAgent))
-    expect(diffOut).toMatchObject({ from: 'main', to: 'subagent/worker-1', path: 'src/a.ts' })
+    expect(diffOut).toEqual({
+      from: 'main',
+      to: 'subagent/worker-1',
+      path: 'src/a.ts',
+      fileCount: 1,
+      counts: { added: 0, modified: 1, deleted: 0 },
+      files: [{ path: 'src/a.ts', status: 'modified' }],
+      patch: 'diff --git a/src/a.ts',
+    })
     const diffNoPath = await diffTool.execute({ from: 'main', to: 'subagent/worker-1' }, makeRunContext(subAgent))
-    expect(diffNoPath).toMatchObject({ from: 'main', to: 'subagent/worker-1' })
-    expect(diffTool.output.render({}, diffOut as never)[0]?.type).toBe('text')
+    expect(diffNoPath).toMatchObject({
+      from: 'main',
+      to: 'subagent/worker-1',
+      fileCount: 1,
+      counts: { added: 0, modified: 1, deleted: 0 },
+    })
+    expect(renderedText(diffTool.output.render({}, diffOut as never)[0])).not.toContain('\n')
+
+    // branch_diff filters DEFAULT_EXPORT_EXCLUDES + strips ignored patch blocks by default, honors includeIgnored: true, and caps oversized diffs
+    const mixedFiles = [
+      { path: 'src/lib.rs', status: 'added' },
+      { path: 'src/old.rs', status: 'deleted' },
+      { path: 'target/debug/deps/lib.d', status: 'added' },
+      { path: '/node_modules/pkg/index.js', status: 'modified' },
+    ]
+    const mixedPatch = [
+      '--- /dev/null',
+      '+++ b/src/lib.rs',
+      '@@ -0,0 +1,1 @@',
+      '+pub fn ok() {}',
+      '--- /dev/null',
+      '+++ b/target/debug/deps/lib.d',
+      '@@ -0,0 +1,1 @@',
+      '+artifact',
+    ].join('\n')
+    vi.mocked(controller.branchDiff).mockResolvedValueOnce({
+      from: 'main',
+      to: 'work',
+      files: mixedFiles,
+      patch: mixedPatch,
+    })
+    const filteredDiff = await diffTool.execute({ from: 'main', to: 'work' }, makeRunContext(mainAgent))
+    expect(filteredDiff).toEqual({
+      from: 'main',
+      to: 'work',
+      fileCount: 2,
+      counts: { added: 1, modified: 0, deleted: 1 },
+      ignoredCount: 2,
+      files: [
+        { path: 'src/lib.rs', status: 'added' },
+        { path: 'src/old.rs', status: 'deleted' },
+      ],
+      patch: '--- /dev/null\n+++ b/src/lib.rs\n@@ -0,0 +1,1 @@\n+pub fn ok() {}',
+    })
+
+    // Only ignored changes -> emits ignoredCount + hint
+    vi.mocked(controller.branchDiff).mockResolvedValueOnce({
+      from: 'main',
+      to: 'work',
+      files: [{ path: 'target/debug/bin', status: 'added' }],
+      patch: '',
+    })
+    expect(await diffTool.execute({ from: 'main', to: 'work' }, makeRunContext(mainAgent))).toMatchObject({
+      fileCount: 0,
+      ignoredCount: 1,
+      hint: expect.stringContaining('includeIgnored: true'),
+    })
+
+    // includeIgnored: true passes options to controller and keeps build/VCS paths
+    vi.mocked(controller.branchDiff).mockResolvedValueOnce({
+      from: 'main',
+      to: 'work',
+      files: mixedFiles,
+      patch: mixedPatch,
+    })
+    const unfilteredDiff = await diffTool.execute(
+      { from: 'main', to: 'work', includeIgnored: true },
+      makeRunContext(mainAgent),
+    )
+    expect(controller.branchDiff).toHaveBeenLastCalledWith(
+      mainBinding,
+      'main',
+      'work',
+      undefined,
+      expect.any(AbortSignal),
+      { includeIgnored: true },
+    )
+    expect(unfilteredDiff).toMatchObject({ fileCount: 4 })
+
+    // Oversized file list (>60) and patch (>8000 chars) are bounded cleanly
+    vi.mocked(controller.branchDiff).mockResolvedValueOnce({
+      from: 'main',
+      to: 'work',
+      files: Array.from({ length: 65 }, (_, i) => ({ path: `src/f-${String(i)}.ts`, status: 'modified' })),
+      patch: 'x'.repeat(8500),
+    })
+    const boundedDiff = await diffTool.execute({ from: 'main', to: 'work' }, makeRunContext(mainAgent)) as Record<string, unknown>
+    expect(boundedDiff.fileCount).toBe(65)
+    expect((boundedDiff.files as unknown[]).length).toBe(60)
+    expect(boundedDiff.truncated).toBe(true)
+    expect(String(boundedDiff.patch)).toContain('[diff truncated; pass "path" filter to inspect specific files]')
+    expect(String(boundedDiff.hint)).toContain('Pass "path"')
 
     const checkoutTool = registered.get('branch_checkout')!.def
     const checkoutOut = await checkoutTool.execute({ branch: 'feat-x', create: true }, makeRunContext(mainAgent))
     expect(checkoutOut).toEqual({ branch: 'feat-x', previousBranch: 'main', workspaceKey: 'main:ws-root', created: true })
-    expect(checkoutTool.output.render({}, checkoutOut as never)[0]?.type).toBe('text')
+    vi.mocked(controller.branchCheckout).mockResolvedValueOnce({
+      branch: 'feat-y',
+      previousBranch: 'feat-x',
+      workspaceKey: 'main:ws-root',
+      created: true,
+      head: 'c-feat-y',
+      mainHead: 'c1',
+    })
+    expect(await checkoutTool.execute({ branch: 'feat-y', create: true }, makeRunContext(mainAgent))).toEqual({
+      branch: 'feat-y',
+      previousBranch: 'feat-x',
+      workspaceKey: 'main:ws-root',
+      created: true,
+      head: 'c-feat-y',
+      mainHead: 'c1',
+    })
+    expect(renderedText(checkoutTool.output.render({}, checkoutOut as never)[0])).not.toContain('\n')
 
     const mergeTool = registered.get('branch_merge')!.def
     const mergeOk = await mergeTool.execute({ source: 'subagent/worker-1', target: 'main' }, makeRunContext(mainAgent))
-    expect(mergeOk).toMatchObject({ status: 'merged', commitId: 'm1' })
+    expect(mergeOk).toMatchObject({ status: 'merged', commitId: 'm1', head: 'm1', branch: 'merged-1' })
+    vi.mocked(controller.branchMerge).mockResolvedValueOnce({
+      status: 'merged',
+      commitId: 'm2',
+      summary: 'merged with mainHead',
+      mainHead: 'layer-1',
+    })
+    expect(await mergeTool.execute({ source: 'subagent/worker-1', target: 'work', into: 'work' }, makeRunContext(mainAgent))).toEqual({
+      status: 'merged',
+      commitId: 'm2',
+      head: 'm2',
+      mainHead: 'layer-1',
+      summary: 'merged with mainHead',
+    })
     const mergeConflict = await mergeTool.execute({ source: 'conflict-src', target: 'main' }, makeRunContext(mainAgent))
     expect(mergeConflict).toMatchObject({
       status: 'conflict',
@@ -177,17 +314,25 @@ describe('registerSandboxBranchTools', () => {
         { path: 'src/minimal.ts' },
       ],
     })
-    expect(mergeTool.output.render({}, mergeConflict as never)[0]?.type).toBe('text')
+    expect(renderedText(mergeTool.output.render({}, mergeConflict as never)[0])).not.toContain('\n')
 
     const rewindTool = registered.get('branch_rewind')!.def
     expect(await rewindTool.execute({ branch: ' work ', toCommit: 'c0' }, makeRunContext(mainAgent))).toEqual({
       branch: 'work',
       commitId: 'c0',
+      head: 'c0',
+    })
+    vi.mocked(controller.branchRewind).mockResolvedValueOnce({ branch: 'work', commitId: 'c0', mainHead: 'layer-1' } as never)
+    expect(await rewindTool.execute({ branch: 'work', toCommit: 'c0' }, makeRunContext(mainAgent))).toEqual({
+      branch: 'work',
+      commitId: 'c0',
+      head: 'c0',
+      mainHead: 'layer-1',
     })
     // Subagent CAN rewind its own branch
     const subRewind = await rewindTool.execute({ branch: 'subagent/worker-1', toCommit: 'c1' }, makeRunContext(subAgent))
-    expect(subRewind).toEqual({ branch: 'subagent/worker-1', commitId: 'c1' })
-    expect(rewindTool.output.render({}, subRewind as never)[0]?.type).toBe('text')
+    expect(subRewind).toEqual({ branch: 'subagent/worker-1', commitId: 'c1', head: 'c1' })
+    expect(renderedText(rewindTool.output.render({}, subRewind as never)[0])).not.toContain('\n')
 
     const publishTool = registered.get('branch_publish')!.def
     expect(checkoutTool.description).toContain('host-base')
@@ -197,18 +342,47 @@ describe('registerSandboxBranchTools', () => {
     expect(publishTool.parameters).toMatchObject({
       properties: {
         expectedBase: {
-          description: 'Expected current published main layer id (from main.head) for optimistic locking.',
+          description: 'Expected current published main layer id (from mainHead) for optimistic locking.',
         },
         expectedHead: {
-          description: 'Expected source branch head commit id (from the branch head) for optimistic locking.',
+          description: 'Expected source branch head commit id (from head) for optimistic locking.',
         },
       },
     })
     const pubOk = await publishTool.execute({ branch: 'feat-x', expectedBase: 'c1', expectedHead: 'c1' }, makeRunContext(mainAgent))
-    expect(pubOk).toEqual({ status: 'published', layer: 'layer-2', commitId: 'pub-feat-x' })
+    expect(pubOk).toEqual({
+      status: 'published',
+      branch: 'feat-x',
+      layer: 'layer-2',
+      commitId: 'pub-feat-x',
+      head: 'pub-feat-x',
+      mainHead: 'layer-2',
+    })
+    vi.mocked(controller.branchPublish).mockResolvedValueOnce({
+      status: 'published',
+      layer: 'layer-3',
+      commitId: 'pub-explicit',
+      mainHead: 'layer-explicit',
+    })
+    expect(await publishTool.execute({ branch: 'feat-x' }, makeRunContext(mainAgent))).toMatchObject({
+      mainHead: 'layer-explicit',
+    })
     const pubMoved = await publishTool.execute({ branch: 'feat-x', expectedBase: 'stale' }, makeRunContext(mainAgent))
-    expect(pubMoved).toEqual({ status: 'head_moved', message: 'main moved' })
-    expect(publishTool.output.render({}, pubMoved as never)[0]?.type).toBe('text')
+    expect(pubMoved).toEqual({ status: 'head_moved', branch: 'feat-x', message: 'main moved' })
+    vi.mocked(controller.branchPublish).mockResolvedValueOnce({
+      status: 'head_moved',
+      message: 'main moved with cursors',
+      head: 'c-cur',
+      mainHead: 'layer-new',
+    } as never)
+    expect(await publishTool.execute({ branch: 'feat-x', expectedBase: 'stale' }, makeRunContext(mainAgent))).toEqual({
+      status: 'head_moved',
+      branch: 'feat-x',
+      message: 'main moved with cursors',
+      head: 'c-cur',
+      mainHead: 'layer-new',
+    })
+    expect(renderedText(publishTool.output.render({}, pubMoved as never)[0])).not.toContain('\n')
 
     // Immutable branch protection (main & host-base, including whitespace padding)
     for (const protectedBranch of ['main', ' main ', 'host-base', ' host-base ']) {

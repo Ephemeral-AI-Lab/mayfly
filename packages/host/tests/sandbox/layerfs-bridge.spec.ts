@@ -6,6 +6,7 @@
  * @module
  */
 
+import { FsVersion } from '@deepseek-ai/dsh-fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { SandboxExecRequest, SandboxExecResult } from '../../src/sandbox/contracts.ts'
 import {
@@ -639,5 +640,425 @@ describe('LayerFsBridge', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('supports resident worker sessions, withInstance sharing, binary branch fallback, batch read/hash, atomic ops, and mainHead cursors', async () => {
+    const { execFileSync, spawn } = await import('node:child_process')
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+
+    const dir = mkdtempSync(join(tmpdir(), 'mayfly-lfs-res-'))
+    const wsRoot = join(dir, 'run', 'sbx', 'workspaces')
+    mkdirSync(join(dir, 'run', 'sbx', 'tmp'), { recursive: true })
+    mkdirSync(wsRoot, { recursive: true })
+
+    const sdkPath = join(dir, 'sdk.mjs')
+    const binPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a, 0x1a, 0x0a])
+    writeFileSync(
+      sdkPath,
+      [
+        'import { spawn } from "node:child_process";',
+        'import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";',
+        'import { dirname, join } from "node:path";',
+        `const wsRoot = ${JSON.stringify(wsRoot)};`,
+        `const binB64 = ${JSON.stringify(binPayload.toString('base64'))};`,
+        'const deletedBranches = [];',
+        'const branchFiles = new Map([["main:/logo.png", Buffer.from(binB64, "base64")], ["main:/readme.txt", Buffer.from("hello\\r\\nworld\\r\\n", "utf8")]]);',
+        'export default {',
+        '  async close() {},',
+        '  store: { async create() {} },',
+        '  project: { async init() {} },',
+        '  sandbox: { async create() {} },',
+        '  branch: {',
+        '    async fork(_ref, name, from) {',
+        '      for (const [k, v] of [...branchFiles.entries()]) {',
+        '        if (k.startsWith(from + ":")) branchFiles.set(name + ":" + k.slice(from.length + 1), Buffer.from(v));',
+        '      }',
+        '      return { name, head: "c-" + name, base: from };',
+        '    },',
+        '    async delete(_ref, name) { deletedBranches.push(name); },',
+        '    async list() {',
+        '      return { items: [{ name: "main", head: "layer-7", isMain: true }, { name: "__mf_ro_leak", head: "x" }, { name: "work", head: "c-work" }], has_more: false };',
+        '    },',
+        '    async merge(_ref, into) { return { branch: into, head: "c-m", summary: "ok" }; },',
+        '    async publish(_ref, br, opts) {',
+        '      if (opts?.expected_base === "old") { const e = new Error("stale"); e.code = "HeadMoved"; throw e; }',
+        '      return { published_layer: { id: "layer-8", source_commit: "c-" + br } };',
+        '    },',
+        '  },',
+        '  workspace: {',
+        '    async mount(sbx, branch, opts) {',
+        '      const p = join(wsRoot, opts.name); mkdirSync(p, { recursive: true });',
+        '      for (const [k, v] of branchFiles.entries()) {',
+        '        if (!k.startsWith(branch + ":")) continue;',
+        '        const rel = k.slice(branch.length + 1).replace(/^\\/+/, "");',
+        '        const fp = join(p, rel); mkdirSync(dirname(fp), { recursive: true }); writeFileSync(fp, v);',
+        '      }',
+        '      try { symlinkSync("/etc/passwd", join(p, "escape-link")); } catch {}',
+        '      return { ws: `${sbx}:${opts.name}`, path: p };',
+        '    },',
+        '    async unmount() { return {}; },',
+        '    async commit(wsKey) {',
+        '      const wsName = wsKey.split(":")[1]; const p = join(wsRoot, wsName);',
+        '      if (existsSync(join(p, "bin-out.dat"))) branchFiles.set("work:/bin-out.dat", readFileSync(join(p, "bin-out.dat")));',
+        '      return { commit: { id: "c-binw" } };',
+        '    },',
+        '    exec(wsKey, cmd) {',
+        '      const wsName = wsKey.split(":")[1]; const p = join(wsRoot, wsName); mkdirSync(p, { recursive: true });',
+        '      return new Promise((resolve) => {',
+        '        const child = spawn("/bin/sh", ["-c", cmd], { cwd: p, stdio: ["ignore", "pipe", "pipe"] });',
+        '        let stdout = ""; let stderr = "";',
+        '        child.stdout.on("data", c => { stdout += c.toString("utf8"); });',
+        '        child.stderr.on("data", c => { stderr += c.toString("utf8"); });',
+        '        child.on("close", code => resolve({ exit_code: code ?? 0, stdout, stderr }));',
+        '      });',
+        '    },',
+        '  },',
+        '  file: {',
+        '    async mkdir() {},',
+        '    async stat(_ref, branch, fp) {',
+        '      const v = branchFiles.get(branch + ":" + fp);',
+        '      if (!v) { const e = new Error("missing"); e.code = "NoSuchPath"; throw e; }',
+        '      return { type: "file", size: v.byteLength, dev: 1, ino: 11, mtimeNs: "5", ctimeNs: "5" };',
+        '    },',
+        '    async read(_ref, branch, fp) {',
+        '      const v = branchFiles.get(branch + ":" + fp);',
+        '      if (!v) { const e = new Error("missing"); e.code = "NoSuchPath"; throw e; }',
+        '      if (v.includes(0)) throw new Error("text contains NUL or invalid UTF-8");',
+        '      return { text: v.toString("utf8"), size: v.byteLength };',
+        '    },',
+        '    async write(_ref, branch, fp, content) {',
+        '      branchFiles.set(branch + ":" + fp, Buffer.from(content, "utf8"));',
+        '      return { commit: { id: "c-txtw" } };',
+        '    },',
+        '    async rm(_ref, branch, fp) { branchFiles.delete(branch + ":" + fp); return {}; },',
+        '  },',
+        '};',
+      ].join('\n'),
+      'utf8',
+    )
+
+    let execFallbackCalls = 0
+    const bridge = new LayerFsBridge(
+      async req => {
+        execFallbackCalls += 1
+        const stdout = execFileSync('/bin/sh', ['-c', req.command], { input: req.stdin ?? '', encoding: 'utf8' })
+        return { exitCode: 0, stdout, stderr: '', timedOut: false, aborted: false }
+      },
+      {
+        sdkPath,
+        home: join(dir, 'home'),
+        cacheDir: join(dir, 'cache'),
+        startSession: async req => {
+          const child = spawn('/bin/bash', ['-c', req.command], {
+            env: { ...process.env, ...req.env },
+            stdio: ['pipe', 'pipe', 'pipe'],
+          })
+          let alive = true
+          child.stdout.setEncoding('utf8')
+          child.stderr.setEncoding('utf8')
+          child.stdout.on('data', (c: string) => req.onStdout?.(c))
+          child.stderr.on('data', (c: string) => req.onStderr?.(c))
+          const closed = new Promise<void>(r => { child.on('close', () => { alive = false; r() }) })
+          return {
+            pid: child.pid ?? 1,
+            get alive() { return alive },
+            closed,
+            writeStdin: async d => { child.stdin.write(d) },
+            closeStdin: async () => { child.stdin.end() },
+            kill: async () => { alive = false; child.kill('SIGKILL'); await closed },
+          }
+        },
+      },
+    )
+
+    try {
+      const inst = { id: 'sbx-live', driver: 'e2b' as const, template: 't', createdAt: 1 }
+      const boundBridge = bridge.withInstance(inst)
+
+      // ensureInitialized in resident mode skips PREPARE_HOME_COMMAND (0 execFallbackCalls!)
+      const init = await boundBridge.ensureInitialized(join(dir, 'seed'))
+      expect(init.initialized).toBe(true)
+      expect(execFallbackCalls).toBe(0)
+      expect(bridge.hasResidentSession).toBe(true)
+
+      // branchList populates mainHead and filters internal __mf_ro_* branches
+      const listed = await boundBridge.branchList(false)
+      expect(listed.mainHead).toBe('layer-7')
+      expect(listed.branches.map(b => b.name)).toEqual(['main', 'work'])
+
+      // branchMerge and branchPublish (published & head_moved) populate mainHead
+      const merged = await boundBridge.branchMerge('work', 'main', { into: 'm-1' })
+      expect(merged).toMatchObject({ status: 'merged', mainHead: 'layer-7' })
+      const pubOk = await boundBridge.branchPublish('work')
+      expect(pubOk).toMatchObject({ status: 'published', layer: 'layer-8', mainHead: 'layer-8' })
+      const pubMoved = await boundBridge.branchPublish('work', 'old')
+      expect(pubMoved).toMatchObject({ status: 'head_moved', mainHead: 'layer-7' })
+
+      // Binary branch fileRead recovers from "text contains NUL or invalid UTF-8" via ephemeral CoW mount!
+      const binRead = await boundBridge.fileRead({ branch: 'main' }, '/logo.png', { encoding: 'base64' })
+      expect(Buffer.from(binRead.content, 'base64')).toEqual(binPayload)
+
+      // Binary branch fileWrite writes base64 bytes cleanly via temp mount
+      const binWrite = await boundBridge.fileWrite({ branch: 'work' }, '/bin-out.dat', binPayload.toString('base64'), {
+        encoding: 'base64',
+      })
+      expect(binWrite.commitId).toBe('c-binw')
+
+      // fileReadBatch & fileHashBatch on immutable main (including oversized, allowMissing, symlinks, countSubdir, and empty fast-path)
+      expect((await boundBridge.fileReadBatch('main', [])).files.size).toBe(0)
+      expect((await boundBridge.fileHashBatch('main', [])).hashes.size).toBe(0)
+
+      const batchRead = await boundBridge.fileReadBatch('main', ['logo.png', 'readme.txt', 'missing.txt', 'escape-link'], {
+        allowMissing: true,
+        maxFileBytes: 10,
+      })
+      expect(batchRead.files.get('logo.png')?.content).toEqual(new Uint8Array(binPayload))
+      expect(batchRead.oversized.get('readme.txt')).toBe(14)
+      expect(batchRead.symlinks).toEqual(['escape-link'])
+
+      const batchHash = await boundBridge.fileHashBatch('main', ['logo.png', 'missing.txt', 'escape-link'], { countSubdir: '' })
+      expect(batchHash.hashes.get('logo.png')).toHaveLength(64)
+      expect(batchHash.hashes.get('missing.txt')).toBeNull()
+      expect(batchHash.symlinks).toEqual(['escape-link'])
+      expect(batchHash.rootFileCount).toBe(2)
+
+      // Branch-scope atomic operations (fileWriteAtomic, fileEditAtomic, fileDeleteAtomic)
+      const bw1 = await boundBridge.fileWriteAtomic({ branch: 'work' }, '/atomic.txt', 'one\r\ntwo\r\ntwo\r\n', {
+        expected: { kind: 'createIfAbsent' },
+        sandboxEpoch: 'v1',
+        mode: 0o644,
+        diffBasisMaxBytes: 1024,
+      })
+      expect(bw1.existed).toBe(false)
+      await expect(boundBridge.fileWriteAtomic({ branch: 'work' }, '/atomic.txt', 'dup', {
+        expected: { kind: 'createIfAbsent' },
+      })).rejects.toThrow(/FS_NOT_OBSERVED/u)
+
+      const stAtomic = (await boundBridge.fileStat({ branch: 'work' }, '/atomic.txt'))!
+      const verAtomic = `v1:${String(stAtomic.dev)}:${String(stAtomic.ino)}:${String(stAtomic.size)}:${stAtomic.mtimeNs}:${stAtomic.ctimeNs}`
+      const bwReplace = await boundBridge.fileWriteAtomic({ branch: 'work' }, '/atomic.txt', 'one\r\ntwo\r\ntwo\r\n', {
+        expected: { kind: 'replaceIfVersion', version: FsVersion(verAtomic) },
+        sandboxEpoch: 'v1',
+      })
+      expect(bwReplace.existed).toBe(true)
+      await expect(boundBridge.fileWriteAtomic({ branch: 'work' }, '/atomic.txt', 'stale', {
+        expected: { kind: 'replaceIfVersion', version: FsVersion('v1:0:0:0:0:0') },
+      })).rejects.toThrow(/FS_STALE_VERSION/u)
+
+      await expect(boundBridge.fileEditAtomic({ branch: 'work' }, '/missing.txt', { oldString: 'a', newString: 'b' }))
+        .rejects.toThrow(/ENOENT/u)
+      await expect(boundBridge.fileEditAtomic(
+        { branch: 'work' },
+        '/missing.txt',
+        { oldString: 'a', newString: 'b' },
+        { expectedVersion: 'v1:0:0:0:0:0' },
+      )).rejects.toThrow(/FS_STALE_VERSION/u)
+      await expect(boundBridge.fileEditAtomic(
+        { branch: 'work' },
+        '/atomic.txt',
+        { oldString: 'two', newString: 'TWO' },
+        { expectedVersion: 'v1:0:0:0:0:0' },
+      )).rejects.toThrow(/FS_STALE_VERSION/u)
+      await expect(boundBridge.fileEditAtomic(
+        { branch: 'work' },
+        '/atomic.txt',
+        { oldString: '', newString: 'x' },
+      )).rejects.toThrow(/FS_EDIT_NOT_FOUND/u)
+      await expect(boundBridge.fileEditAtomic(
+        { branch: 'work' },
+        '/atomic.txt',
+        { oldString: 'absent', newString: 'x' },
+      )).rejects.toThrow(/FS_EDIT_NOT_FOUND/u)
+      await expect(boundBridge.fileEditAtomic(
+        { branch: 'work' },
+        '/atomic.txt',
+        { oldString: 'two', newString: 'TWO', replaceAll: false },
+      )).rejects.toThrow(/FS_AMBIGUOUS_EDIT/u)
+
+      const stAtomic2 = (await boundBridge.fileStat({ branch: 'work' }, '/atomic.txt'))!
+      const verAtomic2 = `v1:${String(stAtomic2.dev)}:${String(stAtomic2.ino)}:${String(stAtomic2.size)}:${stAtomic2.mtimeNs}:${stAtomic2.ctimeNs}`
+      const be1 = await boundBridge.fileEditAtomic(
+        { branch: 'work' },
+        '/atomic.txt',
+        { oldString: 'two', newString: 'TWO', replaceAll: true },
+        { sandboxEpoch: 'v1', expectedVersion: verAtomic2 },
+      )
+      expect(be1.after).toBe('one\nTWO\nTWO\n')
+      await expect(boundBridge.fileEditAtomic(
+        { branch: 'main' },
+        '/logo.png',
+        { oldString: 'a', newString: 'b' },
+      )).rejects.toThrow(/FS_NOT_TEXT/u)
+
+      await expect(boundBridge.fileDeleteAtomic({ branch: 'work' }, '/missing.txt')).rejects.toThrow(/ENOENT/u)
+      await expect(boundBridge.fileDeleteAtomic({ branch: 'work' }, '/missing.txt', { expectedVersion: 'v1:0:0:0:0:0' }))
+        .rejects.toThrow(/FS_STALE_VERSION/u)
+      await expect(boundBridge.fileDeleteAtomic({ branch: 'work' }, '/atomic.txt', { expectedVersion: 'v1:0:0:0:0:0' }))
+        .rejects.toThrow(/FS_STALE_VERSION/u)
+      const bd1 = await boundBridge.fileDeleteAtomic({ branch: 'work' }, '/atomic.txt', { sandboxEpoch: 'v1' })
+      expect(Buffer.from(bd1.beforeBytes!).toString('utf8')).toBe('one\r\nTWO\r\nTWO\r\n')
+
+      // Workspace-scope atomic operations + resident workspaceExec (stream, stdin, env, cwd, abort, timeout)
+      const mounted = await boundBridge.workspaceMount('work', 'ws-test')
+      const wsScope = { workspaceKey: mounted.workspaceKey }
+      const ww1 = await boundBridge.fileWriteAtomic(wsScope, join(mounted.mountPath, 'f.txt'), 'a\nb\n', {
+        expected: { kind: 'createIfAbsent' },
+        mode: 0o644,
+        diffBasisMaxBytes: 1024,
+      })
+      expect(ww1.existed).toBe(false)
+      const wwStat = ww1.stat!
+      const wwVer = `v1:${String(wwStat.dev)}:${String(wwStat.ino)}:${String(wwStat.size)}:${wwStat.mtimeNs}:${wwStat.ctimeNs}`
+      const ww2 = await boundBridge.fileWriteAtomic(wsScope, join(mounted.mountPath, 'f.txt'), 'a\nb\n', {
+        expected: { kind: 'replaceIfVersion', version: FsVersion(wwVer) },
+      })
+      const ww2Stat = ww2.stat!
+      const wwVer2 = `v1:${String(ww2Stat.dev)}:${String(ww2Stat.ino)}:${String(ww2Stat.size)}:${ww2Stat.mtimeNs}:${ww2Stat.ctimeNs}`
+      const we1 = await boundBridge.fileEditAtomic(
+        wsScope,
+        join(mounted.mountPath, 'f.txt'),
+        { oldString: 'b', newString: 'B' },
+        { expectedVersion: wwVer2 },
+      )
+      expect(we1.after).toBe('a\nB\n')
+      const wd1 = await boundBridge.fileDeleteAtomic(wsScope, join(mounted.mountPath, 'f.txt'), { diffBasisMaxBytes: 1024 })
+      expect(Buffer.from(wd1.beforeBytes!).toString('utf8')).toBe('a\nB\n')
+
+      const errSeen: string[] = []
+      const wsExec = await boundBridge.workspaceExec(
+        mounted.workspaceKey,
+        'cat; printf "%s" "$EXTRA" >&2',
+        {
+          cwd: mounted.mountPath,
+          env: { EXTRA: 'err-tag' },
+          stdin: 'hi-res',
+          onStderr: c => errSeen.push(c),
+        },
+      )
+      expect(wsExec.stdout).toBe('hi-res')
+      expect(errSeen.join('')).toBe('err-tag')
+
+      const execAbort = new AbortController()
+      execAbort.abort()
+      const abortedExec = await boundBridge.workspaceExec(mounted.workspaceKey, 'sleep 5', { signal: execAbort.signal })
+      expect(abortedExec.aborted).toBe(true)
+
+      const timedOutExec = await boundBridge.workspaceExec(mounted.workspaceKey, 'sleep 5', { timeoutMs: 40 })
+      expect(timedOutExec.timedOut).toBe(true)
+
+      await boundBridge.workspaceUnmount(mounted.workspaceKey)
+
+      await expect(boundBridge.branchDelete('')).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+      await expect(boundBridge.branchDelete('main')).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+      await boundBridge.branchDelete('work')
+
+      await bridge.closeResidentSession()
+      expect(bridge.hasResidentSession).toBe(false)
+    } finally {
+      await bridge.closeResidentSession()
+      rmSync(dir, { recursive: true, force: true })
+    }
+
+    // withRpcScope + SANDBOX_UNSUPPORTED seamless fallback to one-shot exec
+    const scopedCalls: string[] = []
+    const unsupportedErr = Object.assign(new Error('no session'), { code: 'SANDBOX_UNSUPPORTED' })
+    const fallbackBridge = new LayerFsBridge(
+      async (req, inst) => {
+        scopedCalls.push(`${inst?.id ?? 'none'}:${req.command.slice(0, 12)}`)
+        if (req.stdin !== undefined) {
+          const parsed = JSON.parse(req.stdin) as { action: string }
+          if (parsed.action === 'ensureInitialized') {
+            return { exitCode: 0, stdout: '__MAYFLY_LAYERFS_RESULT__:' + JSON.stringify({ ok: true, result: { initialized: true } }) + '\n', stderr: '', timedOut: false, aborted: false }
+          }
+          if (parsed.action === 'workspaceExec') {
+            return { exitCode: 0, stdout: '__MAYFLY_LAYERFS_RESULT__:' + JSON.stringify({ ok: true, result: { exit_code: 0, stdout: 'fb-ok', stderr: '' } }) + '\n', stderr: '', timedOut: false, aborted: false }
+          }
+        }
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
+      },
+      {
+        withRpcScope: async (_sig, fn) => fn({ id: 'sbx-scoped', driver: 'e2b', template: 't', createdAt: 1 }),
+        startSession: async () => { throw unsupportedErr },
+      },
+    )
+    expect((await fallbackBridge.ensureInitialized('/tmp/seed')).initialized).toBe(true)
+    expect(scopedCalls.every(c => c.startsWith('sbx-scoped:'))).toBe(true)
+
+    const fallbackExecBridge = new LayerFsBridge(
+      async req => {
+        if (req.stdin !== undefined) {
+          return { exitCode: 0, stdout: '__MAYFLY_LAYERFS_RESULT__:' + JSON.stringify({ ok: true, result: { exit_code: 0, stdout: 'ws-fb', stderr: '' } }) + '\n', stderr: '', timedOut: false, aborted: false }
+        }
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
+      },
+      {
+        startSession: async () => { throw unsupportedErr },
+      },
+    )
+    expect((await fallbackExecBridge.workspaceExec('main:ws-1', 'echo hi')).stdout).toBe('ws-fb')
+
+    // Resident transport timeout, abort, and error envelope mapping
+    const mockResidentBridge = new LayerFsBridge(
+      async () => { throw new Error('unused') },
+      {
+        startSession: async req => {
+          req.onStdout?.('__MAYFLY_LAYERFS_RESULT__:' + JSON.stringify({ ready: true }) + '\n')
+          return {
+            pid: 55,
+            alive: true,
+            closed: new Promise(() => {}),
+            writeStdin: async data => {
+              const p = JSON.parse(String(data)) as { id: number, action?: string }
+              if (p.action === 'workspaceExec') {
+                req.onStdout?.('__MAYFLY_LAYERFS_RESULT__:' + JSON.stringify({
+                  id: p.id,
+                  ok: false,
+                  error: { code: 'ExecFailed', message: 'exec boom' },
+                }) + '\n')
+              }
+              // branchList intentionally never responds so timeout/abort fire
+            },
+            closeStdin: async () => {},
+            kill: async () => {},
+          }
+        },
+        workerStartupTimeoutMs: 500,
+        workerCloseGraceMs: 20,
+      },
+    )
+    await expect(mockResidentBridge.workspaceExec('main:ws-1', 'bad')).rejects.toThrow('exec boom')
+    const listAc = new AbortController()
+    const pendingList = mockResidentBridge.branchList(false, listAc.signal)
+    setTimeout(() => listAc.abort(), 20)
+    await expect(pendingList).rejects.toMatchObject({ code: 'ABORTED' })
+
+    const timeoutBridge = new LayerFsBridge(
+      async () => { throw new Error('unused') },
+      {
+        defaultTimeoutMs: 30,
+        startSession: async req => {
+          req.onStdout?.('__MAYFLY_LAYERFS_RESULT__:' + JSON.stringify({ ready: true }) + '\n')
+          return {
+            pid: 56,
+            alive: true,
+            closed: new Promise(() => {}),
+            writeStdin: async () => {},
+            closeStdin: async () => {},
+            kill: async () => {},
+          }
+        },
+      },
+    )
+    await expect(timeoutBridge.branchList(false)).rejects.toMatchObject({ code: 'TIMEOUT' })
+
+    const throwSessionBridge = new LayerFsBridge(
+      async () => { throw new Error('unused') },
+      {
+        startSession: async () => { throw new Error('dial error') },
+      },
+    )
+    await expect(throwSessionBridge.branchList(false)).rejects.toMatchObject({ code: 'EXEC_FAILED' })
   })
 })

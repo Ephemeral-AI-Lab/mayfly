@@ -153,7 +153,7 @@ describe('storage-mount', () => {
     expect(parseStorageTier(out)).toBe('loop-ext4')
     const ops = execFileSync('cat', [logFile], { encoding: 'utf8' })
     expect(ops).toContain('truncate -s 3221225472')
-    expect(ops).toContain('mkfs -q -F -m 1')
+    expect(ops).toContain('mkfs -q -F -m 0 -E lazy_itable_init=1,lazy_journal_init=1,nodiscard')
     expect(ops).toContain('mount -o loop,discard,noatime')
     expect(existsSync(join(root, 'cache', 'bundle.marker'))).toBe(true)
     expect(statSync(join(root, 'home')).mode & 0o777).toBe(0o700)

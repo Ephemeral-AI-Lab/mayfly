@@ -1,12 +1,16 @@
 /**
- * LayerFS 2.0 sandbox bridge using short Node ESM RPC scripts over stdin JSON.
+ * LayerFS 2.0 sandbox bridge supporting multiplexed persistent resident workers
+ * (with per-workspace UDS `ws-helper`) and one-shot `exec` fallback.
+ *
  * Enforces private Mount Namespace isolation, `machine = 'native'`, `0700`
  * `LAYERFS_HOME`, explicit `XDG_CACHE_HOME`, `<sandbox>:<name>` workspace keys,
- * and mandatory `await lfs.close()` cleanup.
+ * control-plane serialization, binary-safe branch fallbacks, and deterministic
+ * `await lfs.close()` cleanup.
  *
  * @module @ephemeral-ai/mayfly-host/sandbox/layerfs-bridge
  */
 
+import type { FsWriteIntent } from '@deepseek-ai/dsh-fs'
 import type {
   LayerFsBranchSummary,
   LayerFsCommitSummary,
@@ -15,7 +19,15 @@ import type {
   LayerFsPublishOutcome,
   SandboxExecRequest,
   SandboxExecResult,
+  SandboxInstance,
 } from './contracts.ts'
+import {
+  LAYERFS_WORKER_SENTINEL,
+  LayerFsResidentClient,
+  buildOneshotRpcCommand,
+  type ResidentRpcEnvelope,
+  type ResidentSessionStarter,
+} from './resident-worker.ts'
 
 export const DEFAULT_LAYERFS_HOME = '/var/lib/mayfly/storage/layerfs-home'
 export const DEFAULT_LAYERFS_CACHE_DIR = '/var/lib/layerfs/cache'
@@ -27,12 +39,12 @@ export const MIN_FIRST_SANDBOX_CREATE_TIMEOUT_MS = 60_000
 export const DEFAULT_FIRST_SANDBOX_CREATE_TIMEOUT_MS = 90_000
 export const DEFAULT_LAYERFS_TIMEOUT_MS = 30_000
 export const DEFAULT_WORKSPACE_EXEC_TIMEOUT_MS = 600_000
-export const LAYERFS_RESULT_SENTINEL = '__MAYFLY_LAYERFS_RESULT__:'
+export const LAYERFS_RESULT_SENTINEL = LAYERFS_WORKER_SENTINEL
 
 const SECRET_KEY_PATTERN = /(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret|password|passwd|credential|authorization|private[_-]?key|bearer)/iu
 
 /** Callback used by LayerFsBridge to execute commands inside a cloud sandbox. */
-export type LayerFsExecCallback = (req: SandboxExecRequest) => Promise<SandboxExecResult>
+export type LayerFsExecCallback = (req: SandboxExecRequest, instance?: SandboxInstance) => Promise<SandboxExecResult>
 
 /** Configuration for LayerFsBridge. */
 export interface LayerFsBridgeConfig {
@@ -44,6 +56,10 @@ export interface LayerFsBridgeConfig {
   readonly sandboxName?: string
   readonly firstSandboxCreateTimeoutMs?: number
   readonly defaultTimeoutMs?: number
+  readonly startSession?: ResidentSessionStarter
+  readonly withRpcScope?: <T>(signal: AbortSignal | undefined, fn: (instance: SandboxInstance) => Promise<T>) => Promise<T>
+  readonly workerStartupTimeoutMs?: number
+  readonly workerCloseGraceMs?: number
 }
 
 /** Stable error codes produced by LayerFsBridge. */
@@ -87,9 +103,10 @@ export interface LayerFsInitResult {
   readonly initialized: boolean
 }
 
-/** Result of listing branches and optional per-branch commit history. */
+/** Result of listing branches, main head cursor, and optional per-branch commit history. */
 export interface LayerFsBranchListResult {
   readonly branches: readonly LayerFsBranchSummary[]
+  readonly mainHead?: string | null
   readonly commits?: Readonly<Record<string, readonly LayerFsCommitSummary[]>>
 }
 
@@ -179,6 +196,25 @@ export interface LayerFsFileWriteResult {
   readonly commitId?: string | null
 }
 
+/** Options for compound atomic optimistic-guarded file write. */
+export interface LayerFsAtomicWriteOptions {
+  readonly encoding?: 'utf8' | 'base64'
+  readonly expected?: FsWriteIntent
+  readonly sandboxEpoch?: string
+  readonly readBefore?: boolean
+  readonly diffBasisMaxBytes?: number
+  readonly mode?: number
+  readonly signal?: AbortSignal
+}
+
+/** Result of compound atomic optimistic-guarded file write. */
+export interface LayerFsAtomicWriteResult {
+  readonly existed: boolean
+  readonly beforeBytes?: Uint8Array | null
+  readonly stat?: LayerFsFileStat
+  readonly commitId?: string | null
+}
+
 /** Options for editing file text through LayerFsBridge. */
 export interface LayerFsFileEditOptions {
   readonly replaceAll?: boolean
@@ -190,6 +226,49 @@ export interface LayerFsFileEditResult {
   readonly replacements: number
   readonly stat?: LayerFsFileStat
   readonly commitId?: string | null
+}
+
+/** Options for compound atomic optimistic-guarded text edit. */
+export interface LayerFsAtomicEditOptions {
+  readonly expectedVersion?: string
+  readonly sandboxEpoch?: string
+  readonly signal?: AbortSignal
+}
+
+/** Result of compound atomic optimistic-guarded text edit. */
+export interface LayerFsAtomicEditResult {
+  readonly replacements: number
+  readonly before: string
+  readonly after: string
+  readonly stat?: LayerFsFileStat
+  readonly commitId?: string | null
+}
+
+/** Options for compound atomic optimistic-guarded file deletion. */
+export interface LayerFsAtomicDeleteOptions {
+  readonly expectedVersion?: string
+  readonly sandboxEpoch?: string
+  readonly diffBasisMaxBytes?: number
+  readonly signal?: AbortSignal
+}
+
+/** Result of compound atomic optimistic-guarded file deletion. */
+export interface LayerFsAtomicDeleteResult {
+  readonly beforeBytes?: Uint8Array | null
+}
+
+/** Result of reading multiple files from a branch in a single batch RPC. */
+export interface LayerFsBatchReadResult {
+  readonly files: ReadonlyMap<string, { readonly content: Uint8Array, readonly mode?: number }>
+  readonly oversized: ReadonlyMap<string, number>
+  readonly symlinks: readonly string[]
+}
+
+/** Result of SHA-256 hashing multiple files on a branch in a single batch RPC. */
+export interface LayerFsBatchHashResult {
+  readonly hashes: ReadonlyMap<string, string | null>
+  readonly symlinks: readonly string[]
+  readonly rootFileCount?: number
 }
 
 /** Options for merging two LayerFS branches. */
@@ -314,6 +393,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? value : {}
+}
+
 function mapRpcErrorCode(rawCode: unknown): LayerFsErrorCode {
   if (rawCode === 'Conflict') return 'CONFLICT'
   if (rawCode === 'HeadMoved') return 'HEAD_MOVED'
@@ -330,12 +413,16 @@ function sanitizeBranchToken(raw: string): string {
   return cleaned === '' ? 'b' : cleaned
 }
 
+function posixSingleQuote(value: string): string {
+  return `'${value.replace(/'/gu, "'\\''")}'`
+}
+
 /** Build a single POSIX-safe shell command string for `lfs.workspace.exec(ws, command)`. */
 export function buildWorkspaceShellCommand(
   command: string | readonly string[],
   options: {
     readonly cwd?: string
-    readonly env?: Readonly<Record<string, string>>
+    readonly env?: Readonly<Record<RecordKey, string>>
     readonly stdin?: string
   } = {},
 ): string {
@@ -364,286 +451,12 @@ export function buildWorkspaceShellCommand(
   return `printf '%s' ${posixSingleQuote(encoded)} | base64 -d | ( ${body} )`
 }
 
-/**
- * Constant ESM driver script executed inside the sandbox via `node --input-type=module`.
- * Every parameter is passed through stdin JSON to eliminate shell injection, and
- * `await lfs.close()` always runs in `finally` to prevent hung SQLite/daemon handles.
- */
-const LAYERFS_RPC_SCRIPT = [
-  'import { mkdirSync, readFileSync } from "node:fs";',
-  'const SENTINEL = "__MAYFLY_LAYERFS_RESULT__:";',
-  'const replacer = (_, v) => typeof v === "bigint" ? Number(v) : v;',
-  'const emit = (payload) => process.stdout.write(SENTINEL + JSON.stringify(payload, replacer) + "\\n");',
-  'const payload = JSON.parse(readFileSync(0, "utf8"));',
-  'const mod = await import(payload.sdkPath);',
-  'const lfs = mod.default ?? mod;',
-  'const p = payload.params ?? {};',
-  'const isAlreadyExists = (err) => Boolean(err && (err.code === "Exists" || err.code === "NameTaken" || err.code === "AlreadyExists" || /already exists/i.test(String(err.message ?? ""))));',
-  'const sq = (v) => "\'" + String(v).replace(/\'/g, "\'\\\\\'\'") + "\'";',
-  'const ensureParentDirs = async (projectRef, branch, filePath) => {',
-  '  const parts = String(filePath).replace(/^\\/+/, "").split("/").slice(0, -1);',
-  '  let cur = "";',
-  '  for (const seg of parts) {',
-  '    if (!seg) continue;',
-  '    cur += "/" + seg;',
-  '    try { await lfs.file.mkdir(projectRef, branch, cur); } catch (e) { if (!isAlreadyExists(e)) throw e; }',
-  '  }',
-  '};',
-  'const workspaceNodeScript = `',
-  'import fs from "node:fs/promises";',
-  'import path from "node:path";',
-  'const req = JSON.parse(await new Promise((res, rej) => {',
-  '  let buf = ""; process.stdin.setEncoding("utf8");',
-  '  process.stdin.on("data", c => { buf += c; });',
-  '  process.stdin.on("end", () => res(buf));',
-  '  process.stdin.on("error", rej);',
-  '}));',
-  'const statObj = async (fp, follow) => {',
-  '  try {',
-  '    const st = follow ? await fs.stat(fp, { bigint: true }) : await fs.lstat(fp, { bigint: true });',
-  '    const type = st.isSymbolicLink() ? "symlink" : st.isDirectory() ? "directory" : st.isFile() ? "file" : "other";',
-  '    return { type, size: Number(st.size), dev: Number(st.dev), ino: Number(st.ino), mtimeNs: String(st.mtimeNs), ctimeNs: String(st.ctimeNs), mode: Number(st.mode) };',
-  '  } catch (e) { if (e && (e.code === "ENOENT" || e.code === "ENOTDIR")) return null; throw e; }',
-  '};',
-  'let out = null;',
-  'if (req.op === "stat") {',
-  '  out = await statObj(req.filePath, req.followSymlinks !== false);',
-  '} else if (req.op === "list") {',
-  '  const entries = await fs.readdir(req.filePath, { withFileTypes: true });',
-  '  out = [];',
-  '  for (const e of entries) {',
-  '    if (e.isSymbolicLink()) {',
-  '      out.push({ name: e.name, type: "other" });',
-  '      continue;',
-  '    }',
-  '    const full = path.join(req.filePath, e.name);',
-  '    const st = await statObj(full, false);',
-  '    out.push({ name: e.name, type: st ? (st.type === "symlink" ? "other" : st.type) : "other", ...(st ? { size: st.size } : {}) });',
-  '  }',
-  '  out.sort((a, b) => a.name.localeCompare(b.name));',
-  '} else if (req.op === "read") {',
-  '  const st = await statObj(req.filePath, req.followSymlinks !== false);',
-  '  if (!st) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }',
-  '  if (st.type === "symlink") { const e = new Error("ELOOP"); e.code = "ELOOP"; throw e; }',
-  '  if (st.type !== "file") { const e = new Error("EISDIR"); e.code = "EISDIR"; throw e; }',
-  '  if (req.maxBytes !== undefined && st.size > req.maxBytes) { const e = new Error("FS_TOO_LARGE"); e.code = "FS_TOO_LARGE"; throw e; }',
-  '  let buf;',
-  '  if (req.offset !== undefined || req.length !== undefined) {',
-  '    const fh = await fs.open(req.filePath, "r");',
-  '    try {',
-  '      const offset = req.offset ?? 0;',
-  '      const len = Math.max(0, Math.min(req.length ?? st.size, Math.max(0, st.size - offset)));',
-  '      buf = Buffer.alloc(len);',
-  '      if (len > 0) { const r = await fh.read(buf, 0, len, offset); buf = buf.subarray(0, r.bytesRead); }',
-  '    } finally { await fh.close(); }',
-  '  } else { buf = await fs.readFile(req.filePath); }',
-  '  const enc = req.encoding === "base64" ? "base64" : "utf8";',
-  '  out = { content: buf.toString(enc), encoding: enc, size: st.size, stat: st };',
-  '} else if (req.op === "write") {',
-  '  await fs.mkdir(path.dirname(req.filePath), { recursive: true });',
-  '  const buf = Buffer.from(req.content, req.encoding === "base64" ? "base64" : "utf8");',
-  '  if (req.createOnly) {',
-  '    const fh = await fs.open(req.filePath, "wx", req.mode ?? 0o644);',
-  '    try { await fh.writeFile(buf); } finally { await fh.close(); }',
-  '  } else {',
-  '    const tmp = req.filePath + ".mayfly-tmp-" + process.pid + "-" + Date.now();',
-  '    await fs.writeFile(tmp, buf, req.mode ? { mode: req.mode } : undefined);',
-  '    await fs.rename(tmp, req.filePath);',
-  '  }',
-  '  out = { stat: await statObj(req.filePath, true) };',
-  '} else if (req.op === "edit") {',
-  '  const raw = await fs.readFile(req.filePath, "utf8");',
-  '  const parts = raw.split(req.oldString);',
-  '  const count = parts.length - 1;',
-  '  if (count === 0) { const e = new Error("FS_EDIT_NOT_FOUND"); e.code = "FS_EDIT_NOT_FOUND"; throw e; }',
-  '  if (!req.replaceAll && count > 1) { const e = new Error("FS_AMBIGUOUS_EDIT"); e.code = "FS_AMBIGUOUS_EDIT"; throw e; }',
-  '  const next = req.replaceAll ? parts.join(req.newString) : raw.replace(req.oldString, req.newString);',
-  '  const tmp = req.filePath + ".mayfly-tmp-" + process.pid + "-" + Date.now();',
-  '  await fs.writeFile(tmp, next, "utf8");',
-  '  await fs.rename(tmp, req.filePath);',
-  '  out = { replacements: req.replaceAll ? count : 1, stat: await statObj(req.filePath, true) };',
-  '} else if (req.op === "delete") {',
-  '  await fs.unlink(req.filePath);',
-  '  out = { deleted: true };',
-  '} else if (req.op === "move") {',
-  '  await fs.mkdir(path.dirname(req.toPath), { recursive: true });',
-  '  await fs.rename(req.fromPath, req.toPath);',
-  '  out = { moved: true };',
-  '}',
-  'process.stdout.write(JSON.stringify(out));',
-  '`;',
-  'try {',
-  '  let result = null;',
-  '  switch (payload.action) {',
-  '    case "ensureInitialized": {',
-  '      mkdirSync(p.seedDir, { recursive: true });',
-  '      try { await lfs.store.create(p.storeName); } catch (e) { if (!isAlreadyExists(e)) throw e; }',
-  '      try { await lfs.project.init(p.projectRef, p.seedDir); } catch (e) { if (!isAlreadyExists(e)) throw e; }',
-  '      try { await lfs.sandbox.create(p.projectRef, p.sandboxName, "native"); } catch (e) { if (!isAlreadyExists(e)) throw e; }',
-  '      result = { storeName: p.storeName, projectRef: p.projectRef, sandboxName: p.sandboxName, machine: "native", initialized: true };',
-  '      break;',
-  '    }',
-  '    case "branchFork": result = await lfs.branch.fork(p.projectRef, p.name, p.from ?? "main", p.fromCommit ?? null); break;',
-  '    case "branchList": {',
-  '      const branches = [];',
-  '      let bPos;',
-  '      for (let guard = 0; guard < 200; guard += 1) {',
-  '        const listed = bPos === undefined ? await lfs.branch.list(p.projectRef) : await lfs.branch.list(p.projectRef, { page_pos: bPos });',
-  '        const pageBranches = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : (Array.isArray(listed?.branches) ? listed.branches : []));',
-  '        branches.push(...pageBranches);',
-  '        if (!listed || Array.isArray(listed) || listed.has_more !== true || listed.next_page_pos == null || listed.next_page_pos === bPos) break;',
-  '        bPos = listed.next_page_pos;',
-  '      }',
-  '      const commits = p.includeCommits ? {} : undefined;',
-  '      if (p.includeCommits) {',
-  '        const listFn = typeof lfs.branch.commits === "function" ? lfs.branch.commits : lfs.commit.list;',
-  '        for (const b of branches) {',
-  '          const bName = b.name ?? b.branch;',
-  '          if (!bName) continue;',
-  '          const allCommits = [];',
-  '          let cPos;',
-  '          let cPage = 1;',
-  '          for (let guard = 0; guard < 50; guard += 1) {',
-  '            const cOpts = cPos !== undefined ? { page_pos: cPos } : (cPage > 1 ? { page: cPage } : undefined);',
-  '            const cl = cOpts === undefined ? await listFn(p.projectRef, bName) : await listFn(p.projectRef, bName, cOpts);',
-  '            const cItems = Array.isArray(cl) ? cl : (Array.isArray(cl?.items) ? cl.items : []);',
-  '            allCommits.push(...cItems);',
-  '            if (!cl || Array.isArray(cl) || cl.has_more !== true) break;',
-  '            if (cl.next_page_pos != null && cl.next_page_pos !== cPos) { cPos = cl.next_page_pos; }',
-  '            else if (cl.next_page != null && cl.next_page !== cPage) { cPage = cl.next_page; }',
-  '            else { break; }',
-  '          }',
-  '          commits[bName] = allCommits;',
-  '        }',
-  '      }',
-  '      result = { branches, ...(commits ? { commits } : {}) };',
-  '      break;',
-  '    }',
-  '    case "branchDiff": {',
-  '      const allItems = [];',
-  '      let lastPage = null;',
-  '      let cursor;',
-  '      let pagePos;',
-  '      for (let guard = 0; guard < 2000; guard += 1) {',
-  '        const opts = {};',
-  '        if (p.path) opts.path_prefix = p.path;',
-  '        if (cursor !== undefined) opts.cursor = cursor;',
-  '        else if (pagePos !== undefined) opts.page_pos = pagePos;',
-  '        const page = Object.keys(opts).length > 0 ? await lfs.branch.diff(p.projectRef, p.from, p.to, opts) : await lfs.branch.diff(p.projectRef, p.from, p.to);',
-  '        lastPage = page;',
-  '        if (typeof page === "string" || page === null || page === undefined) { result = page; break; }',
-  '        const pageItems = Array.isArray(page.items) ? page.items : (Array.isArray(page.files) ? page.files : []);',
-  '        allItems.push(...pageItems);',
-  '        if (page.has_more !== true) { result = { ...page, items: allItems }; break; }',
-  '        const nextCursor = typeof page.next_cursor === "string" && page.next_cursor.length > 0 ? page.next_cursor : undefined;',
-  '        const nextPos = page.next_page_pos ?? undefined;',
-  '        if (nextCursor !== undefined && nextCursor !== cursor) { cursor = nextCursor; pagePos = undefined; }',
-  '        else if (nextPos !== undefined && nextPos !== pagePos) { pagePos = nextPos; cursor = undefined; }',
-  '        else { result = { ...page, items: allItems }; break; }',
-  '      }',
-  '      if (result === null && lastPage !== null && typeof lastPage === "object") { result = { ...lastPage, items: allItems }; }',
-  '      break;',
-  '    }',
-  '    case "branchMerge": result = await lfs.branch.merge(p.projectRef, p.into, p.source, p.target); break;',
-  '    case "branchPublish": {',
-  '      const opts = {};',
-  '      if (p.expectedBase !== undefined) opts.expected_base = p.expectedBase;',
-  '      if (p.expectedHead !== undefined) opts.expected_head = p.expectedHead;',
-  '      result = await lfs.branch.publish(p.projectRef, p.branch, opts);',
-  '      break;',
-  '    }',
-  '    case "branchRewind": {',
-  '      if (typeof lfs.branch.rewind === "function") {',
-  '        result = await lfs.branch.rewind(p.projectRef, p.branch, p.toCommit);',
-  '      } else {',
-  '        result = await lfs.branch.fork(p.projectRef, p.rewoundBranch, p.branch, p.toCommit);',
-  '      }',
-  '      break;',
-  '    }',
-  '    case "workspaceMount": result = await lfs.workspace.mount(p.sandboxName, p.branch, { name: p.workspaceName }); break;',
-  '    case "workspaceUnmount": result = await lfs.workspace.unmount(p.workspaceKey); break;',
-  '    case "workspaceCommit": result = await lfs.workspace.commit(p.workspaceKey, p.message ? { message: p.message } : undefined); break;',
-  '    case "workspaceExec": result = await lfs.workspace.exec(p.workspaceKey, p.shellCommand); break;',
-  '    case "workspaceFileOp": {',
-  '      const b64 = Buffer.from(JSON.stringify(p.opPayload), "utf8").toString("base64");',
-  '      const cmd = "printf \'%s\' " + sq(b64) + " | base64 -d | node --input-type=module -e " + sq(workspaceNodeScript);',
-  '      const execRes = await lfs.workspace.exec(p.workspaceKey, cmd);',
-  '      const exitCode = execRes.exit_code ?? execRes.exitCode ?? 0;',
-  '      if (exitCode !== 0) { const err = new Error(execRes.stderr || "workspace file op failed"); err.code = "ExecFailed"; throw err; }',
-  '      result = JSON.parse(execRes.stdout || "null");',
-  '      break;',
-  '    }',
-  '    case "fileRead": {',
-  '      const raw = await lfs.file.read(p.projectRef, p.branch, p.filePath);',
-  '      if (Buffer.isBuffer(raw) || raw instanceof Uint8Array) {',
-  '        const b = Buffer.from(raw);',
-  '        result = { content: b.toString("base64"), encoding: "base64", size: b.byteLength };',
-  '      } else if (raw && typeof raw === "object" && (Buffer.isBuffer(raw.bytes) || raw.bytes instanceof Uint8Array || Buffer.isBuffer(raw.data) || raw.data instanceof Uint8Array || Buffer.isBuffer(raw.content) || raw.content instanceof Uint8Array)) {',
-  '        const b = Buffer.from(raw.bytes ?? raw.data ?? raw.content);',
-  '        result = { ...raw, content: b.toString("base64"), encoding: "base64", size: b.byteLength };',
-  '      } else {',
-  '        result = raw;',
-  '      }',
-  '      break;',
-  '    }',
-  '    case "fileWrite": {',
-  '      await ensureParentDirs(p.projectRef, p.branch, p.filePath);',
-  '      result = await lfs.file.write(p.projectRef, p.branch, p.filePath, p.content);',
-  '      break;',
-  '    }',
-  '    case "fileEdit": {',
-  '      if (p.replaceAll) {',
-  '        const cur = await lfs.file.read(p.projectRef, p.branch, p.filePath);',
-  '        const text = typeof cur === "string" ? cur : String(cur?.text ?? cur?.content ?? "");',
-  '        const parts = text.split(p.oldString);',
-  '        if (parts.length <= 1) { const e = new Error("FS_EDIT_NOT_FOUND"); e.code = "FS_EDIT_NOT_FOUND"; throw e; }',
-  '        const written = await lfs.file.write(p.projectRef, p.branch, p.filePath, parts.join(p.newString));',
-  '        result = { ...written, replacements: parts.length - 1 };',
-  '      } else {',
-  '        result = await lfs.file.edit(p.projectRef, p.branch, p.filePath, { old: p.oldString, new: p.newString });',
-  '      }',
-  '      break;',
-  '    }',
-  '    case "fileStat": result = await lfs.file.stat(p.projectRef, p.branch, p.filePath); break;',
-  '    case "fileList": {',
-  '      const allItems = [];',
-  '      let fPos;',
-  '      for (let guard = 0; guard < 2000; guard += 1) {',
-  '        const page = fPos === undefined ? await lfs.file.list(p.projectRef, p.branch, p.filePath) : await lfs.file.list(p.projectRef, p.branch, p.filePath, { page_pos: fPos });',
-  '        const pageItems = Array.isArray(page) ? page : (Array.isArray(page?.items) ? page.items : []);',
-  '        allItems.push(...pageItems);',
-  '        if (!page || Array.isArray(page) || page.has_more !== true || page.next_page_pos == null || page.next_page_pos === fPos) break;',
-  '        fPos = page.next_page_pos;',
-  '      }',
-  '      result = { items: allItems };',
-  '      break;',
-  '    }',
-  '    case "fileDelete": result = await lfs.file.rm(p.projectRef, p.branch, p.filePath); break;',
-  '    case "fileMove": result = await lfs.file.mv(p.projectRef, p.branch, p.fromPath, p.toPath); break;',
-  '    default: { const err = new Error("Unknown action: " + String(payload.action)); err.code = "InvalidInput"; throw err; }',
-  '  }',
-  '  emit({ ok: true, result });',
-  '} catch (err) {',
-  '  emit({ ok: false, error: { code: err?.code ?? "ExecFailed", message: err?.message ?? String(err), detail: err?.detail } });',
-  '} finally {',
-  '  await lfs.close();',
-  '}',
-].join('\n')
+type RecordKey = string
 
-function posixSingleQuote(value: string): string {
-  return `'${value.replace(/'/gu, "'\\''")}'`
-}
-
-const NODE_RPC_COMMAND = `node --input-type=module -e ${posixSingleQuote(LAYERFS_RPC_SCRIPT)}`
+const NODE_RPC_COMMAND = buildOneshotRpcCommand()
 const PREPARE_HOME_COMMAND = 'install -d -m 0700 "$LAYERFS_HOME" && chmod 0700 "$LAYERFS_HOME" && install -d -m 0755 "$XDG_CACHE_HOME"'
 
-interface RpcEnvelope {
-  readonly ok: boolean
-  readonly result?: unknown
-  readonly error?: Readonly<Record<string, unknown>>
-}
-
-function parseSentinelOutput(stdout: string): RpcEnvelope {
+function parseSentinelOutput(stdout: string): ResidentRpcEnvelope {
   const lines = stdout.split(/\r?\n/u)
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i]
@@ -652,7 +465,7 @@ function parseSentinelOutput(stdout: string): RpcEnvelope {
       try {
         const parsed: unknown = JSON.parse(jsonText)
         if (isRecord(parsed) && typeof parsed['ok'] === 'boolean') {
-          return parsed as unknown as RpcEnvelope
+          return parsed as unknown as ResidentRpcEnvelope
         }
       } catch (cause) {
         throw new LayerFsBridgeError('PROTOCOL_ERROR', 'Malformed LayerFS JSON sentinel response', { cause })
@@ -693,7 +506,7 @@ function normalizeBranchDiffPath(rawPath: string | undefined): string | undefine
 }
 
 function normalizeBranchSummary(raw: unknown, fallbackName = ''): LayerFsBranchSummary {
-  const rec = isRecord(raw) ? raw : {}
+  const rec = asRecord(raw)
   const name = asString(rec['name'] ?? rec['branch'], fallbackName)
   const isMain = typeof rec['isMain'] === 'boolean' ? rec['isMain'] : name === 'main'
   const dirty = typeof rec['dirty'] === 'boolean' ? rec['dirty'] : undefined
@@ -709,7 +522,7 @@ function normalizeBranchSummary(raw: unknown, fallbackName = ''): LayerFsBranchS
 }
 
 function normalizeCommitSummary(raw: unknown): LayerFsCommitSummary {
-  const rec = isRecord(raw) ? raw : {}
+  const rec = asRecord(raw)
   const inner = isRecord(rec['commit']) ? rec['commit'] : rec
   const id = asString(inner['id'] ?? rec['head'] ?? rec['commit'])
   const message = asNullableString(inner['message'] ?? rec['message'])
@@ -747,9 +560,24 @@ function normalizeFileStat(raw: unknown): LayerFsFileStat | undefined {
   }
 }
 
+function formatBridgeFsVersion(epoch: string, stat: LayerFsFileStat): string {
+  return `${epoch}:${String(stat.dev)}:${String(stat.ino)}:${String(stat.size)}:${stat.mtimeNs}:${stat.ctimeNs}`
+}
+
+function decodeBase64Optional(raw: unknown): Uint8Array | null {
+  if (typeof raw !== 'string') return null
+  const buf = Buffer.from(raw, 'base64')
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+}
+
+interface SharedBridgeState {
+  residentClient: LayerFsResidentClient | null
+  controlTail: Promise<void>
+}
+
 /**
  * High-level LayerFS 2.0 client executing inside an isolated cloud sandbox via
- * an injected `exec` callback.
+ * either a multiplexed `LayerFsResidentClient` or an injected `exec` callback.
  */
 export class LayerFsBridge {
   readonly home: string
@@ -761,9 +589,17 @@ export class LayerFsBridge {
   readonly firstSandboxCreateTimeoutMs: number
   readonly defaultTimeoutMs: number
   private readonly exec: LayerFsExecCallback
+  private readonly config: LayerFsBridgeConfig
+  private readonly shared: SharedBridgeState
+  private readonly boundInstance: SandboxInstance | undefined
 
-  constructor(exec: LayerFsExecCallback, config: LayerFsBridgeConfig = {}) {
+  constructor(
+    exec: LayerFsExecCallback,
+    config: LayerFsBridgeConfig = {},
+    internal?: { readonly shared: SharedBridgeState, readonly instance?: SandboxInstance },
+  ) {
     this.exec = exec
+    this.config = config
     this.home = config.home ?? DEFAULT_LAYERFS_HOME
     this.cacheDir = config.cacheDir ?? DEFAULT_LAYERFS_CACHE_DIR
     this.sdkPath = config.sdkPath ?? DEFAULT_LAYERFS_SDK_PATH
@@ -775,11 +611,48 @@ export class LayerFsBridge {
       config.firstSandboxCreateTimeoutMs ?? DEFAULT_FIRST_SANDBOX_CREATE_TIMEOUT_MS,
     )
     this.defaultTimeoutMs = config.defaultTimeoutMs ?? DEFAULT_LAYERFS_TIMEOUT_MS
+    this.boundInstance = internal?.instance
+    this.shared = internal?.shared ?? {
+      residentClient: config.startSession === undefined
+        ? null
+        : new LayerFsResidentClient({
+          startSession: config.startSession,
+          sdkPath: this.sdkPath,
+          env: buildLayerFsEnv(this.home, this.cacheDir),
+          ...(config.workerStartupTimeoutMs === undefined ? {} : { startupTimeoutMs: config.workerStartupTimeoutMs }),
+          ...(config.workerCloseGraceMs === undefined ? {} : { closeGraceMs: config.workerCloseGraceMs }),
+        }),
+      controlTail: Promise.resolve(),
+    }
   }
 
   /** Canonical `<store>/<project>` reference used by LayerFS 2.0 SDK calls. */
   get projectRef(): string {
     return `${this.storeName}/${this.projectName}`
+  }
+
+  /** Whether a live persistent resident worker session is currently connected. */
+  get hasResidentSession(): boolean {
+    return this.shared.residentClient?.isConnected === true
+  }
+
+  /**
+   * Return a view bound to an explicit `SandboxInstance` that shares the exact
+   * same resident worker client and control-plane lock (used inside lifecycle
+   * hooks such as `onCreated`, `onPrePause`, and `onPostResume`).
+   */
+  withInstance(instance: SandboxInstance): LayerFsBridge {
+    return new LayerFsBridge(this.exec, this.config, {
+      shared: this.shared,
+      instance,
+    })
+  }
+
+  /** Cleanly shut down any active resident worker session and its workspace helpers. */
+  async closeResidentSession(): Promise<void> {
+    if (this.shared.residentClient !== null) {
+      await this.shared.residentClient.close()
+    }
   }
 
   /** Idempotently ensure `LAYERFS_HOME` (`0700`), store, project, and `native` sandbox exist. */
@@ -788,14 +661,17 @@ export class LayerFsBridge {
       throw new LayerFsBridgeError('INVALID_INPUT', 'seedDir must be a non-empty sandbox directory path')
     }
     signal?.throwIfAborted()
-    const env = buildLayerFsEnv(this.home, this.cacheDir)
-    const prep = await this.exec({
-      command: PREPARE_HOME_COMMAND,
-      env,
-      timeoutMs: this.defaultTimeoutMs,
-      ...optionalSignal(signal),
-    })
-    this.assertExecSucceeded(prep, 'prepare LAYERFS_HOME')
+    if (this.shared.residentClient === null) {
+      await this.runInScope(signal, async resolvedInstance => {
+        const prep = await this.exec({
+          command: PREPARE_HOME_COMMAND,
+          env: buildLayerFsEnv(this.home, this.cacheDir),
+          timeoutMs: this.defaultTimeoutMs,
+          ...optionalSignal(signal),
+        }, resolvedInstance)
+        this.assertExecSucceeded(prep, 'prepare LAYERFS_HOME')
+      })
+    }
 
     const raw = await this.invokeRpc(
       'ensureInitialized',
@@ -807,7 +683,7 @@ export class LayerFsBridge {
       },
       { timeoutMs: this.firstSandboxCreateTimeoutMs, ...optionalSignal(signal) },
     )
-    const rec = isRecord(raw) ? raw : {}
+    const rec = asRecord(raw)
     return {
       storeName: asString(rec['storeName'], this.storeName),
       projectRef: asString(rec['projectRef'], this.projectRef),
@@ -815,6 +691,14 @@ export class LayerFsBridge {
       machine: 'native',
       initialized: rec['initialized'] !== false,
     }
+  }
+
+  /** Delete an unmounted non-main LayerFS branch. */
+  async branchDelete(name: string, signal?: AbortSignal): Promise<void> {
+    if (name.trim() === '' || name.trim() === 'main') {
+      throw new LayerFsBridgeError('INVALID_INPUT', 'Cannot delete empty or main branch')
+    }
+    await this.invokeRpc('branchDelete', { projectRef: this.projectRef, name: name.trim() }, optionalSignal(signal))
   }
 
   /** Fork a LayerFS branch from `main` or an explicit source branch. */
@@ -834,26 +718,27 @@ export class LayerFsBridge {
     return normalizeBranchSummary(raw, name)
   }
 
-  /** List branches and optionally include each branch's commit history. */
+  /** List branches, extract `mainHead`, and optionally include each branch's commit history. */
   async branchList(includeCommits: boolean = false, signal?: AbortSignal): Promise<LayerFsBranchListResult> {
     const raw = await this.invokeRpc(
       'branchList',
       { projectRef: this.projectRef, includeCommits },
       optionalSignal(signal),
     )
-    const rec = isRecord(raw) ? raw : {}
+    const rec = asRecord(raw)
     const rawBranches = Array.isArray(rec['branches'])
       ? rec['branches']
       : (Array.isArray(rec['items']) ? rec['items'] : (Array.isArray(raw) ? raw : []))
     const branches = rawBranches.map(item => normalizeBranchSummary(item))
-    if (!includeCommits) return { branches }
+    const mainHead = branches.find(b => b.isMain || b.name === 'main')?.head ?? null
+    if (!includeCommits) return { branches, mainHead }
 
-    const rawCommits = isRecord(rec['commits']) ? rec['commits'] : {}
+    const rawCommits = asRecord(rec['commits'])
     const commits: Record<string, readonly LayerFsCommitSummary[]> = {}
     for (const [branchName, list] of Object.entries(rawCommits)) {
       commits[branchName] = Array.isArray(list) ? list.map(entry => normalizeCommitSummary(entry)) : []
     }
-    return { branches, commits }
+    return { branches, mainHead, commits }
   }
 
   /** Compute a structural diff between two branches, optionally scoped to one path. */
@@ -927,7 +812,7 @@ export class LayerFsBridge {
       optionalSignal(signal),
     )
     if (!envelope.ok) {
-      const err = envelope.error ?? {}
+      const err = asRecord(envelope.error)
       const code = err['code']
       const message = asString(err['message'], 'LayerFS branch merge failed')
       if (code === 'Conflict') {
@@ -939,11 +824,18 @@ export class LayerFsBridge {
       }
       throw new LayerFsBridgeError(mapRpcErrorCode(code), message, { detail: err['detail'] })
     }
-    const rec = isRecord(envelope.result) ? envelope.result : {}
+    const rec = asRecord(envelope.result)
     const mergedBranch = asString(rec['branch'], into)
     const commitId = asNullableString(rec['head'] ?? rec['commitId'] ?? rec['commit'])
     const summary = asString(rec['summary'], `Merged ${source} + ${target} into ${mergedBranch}`)
-    return { status: 'merged', commitId, summary, branch: mergedBranch }
+    const hasMainHead = 'mainHead' in rec
+    return {
+      status: 'merged',
+      commitId,
+      summary,
+      branch: mergedBranch,
+      ...(hasMainHead ? { mainHead: asNullableString(rec['mainHead']) } : {}),
+    }
   }
 
   /** Publish a branch to `main` with optional CAS expectations, returning `head_moved` on `HeadMoved`. */
@@ -964,21 +856,29 @@ export class LayerFsBridge {
       optionalSignal(signal),
     )
     if (!envelope.ok) {
-      const err = envelope.error ?? {}
+      const err = asRecord(envelope.error)
       const code = err['code']
       const message = asString(err['message'], 'LayerFS branch publish failed')
       if (code === 'HeadMoved') {
-        return { status: 'head_moved', message }
+        const detailRec = asRecord(err['detail'])
+        const hasMainHead = 'mainHead' in detailRec
+        return {
+          status: 'head_moved',
+          message,
+          ...(hasMainHead ? { mainHead: asNullableString(detailRec['mainHead']) } : {}),
+        }
       }
       throw new LayerFsBridgeError(mapRpcErrorCode(code), message, { detail: err['detail'] })
     }
-    const rec = isRecord(envelope.result) ? envelope.result : {}
-    const pubLayer = isRecord(rec['published_layer']) ? rec['published_layer'] : undefined
-    const pubSource = isRecord(rec['source']) ? rec['source'] : undefined
+    const rec = asRecord(envelope.result)
+    const pubLayer = asRecord(rec['published_layer'])
+    const pubSource = asRecord(rec['source'])
+    const hasMainHead = 'mainHead' in rec
     return {
       status: 'published',
-      layer: asNullableString(pubLayer?.['id'] ?? rec['layer']),
-      commitId: asNullableString(pubSource?.['commit'] ?? pubLayer?.['source_commit'] ?? rec['commitId'] ?? rec['commit']),
+      layer: asNullableString(pubLayer['id'] ?? rec['layer']),
+      commitId: asNullableString(pubSource['commit'] ?? pubLayer['source_commit'] ?? rec['commitId'] ?? rec['commit']),
+      ...(hasMainHead ? { mainHead: asNullableString(rec['mainHead']) } : {}),
     }
   }
 
@@ -993,7 +893,7 @@ export class LayerFsBridge {
       { projectRef: this.projectRef, branch, toCommit, rewoundBranch },
       optionalSignal(signal),
     )
-    const rec = isRecord(raw) ? raw : {}
+    const rec = asRecord(raw)
     return {
       branch: asString(rec['branch'], branch),
       commitId: asString(rec['head'] ?? rec['commitId'] ?? rec['commit'], toCommit),
@@ -1008,7 +908,7 @@ export class LayerFsBridge {
       { sandboxName: this.sandboxName, branch, workspaceName },
       optionalSignal(signal),
     )
-    const rec = isRecord(raw) ? raw : {}
+    const rec = asRecord(raw)
     const rawWs = asString(rec['ws'])
     const workspaceKey = rawWs.includes(':') ? rawWs : expectedKey
     const mountPath = asString(rec['path'] ?? rec['mountPath'])
@@ -1021,7 +921,7 @@ export class LayerFsBridge {
     }
   }
 
-  /** Unmount a mounted `<sandbox>:<name>` workspace. */
+  /** Unmount a mounted `<sandbox>:<name>` workspace (stopping any active `ws-helper` first). */
   async workspaceUnmount(workspaceKey: string, signal?: AbortSignal): Promise<void> {
     assertWorkspaceKey(workspaceKey)
     await this.invokeRpc('workspaceUnmount', { workspaceKey }, optionalSignal(signal))
@@ -1059,6 +959,74 @@ export class LayerFsBridge {
       ...(options.env === undefined ? {} : { env: options.env }),
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     })
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_WORKSPACE_EXEC_TIMEOUT_MS
+    if (this.shared.residentClient !== null) {
+      const residentClient = this.shared.residentClient
+      let streamedOut = ''
+      let streamedErr = ''
+      const execSpec: Record<string, unknown> = {
+        ...(typeof command === 'string' ? { command } : { argv: [...command] }),
+        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.stdin === undefined ? {} : { stdinBase64: Buffer.from(options.stdin, 'utf8').toString('base64') }),
+        timeoutMs,
+      }
+      let fallbackToOneshot = false
+      const res = await this.runInScope(options.signal, async resolvedInstance => {
+        try {
+          return await residentClient.request(
+            'workspaceExec',
+            { workspaceKey, shellCommand, execSpec },
+            {
+              timeoutMs,
+              ...(options.signal === undefined ? {} : { signal: options.signal }),
+              ...(resolvedInstance === undefined ? {} : { instance: resolvedInstance }),
+              onStdout: chunk => {
+                streamedOut += chunk
+                options.onStdout?.(chunk)
+              },
+              onStderr: chunk => {
+                streamedErr += chunk
+                options.onStderr?.(chunk)
+              },
+            },
+          )
+        } catch (err) {
+          if ((err as { readonly code?: unknown })?.code === 'SANDBOX_UNSUPPORTED') {
+            this.shared.residentClient = null
+            fallbackToOneshot = true
+            return { aborted: false }
+          }
+          throw err
+        }
+      })
+      if (!fallbackToOneshot) {
+        if (res.aborted) {
+          return { exitCode: null, stdout: streamedOut, stderr: streamedErr, timedOut: false, aborted: true }
+        }
+        if (res.timedOut) {
+          return { exitCode: null, stdout: streamedOut, stderr: streamedErr, timedOut: true, aborted: false }
+        }
+        const envelope = res.envelope!
+        if (!envelope.ok) {
+          const err = asRecord(envelope.error)
+          const message = asString(err['message'], 'LayerFS workspaceExec failed')
+          throw new LayerFsBridgeError(mapRpcErrorCode(err['code']), message, { detail: err['detail'] })
+        }
+        const rec = asRecord(envelope.result)
+        const rawExit = rec['exit_code'] ?? rec['exitCode']
+        const timedOut = rec['timedOut'] === true
+        const aborted = rec['aborted'] === true
+        const exitCode = (timedOut || aborted) ? null : (typeof rawExit === 'number' ? rawExit : 0)
+        const stdout = asString(rec['stdout'], streamedOut)
+        const stderr = asString(rec['stderr'], streamedErr)
+        if (streamedOut === '' && stdout !== '') options.onStdout?.(stdout)
+        if (streamedErr === '' && stderr !== '') options.onStderr?.(stderr)
+        return { exitCode, stdout, stderr, timedOut, aborted }
+      }
+    }
+
     const raw = await this.invokeRpc(
       'workspaceExec',
       {
@@ -1066,7 +1034,7 @@ export class LayerFsBridge {
         shellCommand,
       },
       {
-        timeoutMs: options.timeoutMs ?? DEFAULT_WORKSPACE_EXEC_TIMEOUT_MS,
+        timeoutMs,
         ...optionalSignal(options.signal),
       },
     )
@@ -1086,7 +1054,7 @@ export class LayerFsBridge {
     }
   }
 
-  /** Read a file from a LayerFS branch (`lfs.file.read`) or mounted workspace namespace. */
+  /** Read a file from a LayerFS branch (`lfs.file.read` with binary fallback) or mounted workspace namespace. */
   async fileRead(
     scope: LayerFsFileScope,
     filePath: string,
@@ -1120,7 +1088,16 @@ export class LayerFsBridge {
 
     const raw = await this.invokeRpc(
       'fileRead',
-      { projectRef: this.projectRef, branch: scope.branch, filePath },
+      {
+        projectRef: this.projectRef,
+        sandboxName: this.sandboxName,
+        branch: scope.branch,
+        filePath,
+        ...(options.followSymlinks === undefined ? {} : { followSymlinks: options.followSymlinks }),
+        ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+        ...(options.offset === undefined ? {} : { offset: options.offset }),
+        ...(options.length === undefined ? {} : { length: options.length }),
+      },
       optionalSignal(options.signal),
     )
     let rawBuf: Buffer
@@ -1144,13 +1121,15 @@ export class LayerFsBridge {
     if (options.maxBytes !== undefined && rawBuf.byteLength > options.maxBytes) {
       throw new LayerFsBridgeError('EXEC_FAILED', `FS_TOO_LARGE: ${filePath} exceeds ${String(options.maxBytes)} bytes`)
     }
-    const start = options.offset ?? 0
-    const end = options.length === undefined ? undefined : start + options.length
+    const alreadySliced = isRecord(raw) && raw['encoding'] === 'base64' && typeof raw['size'] === 'number' && rawBuf.byteLength !== raw['size']
+    const start = alreadySliced ? 0 : (options.offset ?? 0)
+    const end = alreadySliced ? undefined : (options.length === undefined ? undefined : start + options.length)
     const slice = rawBuf.subarray(start, end)
+    const totalSize = isRecord(raw) && typeof raw['size'] === 'number' ? raw['size'] : rawBuf.byteLength
     return {
       content: slice.toString(encoding),
       encoding,
-      size: rawBuf.byteLength,
+      size: totalSize,
       ...(stat === undefined ? {} : { stat }),
     }
   }
@@ -1179,19 +1158,104 @@ export class LayerFsBridge {
         },
         optionalSignal(options.signal),
       )
-      const rec = isRecord(raw) ? raw : {}
+      const rec = asRecord(raw)
       const stat = normalizeFileStat(rec['stat'])
       return stat === undefined ? {} : { stat }
     }
 
     const raw = await this.invokeRpc(
       'fileWrite',
-      { projectRef: this.projectRef, branch: scope.branch, filePath, content },
+      {
+        projectRef: this.projectRef,
+        sandboxName: this.sandboxName,
+        branch: scope.branch,
+        filePath,
+        content,
+        ...(options.encoding === undefined ? {} : { encoding: options.encoding }),
+        ...(options.createOnly === undefined ? {} : { createOnly: options.createOnly }),
+        ...(options.mode === undefined ? {} : { mode: options.mode }),
+      },
       optionalSignal(options.signal),
     )
-    const rec = isRecord(raw) ? raw : {}
+    const rec = asRecord(raw)
+    const stat = normalizeFileStat(rec['stat'])
     const innerCommit = isRecord(rec['commit']) ? rec['commit']['id'] : rec['commit']
-    return { commitId: asNullableString(innerCommit ?? rec['head'] ?? rec['commitId']) }
+    return {
+      ...(stat === undefined ? {} : { stat }),
+      commitId: asNullableString(innerCommit ?? rec['head'] ?? rec['commitId']),
+    }
+  }
+
+  /** Compound 1-RPC optimistic-guarded file write returning pre-write basis bytes and post-write stat. */
+  async fileWriteAtomic(
+    scope: LayerFsFileScope,
+    filePath: string,
+    content: string,
+    options: LayerFsAtomicWriteOptions = {},
+  ): Promise<LayerFsAtomicWriteResult> {
+    const epoch = options.sandboxEpoch ?? 'v1'
+    if ('workspaceKey' in scope) {
+      assertWorkspaceKey(scope.workspaceKey)
+      const raw = await this.invokeRpc(
+        'workspaceFileOp',
+        {
+          workspaceKey: scope.workspaceKey,
+          opPayload: {
+            op: 'writeAtomic',
+            filePath,
+            content,
+            encoding: options.encoding ?? 'utf8',
+            sandboxEpoch: epoch,
+            readBefore: options.readBefore !== false,
+            ...(options.diffBasisMaxBytes === undefined ? {} : { diffBasisMaxBytes: options.diffBasisMaxBytes }),
+            ...(options.mode === undefined ? {} : { mode: options.mode }),
+            ...(options.expected === undefined
+              ? {}
+              : options.expected.kind === 'createIfAbsent'
+                ? { expectedKind: 'createIfAbsent' }
+                : { expectedKind: 'replaceIfVersion', expectedVersion: String(options.expected.version) }),
+          },
+        },
+        optionalSignal(options.signal),
+      )
+      const rec = asRecord(raw)
+      const stat = normalizeFileStat(rec['stat'])
+      return {
+        existed: rec['existed'] === true,
+        beforeBytes: decodeBase64Optional(rec['beforeBase64']),
+        ...(stat === undefined ? {} : { stat }),
+      }
+    }
+
+    const stBefore = await this.fileStat(scope, filePath, optionalSignal(options.signal))
+    if (options.expected?.kind === 'createIfAbsent' && stBefore !== undefined) {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'FS_NOT_OBSERVED')
+    }
+    if (options.expected?.kind === 'replaceIfVersion') {
+      if (stBefore === undefined || formatBridgeFsVersion(epoch, stBefore) !== String(options.expected.version)) {
+        throw new LayerFsBridgeError('EXEC_FAILED', 'FS_STALE_VERSION')
+      }
+    }
+    if (stBefore !== undefined && stBefore.type !== 'file') {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'EISDIR')
+    }
+    let beforeBytes: Uint8Array | null = null
+    const maxBasis = options.diffBasisMaxBytes ?? 10 * 1024 * 1024
+    if (stBefore !== undefined && options.readBefore !== false && stBefore.size < maxBasis) {
+      const readRes = await this.fileRead(scope, filePath, { encoding: 'base64', ...optionalSignal(options.signal) })
+      beforeBytes = decodeBase64Optional(readRes.content)
+    }
+    const written = await this.fileWrite(scope, filePath, content, {
+      ...(options.encoding === undefined ? {} : { encoding: options.encoding }),
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
+      ...optionalSignal(options.signal),
+    })
+    return {
+      existed: stBefore !== undefined,
+      beforeBytes,
+      ...(written.stat === undefined ? {} : { stat: written.stat }),
+      ...(written.commitId === undefined ? {} : { commitId: written.commitId }),
+    }
   }
 
   /** Perform a literal search/replace edit in a LayerFS branch or workspace namespace. */
@@ -1218,7 +1282,7 @@ export class LayerFsBridge {
         },
         optionalSignal(options.signal),
       )
-      const rec = isRecord(raw) ? raw : {}
+      const rec = asRecord(raw)
       const stat = normalizeFileStat(rec['stat'])
       return {
         replacements: typeof rec['replacements'] === 'number' ? rec['replacements'] : 1,
@@ -1238,11 +1302,92 @@ export class LayerFsBridge {
       },
       optionalSignal(options.signal),
     )
-    const rec = isRecord(raw) ? raw : {}
+    const rec = asRecord(raw)
     const innerCommit = isRecord(rec['commit']) ? rec['commit']['id'] : rec['commit']
     return {
       replacements: typeof rec['replacements'] === 'number' ? rec['replacements'] : 1,
       commitId: asNullableString(innerCommit ?? rec['head'] ?? rec['commitId']),
+    }
+  }
+
+  /** Compound 1-RPC optimistic-guarded CRLF-preserving text edit in a workspace or branch. */
+  async fileEditAtomic(
+    scope: LayerFsFileScope,
+    filePath: string,
+    edit: { readonly oldString: string, readonly newString: string, readonly replaceAll?: boolean },
+    options: LayerFsAtomicEditOptions = {},
+  ): Promise<LayerFsAtomicEditResult> {
+    const epoch = options.sandboxEpoch ?? 'v1'
+    if ('workspaceKey' in scope) {
+      assertWorkspaceKey(scope.workspaceKey)
+      const raw = await this.invokeRpc(
+        'workspaceFileOp',
+        {
+          workspaceKey: scope.workspaceKey,
+          opPayload: {
+            op: 'editAtomic',
+            filePath,
+            oldString: edit.oldString,
+            newString: edit.newString,
+            replaceAll: edit.replaceAll === true,
+            sandboxEpoch: epoch,
+            ...(options.expectedVersion === undefined ? {} : { expectedVersion: options.expectedVersion }),
+          },
+        },
+        optionalSignal(options.signal),
+      )
+      const rec = asRecord(raw)
+      const stat = normalizeFileStat(rec['stat'])
+      return {
+        replacements: typeof rec['replacements'] === 'number' ? rec['replacements'] : 1,
+        before: asString(rec['before']),
+        after: asString(rec['after']),
+        ...(stat === undefined ? {} : { stat }),
+      }
+    }
+
+    const stBefore = await this.fileStat(scope, filePath, optionalSignal(options.signal))
+    if (stBefore === undefined) {
+      throw new LayerFsBridgeError(
+        options.expectedVersion !== undefined ? 'EXEC_FAILED' : 'NOT_FOUND',
+        options.expectedVersion !== undefined ? 'FS_STALE_VERSION' : 'ENOENT',
+      )
+    }
+    if (stBefore.type !== 'file') {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'EISDIR')
+    }
+    if (options.expectedVersion !== undefined && formatBridgeFsVersion(epoch, stBefore) !== options.expectedVersion) {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'FS_STALE_VERSION')
+    }
+    const readRes = await this.fileRead(scope, filePath, { encoding: 'base64', ...optionalSignal(options.signal) })
+    const rawBuf = Buffer.from(readRes.content, 'base64')
+    if (rawBuf.includes(0)) {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'FS_NOT_TEXT')
+    }
+    let rawText: string
+    try {
+      rawText = new TextDecoder('utf-8', { fatal: true }).decode(rawBuf)
+    } catch {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'FS_NOT_TEXT')
+    }
+    const hasCrlf = rawText.includes('\r\n')
+    const beforeLf = hasCrlf ? rawText.replace(/\r\n/gu, '\n') : rawText
+    const oldLf = edit.oldString.replace(/\r\n/gu, '\n')
+    const newLf = edit.newString.replace(/\r\n/gu, '\n')
+    if (oldLf === '') throw new LayerFsBridgeError('EXEC_FAILED', 'FS_EDIT_NOT_FOUND')
+    const parts = beforeLf.split(oldLf)
+    const count = parts.length - 1
+    if (count === 0) throw new LayerFsBridgeError('EXEC_FAILED', 'FS_EDIT_NOT_FOUND')
+    if (!edit.replaceAll && count > 1) throw new LayerFsBridgeError('EXEC_FAILED', 'FS_AMBIGUOUS_EDIT')
+    const afterLf = edit.replaceAll ? parts.join(newLf) : beforeLf.replace(oldLf, newLf)
+    const stored = hasCrlf ? afterLf.replace(/\n/gu, '\r\n') : afterLf
+    const written = await this.fileWrite(scope, filePath, stored, optionalSignal(options.signal))
+    return {
+      replacements: edit.replaceAll ? count : 1,
+      before: beforeLf,
+      after: afterLf,
+      ...(written.stat === undefined ? {} : { stat: written.stat }),
+      ...(written.commitId === undefined ? {} : { commitId: written.commitId }),
     }
   }
 
@@ -1339,6 +1484,56 @@ export class LayerFsBridge {
     )
   }
 
+  /** Compound 1-RPC optimistic-guarded file deletion returning pre-delete basis bytes. */
+  async fileDeleteAtomic(
+    scope: LayerFsFileScope,
+    filePath: string,
+    options: LayerFsAtomicDeleteOptions = {},
+  ): Promise<LayerFsAtomicDeleteResult> {
+    const epoch = options.sandboxEpoch ?? 'v1'
+    if ('workspaceKey' in scope) {
+      assertWorkspaceKey(scope.workspaceKey)
+      const raw = await this.invokeRpc(
+        'workspaceFileOp',
+        {
+          workspaceKey: scope.workspaceKey,
+          opPayload: {
+            op: 'deleteAtomic',
+            filePath,
+            sandboxEpoch: epoch,
+            ...(options.expectedVersion === undefined ? {} : { expectedVersion: options.expectedVersion }),
+            ...(options.diffBasisMaxBytes === undefined ? {} : { diffBasisMaxBytes: options.diffBasisMaxBytes }),
+          },
+        },
+        optionalSignal(options.signal),
+      )
+      const rec = asRecord(raw)
+      return { beforeBytes: decodeBase64Optional(rec['beforeBase64']) }
+    }
+
+    const stBefore = await this.fileStat(scope, filePath, optionalSignal(options.signal))
+    if (stBefore === undefined) {
+      throw new LayerFsBridgeError(
+        options.expectedVersion !== undefined ? 'EXEC_FAILED' : 'NOT_FOUND',
+        options.expectedVersion !== undefined ? 'FS_STALE_VERSION' : 'ENOENT',
+      )
+    }
+    if (stBefore.type !== 'file') {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'EISDIR')
+    }
+    if (options.expectedVersion !== undefined && formatBridgeFsVersion(epoch, stBefore) !== options.expectedVersion) {
+      throw new LayerFsBridgeError('EXEC_FAILED', 'FS_STALE_VERSION')
+    }
+    let beforeBytes: Uint8Array | null = null
+    const maxBasis = options.diffBasisMaxBytes ?? 10 * 1024 * 1024
+    if (stBefore.size < maxBasis) {
+      const readRes = await this.fileRead(scope, filePath, { encoding: 'base64', ...optionalSignal(options.signal) })
+      beforeBytes = decodeBase64Optional(readRes.content)
+    }
+    await this.fileDelete(scope, filePath, options.signal)
+    return { beforeBytes }
+  }
+
   /** Move or rename a file in a LayerFS branch or workspace namespace. */
   async fileMove(
     scope: LayerFsFileScope,
@@ -1362,6 +1557,98 @@ export class LayerFsBridge {
     )
   }
 
+  /** Read multiple relative file paths from any branch (including immutable `main`) binary-safely in one RPC. */
+  async fileReadBatch(
+    branch: string,
+    relPaths: readonly string[],
+    options: { readonly allowMissing?: boolean, readonly maxFileBytes?: number, readonly signal?: AbortSignal } = {},
+  ): Promise<LayerFsBatchReadResult> {
+    if (relPaths.length === 0) {
+      return { files: new Map(), oversized: new Map(), symlinks: [] }
+    }
+    const raw = await this.invokeRpc(
+      'fileReadBatch',
+      {
+        projectRef: this.projectRef,
+        sandboxName: this.sandboxName,
+        branch,
+        paths: [...relPaths],
+        allowMissing: options.allowMissing === true,
+        ...(options.maxFileBytes === undefined ? {} : { maxFileBytes: options.maxFileBytes }),
+      },
+      optionalSignal(options.signal),
+    )
+    const rec = asRecord(raw)
+    const files = new Map<string, { readonly content: Uint8Array, readonly mode?: number }>()
+    const rawFiles = asRecord(rec['files'])
+    for (const [rel, item] of Object.entries(rawFiles)) {
+      if (!isRecord(item) || typeof item['content'] !== 'string') continue
+      const buf = Buffer.from(item['content'], 'base64')
+      const mode = typeof item['mode'] === 'number' ? item['mode'] : undefined
+      files.set(rel, {
+        content: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+        ...(mode === undefined ? {} : { mode }),
+      })
+    }
+    const oversized = new Map<string, number>()
+    const rawOversized = asRecord(rec['oversized'])
+    for (const [rel, sz] of Object.entries(rawOversized)) {
+      if (typeof sz === 'number' && Number.isFinite(sz)) {
+        oversized.set(rel, sz)
+      }
+    }
+    const symlinks = Array.isArray(rec['symlinks'])
+      ? rec['symlinks'].filter((v): v is string => typeof v === 'string')
+      : []
+    return { files, oversized, symlinks }
+  }
+
+  /** Compute SHA-256 hashes for multiple relative file paths on any branch binary-safely in one RPC. */
+  async fileHashBatch(
+    branch: string,
+    relPaths: readonly string[],
+    options: { readonly countSubdir?: string, readonly signal?: AbortSignal } = {},
+  ): Promise<LayerFsBatchHashResult> {
+    if (relPaths.length === 0 && options.countSubdir === undefined) {
+      return { hashes: new Map(), symlinks: [] }
+    }
+    const raw = await this.invokeRpc(
+      'fileHashBatch',
+      {
+        projectRef: this.projectRef,
+        sandboxName: this.sandboxName,
+        branch,
+        paths: [...relPaths],
+        ...(options.countSubdir === undefined ? {} : { countSubdir: options.countSubdir }),
+      },
+      optionalSignal(options.signal),
+    )
+    const rec = asRecord(raw)
+    const hashes = new Map<string, string | null>()
+    const rawHashes = asRecord(rec['hashes'])
+    for (const [rel, h] of Object.entries(rawHashes)) {
+      hashes.set(rel, typeof h === 'string' ? h : null)
+    }
+    const symlinks = Array.isArray(rec['symlinks'])
+      ? rec['symlinks'].filter((v): v is string => typeof v === 'string')
+      : []
+    const rootFileCount = typeof rec['rootFileCount'] === 'number' ? rec['rootFileCount'] : undefined
+    return {
+      hashes,
+      symlinks,
+      ...(rootFileCount === undefined ? {} : { rootFileCount }),
+    }
+  }
+
+  private withHostControlLock<T>(action: string, fn: () => Promise<T>): Promise<T> {
+    if (action === 'workspaceExec' || action === 'workspaceFileOp') {
+      return fn()
+    }
+    const run = this.shared.controlTail.then(fn, fn)
+    this.shared.controlTail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
   private async invokeRpc(
     action: string,
     params: Record<string, unknown>,
@@ -1376,29 +1663,82 @@ export class LayerFsBridge {
     return envelope.result
   }
 
-  private async invokeRpcRaw(
+  private runInScope<T>(
+    signal: AbortSignal | undefined,
+    fn: (instance: SandboxInstance | undefined) => Promise<T>,
+  ): Promise<T> {
+    if (this.boundInstance !== undefined || this.config.withRpcScope === undefined) {
+      return fn(this.boundInstance)
+    }
+    return this.config.withRpcScope(signal, instance => fn(instance))
+  }
+
+  private invokeRpcRaw(
     action: string,
     params: Record<string, unknown>,
     options: { readonly timeoutMs?: number, readonly signal?: AbortSignal } = {},
-  ): Promise<RpcEnvelope> {
+  ): Promise<ResidentRpcEnvelope> {
     if (options.signal?.aborted) {
-      throw new LayerFsBridgeError('ABORTED', `LayerFS ${action} aborted before dispatch`, { cause: options.signal.reason })
+      return Promise.reject(
+        new LayerFsBridgeError('ABORTED', `LayerFS ${action} aborted before dispatch`, { cause: options.signal.reason }),
+      )
     }
     assertNoSecretFields(params, `LayerFS ${action}`)
-    const stdin = JSON.stringify({
-      sdkPath: this.sdkPath,
-      action,
-      params,
-    })
-    const execResult = await this.exec({
-      command: NODE_RPC_COMMAND,
-      env: buildLayerFsEnv(this.home, this.cacheDir),
-      stdin,
-      timeoutMs: options.timeoutMs ?? this.defaultTimeoutMs,
-      ...optionalSignal(options.signal),
-    })
-    this.assertExecSucceeded(execResult, `LayerFS ${action}`)
-    return parseSentinelOutput(execResult.stdout)
+
+    return this.withHostControlLock(action, () => this.runInScope(options.signal, async resolvedInstance => {
+      if (options.signal?.aborted) {
+        throw new LayerFsBridgeError('ABORTED', `LayerFS ${action} aborted before dispatch`, { cause: options.signal.reason })
+      }
+
+      if (this.shared.residentClient !== null) {
+        try {
+          const res = await this.shared.residentClient.request(action, params, {
+            timeoutMs: options.timeoutMs ?? this.defaultTimeoutMs,
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
+            ...(resolvedInstance === undefined ? {} : { instance: resolvedInstance }),
+          })
+          if (res.aborted) {
+            throw new LayerFsBridgeError('ABORTED', `LayerFS ${action} was aborted`)
+          }
+          if (res.timedOut) {
+            throw new LayerFsBridgeError('TIMEOUT', `LayerFS ${action} timed out`)
+          }
+          return res.envelope!
+        } catch (err) {
+          if ((err as { readonly code?: unknown })?.code === 'SANDBOX_UNSUPPORTED') {
+            this.shared.residentClient = null
+            if (action === 'ensureInitialized') {
+              const prep = await this.exec({
+                command: PREPARE_HOME_COMMAND,
+                env: buildLayerFsEnv(this.home, this.cacheDir),
+                timeoutMs: this.defaultTimeoutMs,
+                ...optionalSignal(options.signal),
+              }, resolvedInstance)
+              this.assertExecSucceeded(prep, 'prepare LAYERFS_HOME')
+            }
+          } else {
+            if (err instanceof LayerFsBridgeError) throw err
+            const msg = err instanceof Error ? err.message : String(err)
+            throw new LayerFsBridgeError('EXEC_FAILED', `LayerFS ${action} failed: ${msg}`, { cause: err })
+          }
+        }
+      }
+
+      const stdin = JSON.stringify({
+        sdkPath: this.sdkPath,
+        action,
+        params,
+      })
+      const execResult = await this.exec({
+        command: NODE_RPC_COMMAND,
+        env: buildLayerFsEnv(this.home, this.cacheDir),
+        stdin,
+        timeoutMs: options.timeoutMs ?? this.defaultTimeoutMs,
+        ...optionalSignal(options.signal),
+      }, resolvedInstance)
+      this.assertExecSucceeded(execResult, `LayerFS ${action}`)
+      return parseSentinelOutput(execResult.stdout)
+    }))
   }
 
   private assertExecSucceeded(result: SandboxExecResult, operation: string): void {

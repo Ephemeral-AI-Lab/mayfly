@@ -29,6 +29,7 @@ import type {
   SandboxTransferConflictPolicy,
   SandboxTransferController,
 } from './contracts.ts'
+import { filterUnifiedPatchExcludingPaths } from './import-export.ts'
 import { BranchPermissionError } from './tools.ts'
 
 /** Canonical names of the Agent-layer cloud sandbox transfer tools. */
@@ -71,6 +72,8 @@ type PendingTransferEntry = PendingTransferPayload & {
 }
 
 const MAX_PREVIEW_PATHS = 8
+const MAX_PREVIEW_RESULT_FILES = 50
+const MAX_APPLIED_IMPORT_FILES = 25
 const MAX_CONFLICT_DENY_PATHS = 12
 const MAX_CONFLICT_DENY_PATCH_CHARS = 3000
 const MAX_APPROVAL_DIFF_LINES = 12
@@ -90,7 +93,7 @@ const CONFLICT_POLICY_PARAMETER = {
 
 const INCLUDE_DIFF_PARAMETER = {
   type: 'boolean',
-  description: 'Include bounded unified diffs between Host and Sandbox files (default true).',
+  description: 'Unified diff mode: when omitted (default), omits diffs when clean and automatically includes conflict unified diffs in "patch" when conflicts exist; pass true to compute diffs for all changed files, or false to omit diffs completely.',
 } as const
 
 const IMPORT_PARAMETERS = {
@@ -116,7 +119,7 @@ const IMPORT_PARAMETERS = {
   includeDiff: INCLUDE_DIFF_PARAMETER,
   dryRun: {
     type: 'boolean',
-    description: 'When true, return a read-only preview of files, conflicts, and unified diffs without prompting for approval or uploading (default: false).',
+    description: 'Read-only preview without approval or upload (default: false). Do not pre-flight routine transfers with dryRun: true—live calls already preview, fail fast on conflicts, and ask human approval.',
   },
 } as const satisfies ParameterSchemaSpec
 
@@ -146,7 +149,7 @@ const EXPORT_PARAMETERS = {
   includeDiff: INCLUDE_DIFF_PARAMETER,
   dryRun: {
     type: 'boolean',
-    description: 'When true, return a read-only preview of planned changes, conflicts, and unified diffs without prompting for approval or writing local files (default: false).',
+    description: 'Read-only preview without approval or writing local files (default: false). Do not pre-flight routine exports with dryRun: true—live calls already preview, fail fast on conflicts or dirty Git state, and ask human approval.',
   },
 } as const satisfies ParameterSchemaSpec
 
@@ -271,30 +274,62 @@ function serializeImportFileDiff(file: SandboxImportFileDiff): Record<string, Js
     status: file.status,
     disposition: file.disposition,
     ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
-    ...(file.binary === undefined ? {} : { binary: file.binary }),
-    ...(file.diff === undefined ? {} : { diff: file.diff }),
+    ...(file.binary === true ? { binary: true } : {}),
   }
 }
 
 function serializeImportResult(result: SandboxImportResult): Record<string, JsonValue> {
+  const head = result.head !== undefined ? result.head : result.commitId
+  if (!result.dryRun) {
+    const shownFiles = result.files.slice(0, MAX_APPLIED_IMPORT_FILES)
+    const truncated = result.truncated || result.files.length > MAX_APPLIED_IMPORT_FILES
+    return {
+      dryRun: false,
+      mode: result.mode,
+      branch: result.branch,
+      head,
+      ...(result.mainHead === undefined ? {} : { mainHead: result.mainHead }),
+      ...(result.targetDir === null ? {} : { targetDir: result.targetDir }),
+      fileCount: result.fileCount,
+      archiveBytes: result.archiveBytes,
+      unchangedCount: result.unchangedCount,
+      conflictCount: result.conflictCount,
+      ...(result.conflicts.length === 0 ? {} : { conflicts: [...result.conflicts] }),
+      excludedSecretsCount: result.excludedSecretsCount,
+      ...(shownFiles.length === 0 ? {} : { files: shownFiles }),
+      ...(truncated ? { truncated: true } : {}),
+      ...(result.skipped.length === 0 ? {} : { skipped: [...result.skipped] }),
+      ...(result.patch === '' ? {} : { patch: result.patch }),
+      commitId: result.commitId,
+    }
+  }
+
+  const detailEntries: readonly Record<string, JsonValue>[] = result.fileDetails.length > 0
+    ? result.fileDetails.slice(0, MAX_PREVIEW_RESULT_FILES).map(serializeImportFileDiff)
+    : result.files.slice(0, MAX_PREVIEW_RESULT_FILES).map(path => ({
+      path,
+      status: 'modified',
+      disposition: 'fast-forward',
+    }))
+  const totalDetailCount = Math.max(result.fileDetails.length, result.files.length)
+  const truncated = result.truncated || totalDetailCount > MAX_PREVIEW_RESULT_FILES
   return {
-    dryRun: result.dryRun,
+    dryRun: true,
     mode: result.mode,
     branch: result.branch,
-    hostRoot: result.hostRoot,
-    targetDir: result.targetDir,
+    ...(result.head === undefined ? {} : { head: result.head }),
+    ...(result.mainHead === undefined ? {} : { mainHead: result.mainHead }),
+    ...(result.targetDir === null ? {} : { targetDir: result.targetDir }),
     fileCount: result.fileCount,
     archiveBytes: result.archiveBytes,
     unchangedCount: result.unchangedCount,
     conflictCount: result.conflictCount,
-    conflicts: [...result.conflicts],
-    files: [...result.files],
-    fileDetails: result.fileDetails.map(serializeImportFileDiff),
-    truncated: result.truncated,
+    ...(result.conflicts.length === 0 ? {} : { conflicts: [...result.conflicts] }),
     excludedSecretsCount: result.excludedSecretsCount,
-    skipped: [...result.skipped],
-    patch: result.patch,
-    commitId: result.commitId,
+    files: [...detailEntries],
+    ...(truncated ? { truncated: true } : {}),
+    ...(result.skipped.length === 0 ? {} : { skipped: [...result.skipped] }),
+    ...(result.patch === '' ? {} : { patch: result.patch }),
   }
 }
 
@@ -304,38 +339,58 @@ function serializeExportFileDiff(file: SandboxExportFileDiff): Record<string, Js
     status: file.status,
     ...(file.disposition === undefined ? {} : { disposition: file.disposition }),
     ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
-    ...(file.binary === undefined ? {} : { binary: file.binary }),
-    ...(file.diff === undefined ? {} : { diff: file.diff }),
+    ...(file.binary === true ? { binary: true } : {}),
   }
 }
 
 function serializeExportResult(result: SandboxExportResult): Record<string, JsonValue> {
+  const counts = {
+    total: result.counts.total,
+    added: result.counts.added,
+    modified: result.counts.modified,
+    deleted: result.counts.deleted,
+    conflicts: result.counts.conflicts,
+    unchanged: result.counts.unchanged,
+  }
+  if (!result.dryRun) {
+    return {
+      dryRun: false,
+      mode: result.mode,
+      branch: result.branch,
+      ...(result.targetDir === null ? {} : { targetDir: result.targetDir }),
+      localDirty: result.localDirty,
+      overwriteCount: result.overwriteCount,
+      unchangedCount: result.unchangedCount,
+      conflictCount: result.conflictCount,
+      ...(result.conflicts.length === 0 ? {} : { conflicts: [...result.conflicts] }),
+      fileCount: result.fileCount,
+      counts,
+      ...(result.truncated ? { truncated: true } : {}),
+      ...(result.patch === '' ? {} : { patch: result.patch }),
+      applied: [...result.applied],
+      deleted: [...result.deleted],
+      skipped: [...result.skipped],
+    }
+  }
+
+  const shownFiles = result.files.slice(0, MAX_PREVIEW_RESULT_FILES).map(serializeExportFileDiff)
+  const truncated = result.truncated || result.files.length > MAX_PREVIEW_RESULT_FILES
   return {
-    dryRun: result.dryRun,
+    dryRun: true,
     mode: result.mode,
     branch: result.branch,
-    hostRoot: result.hostRoot,
-    targetDir: result.targetDir,
+    ...(result.targetDir === null ? {} : { targetDir: result.targetDir }),
     localDirty: result.localDirty,
     overwriteCount: result.overwriteCount,
     unchangedCount: result.unchangedCount,
     conflictCount: result.conflictCount,
-    conflicts: [...result.conflicts],
+    ...(result.conflicts.length === 0 ? {} : { conflicts: [...result.conflicts] }),
     fileCount: result.fileCount,
-    counts: {
-      total: result.counts.total,
-      added: result.counts.added,
-      modified: result.counts.modified,
-      deleted: result.counts.deleted,
-      conflicts: result.counts.conflicts,
-      unchanged: result.counts.unchanged,
-    },
-    files: result.files.map(serializeExportFileDiff),
-    truncated: result.truncated,
-    patch: result.patch,
-    applied: [...result.applied],
-    deleted: [...result.deleted],
-    skipped: [...result.skipped],
+    counts,
+    files: shownFiles,
+    ...(truncated ? { truncated: true } : {}),
+    ...(result.skipped.length === 0 ? {} : { skipped: [...result.skipped] }),
+    ...(result.patch === '' ? {} : { patch: result.patch }),
   }
 }
 
@@ -358,21 +413,6 @@ function collectExportConflictPaths(preview: SandboxExportResult): readonly stri
     preview.conflicts,
     preview.files.filter(file => file.disposition === 'conflict').map(file => file.path),
   )
-}
-
-function collectNonConflictedDiffs(
-  entries: readonly { readonly path: string, readonly diff?: string }[],
-  conflictSet: ReadonlySet<string>,
-): string {
-  const parts: string[] = []
-  for (const entry of entries) {
-    if (conflictSet.has(entry.path)) continue
-    const trimmed = entry.diff?.trim()
-    if (trimmed !== undefined && trimmed !== '') {
-      parts.push(trimmed)
-    }
-  }
-  return parts.join('\n')
 }
 
 function formatArchiveSize(bytes: number): string {
@@ -545,7 +585,7 @@ function formatImportApprovalSummary(
   }
 
   const diffSource = skippingConflicts
-    ? collectNonConflictedDiffs(preview.fileDetails, conflictSet)
+    ? filterUnifiedPatchExcludingPaths(preview.patch, conflictSet, preview.targetDir)
     : preview.patch
   const diffExcerpt = formatApprovalDiffExcerpt(diffSource)
   if (diffExcerpt !== null) {
@@ -656,7 +696,7 @@ function formatExportApprovalSummary(
   }
 
   const diffSource = skippingConflicts
-    ? collectNonConflictedDiffs(preview.files, conflictSet)
+    ? filterUnifiedPatchExcludingPaths(preview.patch, conflictSet, preview.targetDir)
     : preview.patch
   const diffExcerpt = formatApprovalDiffExcerpt(diffSource)
   if (diffExcerpt !== null) {
@@ -756,14 +796,14 @@ export function registerSandboxTransferTools(
 
   const sandboxImportTool = defineTool({
     name: 'sandbox_import',
-    description: 'Import files from the local Host workspace into the cloud sandbox (Host -> Sandbox). Supports dual granularity: omit "paths" for a full workspace import, or pass specific workspace-relative "paths" (files/directories). Detects 3-way conflicts against "host-base" (default onConflict: "fail" blocks overwrites and returns conflict paths + bounded unified diffs) and skips unchanged files. Hard secret files (.env, private keys, credentials) and ".mayfly/" workspace metadata are always excluded and cannot be overridden. Cannot target immutable "main" or baseline "host-base". Use dryRun: true to preview safely without approval or upload. Main Agent only.',
+    description: 'Import files from the local Host workspace into the cloud sandbox (Host -> Sandbox). Omit "paths" for a full workspace import (excludes ".git/", ".mayfly/", hard secrets, and build/dependency trees by default), or pass workspace-relative "paths". Detects 3-way conflicts against "host-base" (default onConflict: "fail" blocks overwrites and returns conflict paths + unified diffs) and skips unchanged files. Cannot target immutable "main" or "host-base". Call directly without pre-flight dryRun: true on routine imports—live execution already previews, fails fast on conflicts, and prompts for human approval. Returns updated { branch, head, mainHead } cursors. Main Agent only.',
     parameters: IMPORT_PARAMETERS,
     output: {
       schema: {
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: args => args.dryRun === true,
     execute: async (args, exec) => {
@@ -804,14 +844,14 @@ export function registerSandboxTransferTools(
 
   const sandboxExportTool = defineTool({
     name: 'sandbox_export',
-    description: 'Export files from the cloud sandbox back to the local Host workspace (Sandbox -> Host). Supports dual granularity: omit "paths" to export the full branch delta against the import baseline, or pass specific sandbox-relative "paths" (files/directories). Detects 3-way conflicts against "host-base" (default onConflict: "fail" blocks overwrites and returns conflict paths + real Host-vs-Sandbox unified diffs) and skips unchanged files. Branch mode excludes ".git/", ".mayfly/", and common build artifacts by default (".mayfly/" is always excluded), and all writes are strictly confined inside hostRoot with symlink protection. Recommend running with dryRun: true first to inspect planned changes before large exports. Main Agent only.',
+    description: 'Export files from the cloud sandbox back to the local Host workspace (Sandbox -> Host). Omit "paths" to export the branch delta against "host-base" (excludes ".git/", ".mayfly/", and build/dependency trees by default), or pass sandbox-relative "paths". Detects 3-way conflicts against "host-base" (default onConflict: "fail" blocks overwrites and returns conflict paths + unified diffs), skips unchanged files, and confines all writes inside hostRoot. Call directly without pre-flight dryRun: true on routine exports—live execution already previews, checks dirty Git state and conflicts, and prompts for human approval. Main Agent only.',
     parameters: EXPORT_PARAMETERS,
     output: {
       schema: {
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: args => args.dryRun === true,
     execute: async (args, exec) => {

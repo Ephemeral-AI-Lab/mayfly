@@ -20,15 +20,33 @@ import type {
   SandboxExecRequest,
   SandboxExecResult,
   SandboxInstance,
+  SandboxProcessSession,
+  SandboxSessionStartRequest,
 } from './contracts.ts'
 
 export const DEFAULT_E2B_DOMAIN = 'e2b.app'
 export const DEFAULT_E2B_TIMEOUT_SEC = 300
 export const DEFAULT_E2B_REQUEST_TIMEOUT_MS = 60_000
 export const ENVD_PORT = 49983
+export const STDIN_CHUNK_BYTES = 256 * 1024
 
 const HEADER_SECRET_RE = /\b(x-api-key|x-access-token|authorization)\s*[:=]\s*([^\s,;]+)/giu
-const STDIN_CHUNK_BYTES = 64 * 1024
+
+const sharedHttpAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  timeout: 120_000,
+})
+
+const sharedHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  timeout: 120_000,
+})
 
 /** Public client-safe error codes emitted by `E2bCompatibleDriver`. */
 export type SandboxDriverErrorCode =
@@ -117,121 +135,139 @@ class TransportAbortError extends Error {
   }
 }
 
-/** Default Node.js HTTP/HTTPS transport supporting custom `Host` headers and streaming chunks. */
-export const nodeHttpTransport: E2bHttpTransport = request => new Promise<E2bRawHttpResponse>((resolve, reject) => {
-  if (request.signal?.aborted) {
-    reject(new TransportAbortError())
-    return
-  }
+function isConnResetError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const code = (err as NodeJS.ErrnoException).code
+  return code === 'ECONNRESET' || /socket hang up|ECONNRESET/iu.test(err.message)
+}
 
-  let parsedUrl: URL
-  try {
-    parsedUrl = new URL(request.url)
-  } catch (cause) {
-    reject(new SandboxDriverError('SANDBOX_CONFIG_INVALID', `Invalid sandbox request URL: ${request.url}`, { cause }))
-    return
-  }
-
-  const isHttps = parsedUrl.protocol === 'https:'
-  const client = isHttps ? https : http
-  let settled = false
-  let timer: ReturnType<typeof setTimeout> | null = null
-
-  const cleanup = (onAbort?: () => void) => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
+/** Default Node.js HTTP/HTTPS transport supporting pooled Keep-Alive, custom `Host` headers, and streaming chunks. */
+export const nodeHttpTransport: E2bHttpTransport = request => {
+  const sendOnce = (allowReuseRetry: boolean): Promise<E2bRawHttpResponse> => new Promise<E2bRawHttpResponse>((resolve, reject) => {
+    if (request.signal?.aborted) {
+      reject(new TransportAbortError())
+      return
     }
-    if (onAbort !== undefined && request.signal !== undefined) {
-      request.signal.removeEventListener('abort', onAbort)
-    }
-  }
 
-  const req = client.request(
-    parsedUrl,
-    {
-      method: request.method,
-      headers: request.headers,
-    },
-    res => {
-      const chunks: Buffer[] = []
-      const normalizedHeaders: Record<string, string> = {}
-      for (const [key, val] of Object.entries(res.headers)) {
-        if (typeof val === 'string') normalizedHeaders[key.toLowerCase()] = val
-        else if (Array.isArray(val)) normalizedHeaders[key.toLowerCase()] = val.join(', ')
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(request.url)
+    } catch (cause) {
+      reject(new SandboxDriverError('SANDBOX_CONFIG_INVALID', `Invalid sandbox request URL: ${request.url}`, { cause }))
+      return
+    }
+
+    const isHttps = parsedUrl.protocol === 'https:'
+    const client = isHttps ? https : http
+    const agent = isHttps ? sharedHttpsAgent : sharedHttpAgent
+    let settled = false
+    let receivedResponse = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const cleanup = (onAbort?: () => void) => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
       }
+      if (onAbort !== undefined && request.signal !== undefined) {
+        request.signal.removeEventListener('abort', onAbort)
+      }
+    }
 
-      res.on('data', (chunk: Buffer) => {
-        if (settled) return
-        if (request.onChunk !== undefined && (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300) {
-          try {
-            request.onChunk(chunk)
-          } catch (err) {
-            settled = true
-            cleanup(onAbort)
-            req.destroy()
-            reject(err)
-          }
-          return
+    const req = client.request(
+      parsedUrl,
+      {
+        method: request.method,
+        headers: request.headers,
+        agent,
+      },
+      res => {
+        receivedResponse = true
+        const chunks: Buffer[] = []
+        const normalizedHeaders: Record<string, string> = {}
+        for (const [key, val] of Object.entries(res.headers)) {
+          if (typeof val === 'string') normalizedHeaders[key.toLowerCase()] = val
+          else if (Array.isArray(val)) normalizedHeaders[key.toLowerCase()] = val.join(', ')
         }
-        chunks.push(chunk)
-      })
 
-      res.on('end', () => {
-        if (settled) return
-        settled = true
-        cleanup(onAbort)
-        resolve({
-          statusCode: res.statusCode ?? 0,
-          headers: normalizedHeaders,
-          body: chunks.length === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.concat(chunks)),
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return
+          if (request.onChunk !== undefined && (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300) {
+            try {
+              request.onChunk(chunk)
+            } catch (err) {
+              settled = true
+              cleanup(onAbort)
+              req.destroy()
+              reject(err)
+            }
+            return
+          }
+          chunks.push(chunk)
         })
-      })
 
-      res.on('error', err => {
-        if (settled) return
-        settled = true
-        cleanup(onAbort)
-        reject(err)
-      })
-    },
-  )
+        res.on('end', () => {
+          if (settled) return
+          settled = true
+          cleanup(onAbort)
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            headers: normalizedHeaders,
+            body: chunks.length === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.concat(chunks)),
+          })
+        })
 
-  const onAbort = () => {
-    if (settled) return
-    settled = true
-    cleanup(onAbort)
-    req.destroy()
-    reject(new TransportAbortError())
-  }
+        res.on('error', err => {
+          if (settled) return
+          settled = true
+          cleanup(onAbort)
+          reject(err)
+        })
+      },
+    )
 
-  if (request.signal !== undefined) {
-    request.signal.addEventListener('abort', onAbort, { once: true })
-  }
-
-  if (request.timeoutMs !== undefined && request.timeoutMs > 0) {
-    timer = setTimeout(() => {
+    const onAbort = () => {
       if (settled) return
       settled = true
       cleanup(onAbort)
       req.destroy()
-      reject(new TransportTimeoutError(request.timeoutMs!))
-    }, request.timeoutMs)
-    timer.unref?.()
-  }
+      reject(new TransportAbortError())
+    }
 
-  req.on('error', err => {
-    if (settled) return
-    settled = true
-    cleanup(onAbort)
-    reject(err)
+    if (request.signal !== undefined) {
+      request.signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    if (request.timeoutMs !== undefined && request.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup(onAbort)
+        req.destroy()
+        reject(new TransportTimeoutError(request.timeoutMs!))
+      }, request.timeoutMs)
+      timer.unref?.()
+    }
+
+    req.on('error', err => {
+      if (settled) return
+      settled = true
+      cleanup(onAbort)
+      if (allowReuseRetry && !receivedResponse && req.reusedSocket && isConnResetError(err)) {
+        sendOnce(false).then(resolve, reject)
+        return
+      }
+      reject(err)
+    })
+
+    if (request.body !== undefined && request.body.byteLength > 0) {
+      req.write(Buffer.from(request.body.buffer, request.body.byteOffset, request.body.byteLength))
+    }
+    req.end()
   })
 
-  if (request.body !== undefined && request.body.byteLength > 0) {
-    req.write(Buffer.from(request.body.buffer, request.body.byteOffset, request.body.byteLength))
-  }
-  req.end()
-})
+  return sendOnce(true)
+}
 
 /** Encode one JSON object into a 5-byte ConnectRPC envelope (`0x00` + uint32BE length + UTF-8 JSON). */
 export function encodeConnectJsonFrame(payload: unknown): Uint8Array {
@@ -679,6 +715,234 @@ export class E2bCompatibleDriver implements SandboxDriver {
     }
   }
 
+  async startSession(
+    instance: SandboxInstance,
+    request: SandboxSessionStartRequest,
+  ): Promise<SandboxProcessSession> {
+    const secrets = [this.#apiKey, instance.envdAccessToken]
+    if (request.signal?.aborted) {
+      throw new SandboxDriverError('SANDBOX_ABORTED', 'Sandbox session start was aborted', { secrets })
+    }
+
+    const stdoutDecoder = new TextDecoder('utf-8', { fatal: false })
+    const stderrDecoder = new TextDecoder('utf-8', { fatal: false })
+    const emitStdout = (text: string) => {
+      if (text.length > 0) request.onStdout?.(text)
+    }
+    const emitStderr = (text: string) => {
+      if (text.length > 0) request.onStderr?.(text)
+    }
+    const flushDecoders = () => {
+      emitStdout(stdoutDecoder.decode())
+      emitStderr(stderrDecoder.decode())
+    }
+
+    const processConfig: Record<string, unknown> = {
+      cmd: '/bin/bash',
+      args: ['-l', '-c', request.command],
+      envs: request.env ?? {},
+    }
+    if (request.cwd !== undefined) {
+      processConfig.cwd = request.cwd
+    }
+    const startPayload = encodeConnectJsonFrame({
+      process: processConfig,
+      stdin: true,
+    })
+
+    const extraHeaders: Record<string, string> = {
+      'Content-Type': 'application/connect+json',
+      'Connect-Protocol-Version': '1',
+      'Connect-Accept-Encoding': 'identity',
+      'Keepalive-Ping-Interval': '20',
+    }
+    if (request.user !== undefined && request.user.length > 0) {
+      extraHeaders.Authorization = `Basic ${Buffer.from(`${request.user}:`, 'utf8').toString('base64')}`
+    }
+
+    const target = this.#resolveEnvdTarget(instance, '/process.Process/Start', extraHeaders)
+    const parser = new ConnectFrameParser()
+    const streamController = new AbortController()
+
+    let startedPid: number | null = null
+    let isAlive = false
+    let startSettled = false
+    let resolveStart!: (pid: number) => void
+    let rejectStart!: (err: unknown) => void
+    const startPromise = new Promise<number>((resolve, reject) => {
+      resolveStart = resolve
+      rejectStart = reject
+    })
+
+    let resolveClosed!: () => void
+    const closedPromise = new Promise<void>(resolve => {
+      resolveClosed = resolve
+    })
+
+    const onStartupAbort = () => {
+      if (!startSettled) {
+        startSettled = true
+        streamController.abort()
+        rejectStart(new SandboxDriverError('SANDBOX_ABORTED', 'Sandbox session start was aborted', { secrets }))
+      }
+    }
+    request.signal?.addEventListener('abort', onStartupAbort, { once: true })
+
+    let connectStreamError: { readonly code: string, readonly message: string } | null = null
+
+    void (async () => {
+      try {
+        const res = await this.#transport({
+          method: 'POST',
+          url: target.url,
+          headers: target.headers,
+          body: startPayload,
+          signal: streamController.signal,
+          onChunk: chunk => {
+            for (const frame of parser.push(chunk, secrets)) {
+              if (frame.endStream) {
+                const err = frame.message.error
+                if (err !== null && typeof err === 'object') {
+                  const errObj = err as Record<string, unknown>
+                  connectStreamError = {
+                    code: typeof errObj.code === 'string' ? errObj.code : 'unknown',
+                    message: typeof errObj.message === 'string' ? errObj.message : 'ConnectRPC stream failed',
+                  }
+                }
+                continue
+              }
+              const ev = frame.message.event
+              if (ev === null || typeof ev !== 'object') continue
+              const eventObj = ev as Record<string, unknown>
+
+              if (eventObj.start !== null && typeof eventObj.start === 'object') {
+                const pidVal = (eventObj.start as Record<string, unknown>).pid
+                if (typeof pidVal === 'number' && !startSettled) {
+                  startedPid = pidVal
+                  isAlive = true
+                  startSettled = true
+                  request.signal?.removeEventListener('abort', onStartupAbort)
+                  resolveStart(pidVal)
+                }
+              }
+
+              if (eventObj.data !== null && typeof eventObj.data === 'object') {
+                const dataObj = eventObj.data as Record<string, unknown>
+                if (typeof dataObj.stdout === 'string' && dataObj.stdout.length > 0) {
+                  emitStdout(stdoutDecoder.decode(Buffer.from(dataObj.stdout, 'base64'), { stream: true }))
+                }
+                if (typeof dataObj.stderr === 'string' && dataObj.stderr.length > 0) {
+                  emitStderr(stderrDecoder.decode(Buffer.from(dataObj.stderr, 'base64'), { stream: true }))
+                }
+              }
+
+              if (eventObj.end !== null && typeof eventObj.end === 'object') {
+                flushDecoders()
+                isAlive = false
+              }
+            }
+          },
+        })
+
+        flushDecoders()
+        isAlive = false
+        request.signal?.removeEventListener('abort', onStartupAbort)
+
+        if (!startSettled) {
+          startSettled = true
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            const detail = extractBodyMessage(res.body)
+            rejectStart(new SandboxDriverError(
+              mapHttpStatusToCode(res.statusCode),
+              `envd session HTTP ${String(res.statusCode)}${detail ? `: ${detail}` : ''}`,
+              { statusCode: res.statusCode, secrets },
+            ))
+          } else if (connectStreamError !== null) {
+            const streamErr = connectStreamError as { readonly code: string, readonly message: string }
+            rejectStart(new SandboxDriverError(
+              mapConnectCodeToErrorCode(streamErr.code),
+              `envd ConnectRPC ${streamErr.code}: ${streamErr.message}`,
+              { secrets },
+            ))
+          } else {
+            rejectStart(new SandboxDriverError(
+              'SANDBOX_PROTOCOL_ERROR',
+              'envd session stream ended before emitting a process start event',
+              { secrets },
+            ))
+          }
+        }
+      } catch (err) {
+        flushDecoders()
+        isAlive = false
+        request.signal?.removeEventListener('abort', onStartupAbort)
+        if (!startSettled) {
+          startSettled = true
+          if (err instanceof SandboxDriverError) {
+            rejectStart(err)
+          } else if (err instanceof TransportAbortError || request.signal?.aborted) {
+            rejectStart(new SandboxDriverError('SANDBOX_ABORTED', 'Sandbox session start was aborted', { secrets, cause: err }))
+          } else {
+            const rawMessage = err instanceof Error ? err.message : String(err)
+            rejectStart(new SandboxDriverError(
+              'SANDBOX_UNAVAILABLE',
+              `Failed to start session in sandbox ${instance.id}: ${rawMessage}`,
+              { secrets, cause: err },
+            ))
+          }
+        }
+      } finally {
+        isAlive = false
+        resolveClosed()
+      }
+    })()
+
+    const pid = await startPromise
+    let writeChain: Promise<void> = Promise.resolve()
+
+    const enqueueWrite = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = writeChain.then(fn, fn)
+      writeChain = next.then(() => undefined, () => undefined)
+      return next
+    }
+
+    return {
+      get pid() {
+        return pid
+      },
+      get alive() {
+        return isAlive
+      },
+      get closed() {
+        return closedPromise
+      },
+      writeStdin: (data, signal) => enqueueWrite(async () => {
+        if (signal?.aborted) {
+          throw new SandboxDriverError('SANDBOX_ABORTED', 'Sandbox stdin write was aborted', { secrets })
+        }
+        if (!isAlive) {
+          throw new SandboxDriverError('SANDBOX_UNAVAILABLE', `Sandbox process session ${String(pid)} is closed`, { secrets })
+        }
+        const rawBytes = typeof data === 'string'
+          ? Buffer.from(data, 'utf8')
+          : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+        await this.#sendStdinChunks(instance, pid, rawBytes, request.user, signal)
+      }),
+      closeStdin: signal => enqueueWrite(async () => {
+        if (!isAlive) return
+        await this.#sendCloseStdin(instance, pid, request.user, signal)
+      }),
+      kill: async () => {
+        const wasAlive = isAlive
+        isAlive = false
+        streamController.abort()
+        if (wasAlive || startedPid !== null) {
+          await this.#bestEffortKillPid(instance, pid)
+        }
+      },
+    }
+  }
+
   async uploadBytes(
     instance: SandboxInstance,
     remotePath: string,
@@ -825,7 +1089,11 @@ export class E2bCompatibleDriver implements SandboxDriver {
     user: string | undefined,
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    const secrets = [this.#apiKey, instance.envdAccessToken]
+    await this.#sendStdinChunks(instance, pid, Buffer.from(stdin, 'utf8'), user, signal)
+    await this.#sendCloseStdin(instance, pid, user, signal)
+  }
+
+  #buildStdinHeaders(user: string | undefined): Record<string, string> {
     const authHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
       'Connect-Protocol-Version': '1',
@@ -833,8 +1101,20 @@ export class E2bCompatibleDriver implements SandboxDriver {
     if (user !== undefined && user.length > 0) {
       authHeaders.Authorization = `Basic ${Buffer.from(`${user}:`, 'utf8').toString('base64')}`
     }
+    return authHeaders
+  }
 
-    const rawBytes = Buffer.from(stdin, 'utf8')
+  async #sendStdinChunks(
+    instance: SandboxInstance,
+    pid: number,
+    rawBytes: Buffer,
+    user: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    if (rawBytes.length === 0) return
+    const secrets = [this.#apiKey, instance.envdAccessToken]
+    const authHeaders = this.#buildStdinHeaders(user)
+
     for (let offset = 0; offset < rawBytes.length; offset += STDIN_CHUNK_BYTES) {
       const slice = rawBytes.subarray(offset, Math.min(rawBytes.length, offset + STDIN_CHUNK_BYTES))
       const sendTarget = this.#resolveEnvdTarget(instance, '/process.Process/SendInput', authHeaders)
@@ -865,7 +1145,16 @@ export class E2bCompatibleDriver implements SandboxDriver {
         )
       }
     }
+  }
 
+  async #sendCloseStdin(
+    instance: SandboxInstance,
+    pid: number,
+    user: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const secrets = [this.#apiKey, instance.envdAccessToken]
+    const authHeaders = this.#buildStdinHeaders(user)
     const closeTarget = this.#resolveEnvdTarget(instance, '/process.Process/CloseStdin', authHeaders)
     const closeBody = Buffer.from(JSON.stringify({ process: { pid } }), 'utf8')
     const closeRes = await this.#runTransport(

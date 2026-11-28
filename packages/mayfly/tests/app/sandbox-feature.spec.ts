@@ -1333,7 +1333,7 @@ describe('mountSandboxFeature passive badge and /sandbox command', () => {
     const exportBranchYes = f.run('sandbox', 'export --branch main')
     await vi.advanceTimersByTimeAsync(0)
     expect(f.sandboxAction).toHaveBeenLastCalledWith(
-      { sessionId: 'session', action: 'export-preview', branch: 'main' },
+      { sessionId: 'session', action: 'export-preview', includeDiff: true, branch: 'main' },
       expect.any(AbortSignal),
     )
     const overlayBranch = f.ctx.mayflyOverlays.list().find(entry => entry.id === 'mayfly.sandbox.export')!
@@ -1399,7 +1399,7 @@ describe('mountSandboxFeature passive badge and /sandbox command', () => {
     const exportPathsYes = f.run('sandbox', 'export report.md --branch=feat-1')
     await vi.advanceTimersByTimeAsync(0)
     expect(f.sandboxAction).toHaveBeenLastCalledWith(
-      { sessionId: 'session', action: 'export-preview', branch: 'feat-1', paths: ['report.md'] },
+      { sessionId: 'session', action: 'export-preview', includeDiff: true, branch: 'feat-1', paths: ['report.md'] },
       expect.any(AbortSignal),
     )
     const overlayPaths = f.ctx.mayflyOverlays.list().find(entry => entry.id === 'mayfly.sandbox.export')!

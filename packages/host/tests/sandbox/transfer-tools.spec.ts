@@ -848,8 +848,10 @@ describe('registerSandboxTransferTools', () => {
       expect(importRes.value).toMatchObject({
         dryRun: false,
         fileCount: 0,
-        files: [],
       })
+      expect(importRes.value).not.toHaveProperty('files')
+      expect(importRes.value).not.toHaveProperty('fileDetails')
+      expect(importRes.value).not.toHaveProperty('hostRoot')
     }
 
     h.controller.previewExport.mockResolvedValueOnce(makeExportResult({
@@ -869,10 +871,12 @@ describe('registerSandboxTransferTools', () => {
         dryRun: false,
         fileCount: 0,
         counts: { total: 0, added: 0, modified: 0, deleted: 0, conflicts: 0, unchanged: 0 },
-        files: [],
         applied: [],
         deleted: [],
+        skipped: [],
       })
+      expect(exportRes.value).not.toHaveProperty('files')
+      expect(exportRes.value).not.toHaveProperty('hostRoot')
     }
 
     await h.cleanup()
@@ -918,7 +922,7 @@ describe('registerSandboxTransferTools', () => {
       fileCount: 1,
       conflictCount: 1,
       conflicts: ['src/app.ts'],
-      files: [{ path: 'src/app.ts', status: 'modified', disposition: 'conflict', diff: shortPatch }],
+      files: [{ path: 'src/app.ts', status: 'modified', disposition: 'conflict' }],
       counts: { total: 1, added: 0, modified: 1, deleted: 0, conflicts: 1, unchanged: 0 },
       patch: shortPatch,
     }))
@@ -974,8 +978,8 @@ describe('registerSandboxTransferTools', () => {
       files: ['src/clean.ts', 'src/conf-a.ts', 'src/conf-b.ts'],
       fileDetails: [
         { path: 'src/clean.ts', status: 'added', disposition: 'added', sizeBytes: 100 },
-        { path: 'src/conf-a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 200, binary: false, diff: multiLinePatch },
-        { path: 'src/conf-b.ts', status: 'modified', disposition: 'conflict', sizeBytes: 50, binary: true, diff: 'Binary files differ' },
+        { path: 'src/conf-a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 200, binary: false },
+        { path: 'src/conf-b.ts', status: 'modified', disposition: 'conflict', sizeBytes: 50, binary: true },
       ],
       patch: multiLinePatch,
     }))
@@ -1012,7 +1016,7 @@ describe('registerSandboxTransferTools', () => {
       counts: { total: 2, added: 1, modified: 1, deleted: 0, conflicts: 1, unchanged: 7 },
       files: [
         { path: 'src/new.ts', status: 'added', disposition: 'added', sizeBytes: 40 },
-        { path: 'src/app.ts', status: 'modified', disposition: 'conflict', sizeBytes: 80, binary: false, diff: shortExportPatch },
+        { path: 'src/app.ts', status: 'modified', disposition: 'conflict', sizeBytes: 80, binary: false },
       ],
       patch: shortExportPatch,
     }))
@@ -1196,18 +1200,18 @@ describe('registerSandboxTransferTools', () => {
     expect(h.approvalRequest).toHaveBeenCalledTimes(approvalCallsBefore)
     expect(h.controller.applyImport).toHaveBeenCalledTimes(applyImportCallsBefore)
     if (!allSkippedImport.isError) {
-      expect(allSkippedImport.value).toMatchObject({
+      expect(allSkippedImport.value).toEqual({
         dryRun: false,
+        mode: 'workspace',
+        branch: 'work',
+        head: null,
         fileCount: 0,
         archiveBytes: 0,
         unchangedCount: 9,
         conflictCount: 2,
         conflicts: ['a.ts', 'b.ts'],
-        files: [],
-        fileDetails: [],
-        truncated: false,
+        excludedSecretsCount: 0,
         skipped: ['a.ts', 'b.ts'],
-        patch: '',
         commitId: null,
       })
     }
@@ -1237,20 +1241,20 @@ describe('registerSandboxTransferTools', () => {
     expect(h.approvalRequest).toHaveBeenCalledTimes(approvalCallsBefore)
     expect(h.controller.applyExport).toHaveBeenCalledTimes(applyExportCallsBefore)
     if (!allSkippedExport.isError) {
-      expect(allSkippedExport.value).toMatchObject({
+      expect(allSkippedExport.value).toEqual({
         dryRun: false,
-        fileCount: 0,
+        mode: 'branch',
+        branch: 'work',
+        localDirty: true,
         overwriteCount: 0,
         unchangedCount: 11,
         conflictCount: 2,
         conflicts: ['x.ts', 'y.ts'],
+        fileCount: 0,
         counts: { total: 0, added: 0, modified: 0, deleted: 0, conflicts: 2, unchanged: 11 },
-        files: [],
-        truncated: false,
         applied: [],
         deleted: [],
         skipped: ['x.ts', 'y.ts'],
-        patch: '',
       })
     }
 
@@ -1260,9 +1264,9 @@ describe('registerSandboxTransferTools', () => {
   it('filters skipped conflicts from diff excerpt, overwrite warning, and shows truncated fallback on partial onConflict: "skip"', async () => {
     const h = await createHarness({ approvalOutcome: 'allowed-once' })
 
-    // 1. Import partial skip: preview.patch leads with skipped conflict diff, non-conflicted fileDetails holds actual diff
-    const skippedConflictDiff = '--- sandbox/src/conflict.ts\n+++ host/src/conflict.ts\n-CONFLICT_ONLY\n+HOST_CONFLICT'
-    const cleanImportDiff = '--- sandbox/src/ok.ts\n+++ host/src/ok.ts\n-old_ok\n+new_ok'
+    // 1. Import partial skip: preview.patch leads with skipped conflict diff, non-conflicted block holds actual diff
+    const skippedConflictDiff = '--- sandbox/src/conflict.ts\n+++ host/src/conflict.ts\n@@ -1,1 +1,1 @@\n-CONFLICT_ONLY\n+HOST_CONFLICT'
+    const cleanImportDiff = '--- sandbox/src/ok.ts\n+++ host/src/ok.ts\n@@ -1,1 +1,1 @@\n-old_ok\n+new_ok'
     h.controller.previewImport.mockResolvedValueOnce(makeImportResult({
       dryRun: true,
       fileCount: 2,
@@ -1270,8 +1274,8 @@ describe('registerSandboxTransferTools', () => {
       conflicts: ['src/conflict.ts'],
       files: ['src/conflict.ts', 'src/ok.ts'],
       fileDetails: [
-        { path: 'src/conflict.ts', status: 'modified', disposition: 'conflict', diff: skippedConflictDiff },
-        { path: 'src/ok.ts', status: 'modified', disposition: 'fast-forward', diff: cleanImportDiff },
+        { path: 'src/conflict.ts', status: 'modified', disposition: 'conflict' },
+        { path: 'src/ok.ts', status: 'modified', disposition: 'fast-forward' },
       ],
       patch: `${skippedConflictDiff}\n${cleanImportDiff}`,
     }))
@@ -1282,7 +1286,8 @@ describe('registerSandboxTransferTools', () => {
     expect(impReq.reason).not.toContain('CONFLICT_ONLY')
 
     // 2. Export partial skip: 2 skipped conflicted existing files + 1 new file -> NO false overwrite warning & only non-conflicted diff
-    const newFileDiff = '--- /dev/null\n+++ sandbox/src/new.ts\n+export const added = 1'
+    const skippedC1Diff = '--- host/src/c1.ts\n+++ sandbox/src/c1.ts\n@@ -1,1 +1,1 @@\n-CONFLICT_ONLY\n+SANDBOX_CONFLICT'
+    const newFileDiff = '--- /dev/null\n+++ sandbox/src/new.ts\n@@ -0,0 +1,1 @@\n+export const added = 1'
     h.controller.previewExport.mockResolvedValueOnce(makeExportResult({
       dryRun: true,
       overwriteCount: 2,
@@ -1291,11 +1296,11 @@ describe('registerSandboxTransferTools', () => {
       fileCount: 3,
       counts: { total: 3, added: 1, modified: 2, deleted: 0, conflicts: 2, unchanged: 0 },
       files: [
-        { path: 'src/c1.ts', status: 'modified', disposition: 'conflict', diff: skippedConflictDiff },
-        { path: 'src/c2.ts', status: 'modified', disposition: 'conflict', diff: skippedConflictDiff },
-        { path: 'src/new.ts', status: 'added', disposition: 'added', diff: newFileDiff },
+        { path: 'src/c1.ts', status: 'modified', disposition: 'conflict' },
+        { path: 'src/c2.ts', status: 'modified', disposition: 'conflict' },
+        { path: 'src/new.ts', status: 'added', disposition: 'added' },
       ],
-      patch: `${skippedConflictDiff}\n${newFileDiff}`,
+      patch: `${skippedC1Diff}\n${newFileDiff}`,
     }))
     const expNoOverwrite = await h.runCall('sandbox_export', { onConflict: 'skip' })
     expect(expNoOverwrite.isError).toBe(false)
@@ -1316,9 +1321,9 @@ describe('registerSandboxTransferTools', () => {
       files: [
         { path: 'src/c-mod.ts', status: 'modified', disposition: 'conflict' },
         { path: 'src/c-del.ts', status: 'deleted', disposition: 'conflict' },
-        { path: 'src/ff.ts', status: 'modified', disposition: 'fast-forward', diff: '   ' },
+        { path: 'src/ff.ts', status: 'modified', disposition: 'fast-forward' },
       ],
-      patch: skippedConflictDiff,
+      patch: '--- host/src/c-mod.ts\n+++ sandbox/src/c-mod.ts\n@@ -1,1 +1,1 @@\n-CONFLICT_ONLY\n+MOD',
     }))
     const expOneOverwrite = await h.runCall('sandbox_export', { onConflict: 'skip' })
     expect(expOneOverwrite.isError).toBe(false)
@@ -1514,107 +1519,188 @@ describe('registerSandboxTransferTools', () => {
     const importDiff = '--- sandbox/src/a.ts\n+++ host/src/a.ts\n@@ -1 +1 @@\n-1\n+2'
     h.controller.previewImport.mockResolvedValueOnce(makeImportResult({
       dryRun: true,
+      targetDir: 'sub',
       unchangedCount: 6,
       conflictCount: 1,
       conflicts: ['src/a.ts'],
       files: ['src/a.ts', 'src/b.bin'],
       fileDetails: [
-        { path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 12, binary: false, diff: importDiff },
+        { path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 12, binary: false },
         { path: 'src/b.bin', status: 'added', disposition: 'added', binary: true },
       ],
       skipped: ['src/ignored.ts'],
       patch: importDiff,
       commitId: null,
+      head: 'c-work-head',
+      mainHead: 'layer-main-1',
     }))
-    const dryImport = await h.runCall('sandbox_import', { onConflict: 'fail', includeDiff: false, dryRun: true })
+    const dryImport = await h.runCall('sandbox_import', { targetDir: 'sub', onConflict: 'fail', includeDiff: false, dryRun: true })
     expect(dryImport.isError).toBe(false)
     expect(h.controller.previewImport).toHaveBeenLastCalledWith(
       h.mainBinding,
-      { onConflict: 'fail', includeDiff: false, dryRun: true },
+      { targetDir: 'sub', onConflict: 'fail', includeDiff: false, dryRun: true },
       expect.any(AbortSignal),
     )
     if (!dryImport.isError) {
+      expect(dryImport.content[0]?.type === 'text' ? dryImport.content[0].text : '').not.toContain('\n')
       expect(dryImport.value).toEqual({
         dryRun: true,
         mode: 'workspace',
         branch: 'work',
-        hostRoot: '/host/repo',
-        targetDir: null,
+        head: 'c-work-head',
+        mainHead: 'layer-main-1',
+        targetDir: 'sub',
         fileCount: 2,
         archiveBytes: 2048,
         unchangedCount: 6,
         conflictCount: 1,
         conflicts: ['src/a.ts'],
-        files: ['src/a.ts', 'src/b.bin'],
-        fileDetails: [
-          { path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 12, binary: false, diff: importDiff },
+        excludedSecretsCount: 0,
+        files: [
+          { path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 12 },
           { path: 'src/b.bin', status: 'added', disposition: 'added', binary: true },
         ],
-        truncated: false,
-        excludedSecretsCount: 0,
         skipped: ['src/ignored.ts'],
         patch: importDiff,
-        commitId: null,
       })
     }
 
+    // Dry import fallback when fileDetails is empty + >50 preview files truncation
+    const sixtyPaths = Array.from({ length: 55 }, (_, i) => `src/p-${String(i)}.ts`)
+    h.controller.previewImport.mockResolvedValueOnce(makeImportResult({
+      dryRun: true,
+      fileCount: 55,
+      files: sixtyPaths,
+      fileDetails: [],
+      patch: '',
+      commitId: null,
+    }))
+    const dryImportFallback = await h.runCall('sandbox_import', { dryRun: true })
+    expect(dryImportFallback.isError).toBe(false)
+    if (!dryImportFallback.isError) {
+      expect(dryImportFallback.value).toMatchObject({
+        dryRun: true,
+        fileCount: 55,
+        truncated: true,
+      })
+      expect(((dryImportFallback.value as Record<string, unknown>).files as unknown[]).length).toBe(50)
+    }
+
+    // Applied import caps files at 25, sets truncated: true, and exposes head/mainHead/patch/skipped
+    const thirtyPaths = Array.from({ length: 30 }, (_, i) => `src/f-${String(i)}.ts`)
+    h.controller.applyImport.mockResolvedValueOnce(makeImportResult({
+      dryRun: false,
+      fileCount: 30,
+      files: thirtyPaths,
+      skipped: ['src/skipped.ts'],
+      patch: importDiff,
+      commitId: 'c-applied',
+      head: 'c-applied',
+      mainHead: 'layer-main-2',
+    }))
+    const appliedMany = await h.runCall('sandbox_import', {})
+    expect(appliedMany.isError).toBe(false)
+    if (!appliedMany.isError) {
+      expect(appliedMany.content[0]?.type === 'text' ? appliedMany.content[0].text : '').not.toContain('\n')
+      expect(appliedMany.value).toMatchObject({
+        dryRun: false,
+        head: 'c-applied',
+        mainHead: 'layer-main-2',
+        truncated: true,
+        skipped: ['src/skipped.ts'],
+        patch: importDiff,
+        commitId: 'c-applied',
+      })
+      expect(((appliedMany.value as Record<string, unknown>).files as unknown[]).length).toBe(25)
+    }
+
     const exportDiff = '--- host/src/a.ts\n+++ sandbox/src/a.ts\n@@ -1 +1 @@\n-a\n+b'
+    const exportPreviewFiles: SandboxExportFileDiff[] = [
+      { path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 34, binary: false },
+      { path: 'src/b.png', status: 'added', disposition: 'added', binary: true },
+      { path: 'src/old.ts', status: 'deleted' },
+      ...Array.from({ length: 50 }, (_, i): SandboxExportFileDiff => ({ path: `src/x-${String(i)}.ts`, status: 'added' })),
+    ]
     h.controller.previewExport.mockResolvedValueOnce(makeExportResult({
       dryRun: true,
+      targetDir: 'out',
       unchangedCount: 8,
       conflictCount: 1,
       conflicts: ['src/a.ts'],
-      fileCount: 2,
-      counts: { total: 2, added: 0, modified: 1, deleted: 1, conflicts: 1, unchanged: 8 },
-      files: [
-        { path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 34, binary: false, diff: exportDiff },
-        { path: 'src/old.ts', status: 'deleted' },
-      ],
+      fileCount: 53,
+      counts: { total: 53, added: 51, modified: 1, deleted: 1, conflicts: 1, unchanged: 8 },
+      files: exportPreviewFiles,
       patch: exportDiff,
       applied: [],
       deleted: [],
       skipped: ['src/skip.ts'],
     }))
-    const dryExport = await h.runCall('sandbox_export', { onConflict: 'skip', includeDiff: false, dryRun: true })
+    const dryExport = await h.runCall('sandbox_export', { targetDir: 'out', onConflict: 'skip', includeDiff: false, dryRun: true })
     expect(dryExport.isError).toBe(false)
     expect(h.controller.previewExport).toHaveBeenLastCalledWith(
       h.mainBinding,
-      { onConflict: 'skip', includeDiff: false, dryRun: true },
+      { targetDir: 'out', onConflict: 'skip', includeDiff: false, dryRun: true },
       expect.any(AbortSignal),
     )
     if (!dryExport.isError) {
-      expect(dryExport.value).toEqual({
+      expect(dryExport.content[0]?.type === 'text' ? dryExport.content[0].text : '').not.toContain('\n')
+      expect(dryExport.value).toMatchObject({
         dryRun: true,
         mode: 'branch',
         branch: 'work',
-        hostRoot: '/host/repo',
-        targetDir: null,
+        targetDir: 'out',
         localDirty: false,
         overwriteCount: 0,
         unchangedCount: 8,
         conflictCount: 1,
         conflicts: ['src/a.ts'],
-        fileCount: 2,
-        counts: { total: 2, added: 0, modified: 1, deleted: 1, conflicts: 1, unchanged: 8 },
-        files: [
-          { path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 34, binary: false, diff: exportDiff },
-          { path: 'src/old.ts', status: 'deleted' },
-        ],
-        truncated: false,
+        fileCount: 53,
+        counts: { total: 53, added: 51, modified: 1, deleted: 1, conflicts: 1, unchanged: 8 },
+        truncated: true,
         patch: exportDiff,
-        applied: [],
-        deleted: [],
         skipped: ['src/skip.ts'],
       })
+      const outFiles = (dryExport.value as Record<string, unknown>).files as unknown[]
+      expect(outFiles).toHaveLength(50)
+      expect(outFiles[0]).toEqual({ path: 'src/a.ts', status: 'modified', disposition: 'conflict', sizeBytes: 34 })
+      expect(outFiles[1]).toEqual({ path: 'src/b.png', status: 'added', disposition: 'added', binary: true })
+    }
+
+    // Applied export with non-null targetDir, truncated: true, conflicts, and patch
+    h.controller.applyExport.mockResolvedValueOnce(makeExportResult({
+      dryRun: false,
+      targetDir: 'out',
+      conflictCount: 1,
+      conflicts: ['src/a.ts'],
+      truncated: true,
+      patch: exportDiff,
+      applied: ['src/new.ts'],
+      deleted: [],
+      skipped: ['src/a.ts'],
+    }))
+    const appliedExport = await h.runCall('sandbox_export', { targetDir: 'out', onConflict: 'skip' })
+    expect(appliedExport.isError).toBe(false)
+    if (!appliedExport.isError) {
+      expect(appliedExport.value).toMatchObject({
+        dryRun: false,
+        targetDir: 'out',
+        conflicts: ['src/a.ts'],
+        truncated: true,
+        patch: exportDiff,
+        applied: ['src/new.ts'],
+        skipped: ['src/a.ts'],
+      })
+      expect(appliedExport.value).not.toHaveProperty('files')
     }
 
     // Invalid onConflict enum value rejected cleanly before preview/approval
+    const approvalsBeforeInvalid = h.approvalRequest.mock.calls.length
     const invalidPolicy = await h.runCall('sandbox_export', { onConflict: 'force' })
     expect(invalidPolicy.isError).toBe(true)
     if (invalidPolicy.isError) {
       expect(invalidPolicy.error.info?.code).toBe('INVALID_ARGS')
     }
-    expect(h.approvalRequest).not.toHaveBeenCalled()
+    expect(h.approvalRequest).toHaveBeenCalledTimes(approvalsBeforeInvalid)
 
     await h.cleanup()
   })

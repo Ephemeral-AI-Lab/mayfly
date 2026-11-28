@@ -17,6 +17,7 @@ import type {
   LayerFsPublishOutcome,
   SandboxAgentBinding,
 } from './contracts.ts'
+import { filterUnifiedPatchExcludingPaths, shouldExcludeExportPath } from './import-export.ts'
 import type {
   LayerFsBranchListResult,
   LayerFsBridge,
@@ -34,19 +35,31 @@ export const SANDBOX_BRANCH_TOOL_NAMES = [
   'branch_publish',
 ] as const
 
+const MAX_BRANCH_DIFF_FILES = 60
+const MAX_BRANCH_DIFF_PATCH_CHARS = 8_000
+
 /** Result of switching or checking out a branch for the active main Agent. */
 export interface SandboxBranchCheckoutResult {
   readonly branch: string
   readonly previousBranch: string
   readonly workspaceKey: string
   readonly created: boolean
+  readonly head?: string | null
+  readonly mainHead?: string | null
 }
 
 /** Controller seam injected into `registerSandboxBranchTools`. */
 export interface SandboxBranchController {
   resolveAgentBinding(agent: Agent): SandboxAgentBinding | undefined
   branchList(binding: SandboxAgentBinding, includeCommits: boolean, signal: AbortSignal): Promise<LayerFsBranchListResult>
-  branchDiff(binding: SandboxAgentBinding, from: string, to: string, path: string | undefined, signal: AbortSignal): Promise<LayerFsDiffResult>
+  branchDiff(
+    binding: SandboxAgentBinding,
+    from: string,
+    to: string,
+    path: string | undefined,
+    signal: AbortSignal,
+    options?: { readonly includeIgnored?: boolean | undefined },
+  ): Promise<LayerFsDiffResult>
   branchCheckout(binding: SandboxAgentBinding, branch: string, create: boolean, signal: AbortSignal): Promise<SandboxBranchCheckoutResult>
   branchMerge(binding: SandboxAgentBinding, source: string, target: string, into: string | undefined, signal: AbortSignal): Promise<LayerFsMergeOutcome>
   branchRewind(binding: SandboxAgentBinding, branch: string, toCommit: string, signal: AbortSignal): Promise<LayerFsRewindResult>
@@ -127,7 +140,7 @@ export function registerSandboxBranchTools(
 
   const branchListTool = defineTool({
     name: 'branch_list',
-    description: 'List LayerFS branches in the current cloud sandbox project and optionally include per-branch commit history.',
+    description: 'List LayerFS branches in the current cloud sandbox project (including mainHead cursor) and optionally include per-branch commit history.',
     parameters: {
       includeCommits: {
         type: 'boolean',
@@ -139,7 +152,7 @@ export function registerSandboxBranchTools(
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: () => true,
     execute: async (args, exec) => {
@@ -150,8 +163,13 @@ export function registerSandboxBranchTools(
         : Object.fromEntries(
           Object.entries(res.commits).map(([k, list]) => [k, list.map(serializeCommitSummary)]),
         )
+      const explicitMainHead = (res as { readonly mainHead?: string | null }).mainHead
+      const mainHead = explicitMainHead !== undefined
+        ? explicitMainHead
+        : (res.branches.find(b => b.isMain || b.name === 'main')?.head ?? null)
       return {
         currentBranch: binding.branchName,
+        mainHead,
         branches: res.branches.map(serializeBranchSummary),
         ...(commits === undefined ? {} : { commits }),
       } as unknown as Record<string, never>
@@ -160,7 +178,7 @@ export function registerSandboxBranchTools(
 
   const branchDiffTool = defineTool({
     name: 'branch_diff',
-    description: 'Show changed files and unified diff between two LayerFS branches.',
+    description: 'Show changed files and bounded unified diff between two LayerFS branches. Excludes VCS and build/dependency trees (.git/, node_modules/, target/, dist/, build/, .venv/, __pycache__/, coverage/) by default when "path" is omitted.',
     parameters: {
       from: {
         type: 'string',
@@ -176,31 +194,89 @@ export function registerSandboxBranchTools(
         type: 'string',
         description: 'Optional workspace-relative path filter.',
       },
+      includeIgnored: {
+        type: 'boolean',
+        description: 'Include default-excluded VCS and build/dependency directories when "path" is omitted (default: false).',
+      },
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: () => true,
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_diff')
-      const res = await controller.branchDiff(binding, args.from.trim(), args.to.trim(), args.path, exec.signal)
+      const res = args.includeIgnored === undefined
+        ? await controller.branchDiff(binding, args.from.trim(), args.to.trim(), args.path, exec.signal)
+        : await controller.branchDiff(
+          binding,
+          args.from.trim(),
+          args.to.trim(),
+          args.path,
+          exec.signal,
+          { includeIgnored: args.includeIgnored },
+        )
+      const filterIgnored = res.path === undefined && args.includeIgnored !== true
+      const excludedPaths = new Set<string>()
+      const keptFiles: Array<{ readonly path: string, readonly status: string }> = []
+      for (const file of res.files) {
+        const normalized = file.path.replace(/^\/+/u, '')
+        if (filterIgnored && shouldExcludeExportPath(normalized, false)) {
+          excludedPaths.add(normalized)
+          continue
+        }
+        keptFiles.push({ path: file.path, status: file.status })
+      }
+      const upstreamIgnored = (res as { readonly ignoredCount?: number }).ignoredCount ?? 0
+      const ignoredCount = upstreamIgnored + excludedPaths.size
+
+      let added = 0
+      let modified = 0
+      let deleted = 0
+      for (const file of keptFiles) {
+        if (file.status === 'added') added += 1
+        else if (file.status === 'deleted') deleted += 1
+        else modified += 1
+      }
+
+      const filesTruncated = keptFiles.length > MAX_BRANCH_DIFF_FILES
+      const shownFiles = filesTruncated ? keptFiles.slice(0, MAX_BRANCH_DIFF_FILES) : keptFiles
+      const filteredPatch = excludedPaths.size > 0
+        ? filterUnifiedPatchExcludingPaths(res.patch, excludedPaths)
+        : res.patch
+      const patchTruncated = filteredPatch.length > MAX_BRANCH_DIFF_PATCH_CHARS
+      const patch = patchTruncated
+        ? `${filteredPatch.slice(0, MAX_BRANCH_DIFF_PATCH_CHARS)}\n... [diff truncated; pass "path" filter to inspect specific files]`
+        : filteredPatch
+      const truncated = filesTruncated || patchTruncated
+      let hint: string | undefined
+      if (truncated) {
+        hint = 'Pass "path" (e.g. "src/") to inspect specific files in full.'
+      } else if (keptFiles.length === 0 && ignoredCount > 0) {
+        hint = `${String(ignoredCount)} ignored build/VCS path(s) omitted; pass includeIgnored: true or "path" to inspect them.`
+      }
+
       return {
         from: res.from,
         to: res.to,
         ...(res.path === undefined ? {} : { path: res.path }),
-        files: res.files.map(f => ({ path: f.path, status: f.status })),
-        patch: res.patch,
+        fileCount: keptFiles.length,
+        counts: { added, modified, deleted },
+        ...(ignoredCount > 0 ? { ignoredCount } : {}),
+        files: shownFiles,
+        ...(truncated ? { truncated: true } : {}),
+        patch,
+        ...(hint === undefined ? {} : { hint }),
       } as unknown as Record<string, never>
     },
   })
 
   const branchCheckoutTool = defineTool({
     name: 'branch_checkout',
-    description: 'Switch the main Agent workspace to another LayerFS branch (optionally creating it from the current branch after committing pending edits). Note: "main" (immutable published line) and "host-base" (immutable Host import baseline) cannot be checked out directly; work on "work" or fork a branch with create: true. Main Agent only.',
+    description: 'Switch the main Agent workspace to another LayerFS branch (optionally creating it from the current branch after committing pending edits) and return { branch, head, mainHead } cursors. Immutable "main" and "host-base" cannot be checked out directly. Main Agent only.',
     parameters: {
       branch: {
         type: 'string',
@@ -217,7 +293,7 @@ export function registerSandboxBranchTools(
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_checkout')
@@ -229,13 +305,15 @@ export function registerSandboxBranchTools(
         previousBranch: res.previousBranch,
         workspaceKey: res.workspaceKey,
         created: res.created,
+        ...(res.head === undefined ? {} : { head: res.head }),
+        ...(res.mainHead === undefined ? {} : { mainHead: res.mainHead }),
       } as unknown as Record<string, never>
     },
   })
 
   const branchMergeTool = defineTool({
     name: 'branch_merge',
-    description: 'Merge two LayerFS branches and return either the merged commit or structured conflict details. Note: "into" cannot target immutable "main" or "host-base". Main Agent only.',
+    description: 'Merge two LayerFS branches and return either the merged commit ({ branch, commitId, head, mainHead }) or structured conflict details. Note: "into" cannot target immutable "main" or "host-base". Main Agent only.',
     parameters: {
       source: {
         type: 'string',
@@ -257,7 +335,7 @@ export function registerSandboxBranchTools(
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_merge')
@@ -285,15 +363,17 @@ export function registerSandboxBranchTools(
       return {
         status: 'merged',
         commitId: outcome.commitId,
+        head: outcome.commitId,
         summary: outcome.summary,
         ...(outcome.branch === undefined ? {} : { branch: outcome.branch }),
+        ...(outcome.mainHead === undefined ? {} : { mainHead: outcome.mainHead }),
       } as unknown as Record<string, never>
     },
   })
 
   const branchRewindTool = defineTool({
     name: 'branch_rewind',
-    description: 'Rewind a LayerFS working branch to an earlier commit. Immutable "main" and "host-base" cannot be rewound. Subagents may only rewind their own assigned branch.',
+    description: 'Rewind a LayerFS working branch to an earlier commit and return { branch, commitId, head }. Immutable "main" and "host-base" cannot be rewound. Subagents may only rewind their own assigned branch.',
     parameters: {
       branch: {
         type: 'string',
@@ -311,7 +391,7 @@ export function registerSandboxBranchTools(
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_rewind')
@@ -323,16 +403,19 @@ export function registerSandboxBranchTools(
       }
       assertMutableBranchName(branch, 'rewind')
       const res = await controller.branchRewind(binding, branch, args.toCommit, exec.signal)
+      const mainHead = (res as { readonly mainHead?: string | null }).mainHead
       return {
         branch: res.branch,
         commitId: res.commitId,
+        head: res.commitId,
+        ...(mainHead === undefined ? {} : { mainHead }),
       } as unknown as Record<string, never>
     },
   })
 
   const branchPublishTool = defineTool({
     name: 'branch_publish',
-    description: 'Publish a LayerFS working branch to main with optional CAS optimistic locking (expectedBase / expectedHead). Cannot publish immutable "main" or "host-base". Main Agent only.',
+    description: 'Publish a LayerFS working branch to main with optional CAS optimistic locking (expectedBase from mainHead / expectedHead from branch head). Cannot publish immutable "main" or "host-base". Main Agent only.',
     parameters: {
       branch: {
         type: 'string',
@@ -341,11 +424,11 @@ export function registerSandboxBranchTools(
       },
       expectedBase: {
         type: 'string',
-        description: 'Expected current published main layer id (from main.head) for optimistic locking.',
+        description: 'Expected current published main layer id (from mainHead) for optimistic locking.',
       },
       expectedHead: {
         type: 'string',
-        description: 'Expected source branch head commit id (from the branch head) for optimistic locking.',
+        description: 'Expected source branch head commit id (from head) for optimistic locking.',
       },
     },
     output: {
@@ -353,7 +436,7 @@ export function registerSandboxBranchTools(
         type: 'object',
         additionalProperties: true,
       },
-      render: (_args, value) => formatTextBlock(JSON.stringify(value, null, 2)),
+      render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_publish')
@@ -367,15 +450,22 @@ export function registerSandboxBranchTools(
         exec.signal,
       )
       if (outcome.status === 'head_moved') {
+        const head = (outcome as { readonly head?: string | null }).head
         return {
           status: 'head_moved',
+          branch,
           message: outcome.message,
+          ...(head === undefined ? {} : { head }),
+          ...(outcome.mainHead === undefined ? {} : { mainHead: outcome.mainHead }),
         } as unknown as Record<string, never>
       }
       return {
         status: 'published',
+        branch,
         layer: outcome.layer,
         commitId: outcome.commitId,
+        head: outcome.commitId,
+        mainHead: outcome.mainHead !== undefined ? outcome.mainHead : outcome.layer,
       } as unknown as Record<string, never>
     },
   })

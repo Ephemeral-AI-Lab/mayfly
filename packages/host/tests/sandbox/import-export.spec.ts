@@ -30,6 +30,7 @@ import {
   createImportTarGz,
   defaultCheckLocalGitDirty,
   extractTarGzEntries,
+  filterUnifiedPatchExcludingPaths,
   formatCombinedPatch,
   importWorkspaceToSandbox,
   isBinaryBytes,
@@ -40,8 +41,10 @@ import {
   previewExportFromSandbox,
   readHostFileBytesSafe,
   readHostFileForDiffSafe,
+  resolveTransferDiffMode,
   sha256FileSafe,
   sha256Hex,
+  shouldComputeTransferDiff,
   shouldExcludeExportPath,
   shouldExcludeImportPath,
 } from '../../src/sandbox/import-export.ts'
@@ -150,6 +153,8 @@ describe('Import and Export secret/artifact exclusions and targetDir', () => {
 
   it('applies default/extra import excludes and export includeIgnored rules', () => {
     expect(DEFAULT_IMPORT_EXCLUDES).toContain('.mayfly/')
+    expect(DEFAULT_IMPORT_EXCLUDES).toContain('.git/')
+    expect(DEFAULT_IMPORT_EXCLUDES).not.toContain('.git/objects/pack/*.tmp')
     expect(shouldExcludeImportPath('.mayfly/sandbox.json')).toBe(true)
     expect(shouldExcludeImportPath('.MAYFLY/sandbox.json')).toBe(true)
     expect(shouldExcludeImportPath('.mayfly/sandbox.state.json')).toBe(true)
@@ -165,7 +170,10 @@ describe('Import and Export secret/artifact exclusions and targetDir', () => {
     expect(isWorkspaceMetadataPath('')).toBe(false)
     expect(shouldExcludeImportPath('node_modules/pkg/index.js')).toBe(true)
     expect(shouldExcludeImportPath('packages/a/dist/out.js')).toBe(true)
+    expect(shouldExcludeImportPath('.git/HEAD')).toBe(true)
+    expect(shouldExcludeImportPath('.git/index')).toBe(true)
     expect(shouldExcludeImportPath('.git/objects/pack/pack-1.tmp')).toBe(true)
+    expect(shouldExcludeImportPath('sub/.git/config')).toBe(true)
     expect(shouldExcludeImportPath('coverage/lcov.info')).toBe(true)
     expect(shouldExcludeImportPath('__pycache__/mod.pyc')).toBe(true)
     expect(shouldExcludeImportPath('src/index.ts')).toBe(false)
@@ -225,6 +233,8 @@ describe('collectImportSelection, collectImportFiles, createImportTarGz, and ext
     await writeFile(path.join(outside, 'secret.txt'), 'outside')
 
     await mkdir(path.join(root, 'src'), { recursive: true })
+    await mkdir(path.join(root, 'assets'), { recursive: true })
+    await mkdir(path.join(root, '.git', 'objects', 'pack'), { recursive: true })
     await mkdir(path.join(root, '.mayfly'), { recursive: true })
     await mkdir(path.join(root, '.MAYFLY'), { recursive: true })
     await mkdir(path.join(root, 'node_modules', 'dep'), { recursive: true })
@@ -232,6 +242,10 @@ describe('collectImportSelection, collectImportFiles, createImportTarGz, and ext
     const longDir = path.join(root, 'deep', 'a'.repeat(40), 'b'.repeat(40), 'c'.repeat(30))
     await mkdir(longDir, { recursive: true })
 
+    const binaryPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0xff])
+    await writeFile(path.join(root, 'assets', 'icon.png'), binaryPng)
+    await writeFile(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    await writeFile(path.join(root, '.git', 'objects', 'pack', 'pack-1.idx'), Buffer.from([0xff, 0x74, 0x4f, 0x63, 0x00, 0x00, 0x00, 0x02]))
     await writeFile(path.join(root, '.mayfly', 'sandbox.json'), '{"template":"base"}\n')
     await writeFile(path.join(root, '.MAYFLY', 'sandbox.json'), '{"template":"upper"}\n')
     await writeFile(path.join(root, '.mayfly', 'sandbox.state.json'), '{"sandboxId":"sbx-1"}\n')
@@ -254,6 +268,7 @@ describe('collectImportSelection, collectImportFiles, createImportTarGz, and ext
     expect(selection.excludedSecretsCount).toBe(3)
     const files = selection.files
     expect(files).toContain('.env.example')
+    expect(files).toContain('assets/icon.png')
     expect(files).toContain('empty.txt')
     expect(files).toContain('run.sh')
     expect(files).toContain('src/app.ts')
@@ -262,6 +277,7 @@ describe('collectImportSelection, collectImportFiles, createImportTarGz, and ext
     expect(files).not.toContain('key.pem')
     expect(files).not.toContain('ignored.tmp')
     expect(files).not.toContain('escape-link.txt')
+    expect(files.some(f => f.startsWith('.git/'))).toBe(false)
     expect(files.some(f => f.startsWith('node_modules/'))).toBe(false)
     expect(files.some(f => f.startsWith('dist/'))).toBe(false)
     expect(files.some(f => f.startsWith('.mayfly/'))).toBe(false)
@@ -273,9 +289,11 @@ describe('collectImportSelection, collectImportFiles, createImportTarGz, and ext
     expect(archive[0]).toBe(0x1f)
     expect(archive[1]).toBe(0x8b)
 
-    // Verify our pure-Node tar.gz reader extracts all entries and preserves +x mode bits and PAX long names
+    // Verify our pure-Node tar.gz reader extracts all entries (including NUL-bearing binary files) and preserves +x mode bits and PAX long names
     const parsedEntries = await extractTarGzEntries(archive)
     expect(parsedEntries.map(e => e.path)).toEqual(files)
+    const iconEntry = parsedEntries.find(e => e.path === 'assets/icon.png')
+    expect(Buffer.from(iconEntry!.content)).toEqual(binaryPng)
     const runEntry = parsedEntries.find(e => e.path === 'run.sh')
     expect(runEntry?.mode).toBe(0o755)
     expect(Buffer.from(runEntry!.content).toString('utf8')).toBe('#!/bin/sh\necho ok\n')
@@ -917,6 +935,53 @@ describe('previewExportFromSandbox & applyExportToHost', () => {
     expect(cappedCombined.length).toBeLessThanOrEqual(55)
     expect(cappedCombined.endsWith('\n... [diff truncated]')).toBe(true)
 
+    // resolveTransferDiffMode & shouldComputeTransferDiff
+    expect(resolveTransferDiffMode(true)).toBe('all')
+    expect(resolveTransferDiffMode(false)).toBe('none')
+    expect(resolveTransferDiffMode(undefined)).toBe('conflicts')
+    expect(shouldComputeTransferDiff('none', 'conflict')).toBe(false)
+    expect(shouldComputeTransferDiff('all', 'fast-forward')).toBe(true)
+    expect(shouldComputeTransferDiff('conflicts', 'conflict')).toBe(true)
+    expect(shouldComputeTransferDiff('conflicts', 'added')).toBe(false)
+    expect(shouldComputeTransferDiff('conflicts', 'fast-forward')).toBe(false)
+    expect(shouldComputeTransferDiff('conflicts', 'deleted')).toBe(false)
+
+    // filterUnifiedPatchExcludingPaths
+    expect(filterUnifiedPatchExcludingPaths('', new Set(['a.ts']))).toBe('')
+    expect(filterUnifiedPatchExcludingPaths(combined, new Set())).toBe(combined)
+    const multiBlockPatch = [
+      'preamble summary line',
+      '--- host/packages/sub/src/conflict.ts\t2026-01-01',
+      '+++ sandbox:work/packages/sub/src/conflict.ts\t2026-01-01',
+      '@@ -1,1 +1,1 @@',
+      '---sql-comment-deleted',
+      '+++sql-comment-added',
+      '--- /dev/null',
+      '+++ sandbox:work/packages/sub/src/clean.ts',
+      '@@ -0,0 +1,1 @@',
+      '+export const clean = 1',
+      '--- a/img.png',
+      '+++ b/img.png',
+      'Binary files differ (6 bytes -> 7 bytes)',
+      '--- host/',
+      '+++ /dev/null',
+      '@@ -0,0 +0,0 @@',
+    ].join('\n')
+    const filteredPatch = filterUnifiedPatchExcludingPaths(
+      multiBlockPatch,
+      new Set(['src/conflict.ts', 'img.png']),
+      'packages/sub',
+    )
+    expect(filteredPatch).toContain('preamble summary line')
+    expect(filteredPatch).not.toContain('conflict.ts')
+    expect(filteredPatch).not.toContain('img.png')
+    expect(filteredPatch).toContain('+++ sandbox:work/packages/sub/src/clean.ts')
+    expect(filterUnifiedPatchExcludingPaths(
+      '--- a/only.ts\n+++ b/only.ts\n@@ -1,1 +1,1 @@\n-a\n+b',
+      new Set(['only.ts']),
+      null,
+    )).toBe('')
+
     // readHostFileBytesSafe, sha256FileSafe, and readHostFileForDiffSafe
     const safeRoot = await makeTempDir('mayfly-safe-read-')
     const outside = await makeTempDir('mayfly-safe-out-')
@@ -966,8 +1031,8 @@ describe('previewExportFromSandbox & applyExportToHost', () => {
     const preview = await previewExportFromSandbox(
       root,
       [
-        { path: 'a.txt', status: 'modified', disposition: 'conflict', diff: '--- a\n+++ b' },
-        { path: 'b.txt', status: 'modified', disposition: 'fast-forward', diff: '--- a\n+++ b' },
+        { path: 'a.txt', status: 'modified', disposition: 'conflict', sizeBytes: 7, binary: false },
+        { path: 'b.txt', status: 'modified', disposition: 'fast-forward', binary: true },
       ],
       'patch',
       { unchangedCount: 3, gitStatusRunner: async () => false },

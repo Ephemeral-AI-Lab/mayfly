@@ -1287,6 +1287,7 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
         {
           sessionId: current.ref.sessionId,
           action: 'export-preview',
+          includeDiff: true,
           ...transferFields,
         },
         operation.signal,

@@ -406,6 +406,8 @@ export class SandboxLeaseManager {
     }
     this.#leases.clear()
 
+    this.#inFlightWake?.catch(ignoreError)
+    this.#inFlightPause?.catch(ignoreError)
     this.#opController?.abort(new Error('SandboxLeaseManager disposed'))
     this.#opController = null
     this.#inFlightWake = null

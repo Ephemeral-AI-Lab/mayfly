@@ -2081,6 +2081,7 @@ describe('MayflySandboxService', () => {
     let forceHashExecNonRecord = false
     let forceHashExecMissingSentinel = false
     let forceHashExecError = false
+    let forceHashExecEmptyOnce = false
     let forceSymlinkCheckMalformed = false
     let forceSymlinkCheckNonRecord = false
     let forceSymlinkCheckMissingSentinel = false
@@ -2177,6 +2178,36 @@ describe('MayflySandboxService', () => {
             }
             return okRpc({ name, head: 'c1', base: 'c1', isMain: false, workspace: null })
           }
+          case 'branchDelete': {
+            branches.delete(String(p['name']))
+            return okRpc({})
+          }
+          case 'fileHashBatch': {
+            if (forceHashExecEmptyOnce) {
+              forceHashExecEmptyOnce = false
+              return okRpc({})
+            }
+            const br = String(p['branch'])
+            const brFiles = branches.get(br) ?? new Map<string, Uint8Array>()
+            const reqPaths = (p['paths'] as string[] | undefined) ?? []
+            const out: Record<string, string | null> = Object.create(null) as Record<string, string | null>
+            const symlinks: string[] = []
+            for (const rel of reqPaths) {
+              if (hasSymlinkSegment(rel)) {
+                symlinks.push(rel)
+                continue
+              }
+              const bytes = brFiles.get(rel)
+              out[rel] = bytes === undefined ? null : sha256Hex(bytes)
+            }
+            const countSubdir = typeof p['countSubdir'] === 'string' ? p['countSubdir'] : undefined
+            const rootFileCount = countSubdir === undefined
+              ? undefined
+              : (countSubdir === ''
+                ? brFiles.size
+                : [...brFiles.keys()].filter(k => k.startsWith(`${countSubdir}/`)).length)
+            return okRpc({ hashes: out, symlinks, ...(rootFileCount === undefined ? {} : { rootFileCount }) })
+          }
           case 'branchList':
             return okRpc({
               branches: [...branches.keys()]
@@ -2259,6 +2290,10 @@ describe('MayflySandboxService', () => {
               if (forceHashExecMissingSentinel) {
                 forceHashExecMissingSentinel = false
                 return okRpc({ exitCode: 0, stdout: 'unexpected noise\n', stderr: '', timedOut: false, aborted: false })
+              }
+              if (forceHashExecEmptyOnce) {
+                forceHashExecEmptyOnce = false
+                return okRpc({ exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false })
               }
               const payload = extractStdinJson(cmd) as { root: string, paths: string[], countRoot?: string }
               hashChunkSizes.push(payload.paths.length)
@@ -2494,7 +2529,8 @@ describe('MayflySandboxService', () => {
       conflictCount: 0,
       conflicts: [],
     })
-    expect(coldActionPreview.importPreview?.files.every(f => f.disposition === 'added' && typeof f.diff === 'string')).toBe(true)
+    expect(coldActionPreview.importPreview?.files.every(f => f.disposition === 'added')).toBe(true)
+    expect(coldActionPreview.importPreview?.patch).toContain('+export const same = 1')
 
     const coldNoDiff = await svc.performAction('sess-3way', {
       sessionId: 'sess-3way' as SessionId,
@@ -2502,7 +2538,7 @@ describe('MayflySandboxService', () => {
       includeDiff: false,
     }, sig)
     expect(coldNoDiff.importPreview?.patch).toBe('')
-    expect(coldNoDiff.importPreview?.files.every(f => f.diff === undefined && f.binary === false)).toBe(true)
+    expect(coldNoDiff.importPreview?.files.every(f => f.binary === false)).toBe(true)
 
     // --- 2. Wake & seed 3-way diverged state on host-base and work ---
     await svc.performAction('sess-3way', { sessionId: 'sess-3way' as SessionId, action: 'wake' }, sig)
@@ -2550,9 +2586,9 @@ describe('MayflySandboxService', () => {
     expect(byPathImp.get('src/brand-new.ts')?.disposition).toBe('added')
     expect(byPathImp.get('src/ff.ts')?.disposition).toBe('fast-forward')
     expect(byPathImp.get('src/both.ts')?.disposition).toBe('conflict')
-    // Real Sandbox-vs-Host unified diff on conflict!
-    expect(byPathImp.get('src/both.ts')?.diff).toContain('-export const both = "sandbox-edit"')
-    expect(byPathImp.get('src/both.ts')?.diff).toContain('+export const both = "host-edit"')
+    // Real Sandbox-vs-Host unified diff on conflict in combined patch!
+    expect(warmImportPreview.importPreview!.patch).toContain('-export const both = "sandbox-edit"')
+    expect(warmImportPreview.importPreview!.patch).toContain('+export const both = "host-edit"')
     expect(warmImportPreview.importPreview!.patch.indexOf('src/both.ts'))
       .toBeLessThan(warmImportPreview.importPreview!.patch.indexOf('src/brand-new.ts'))
 
@@ -2692,10 +2728,8 @@ describe('MayflySandboxService', () => {
     setBranchFile('work', 'src/converged.ts', 'converged\n')
     await writeFile(path.join(hostRoot, 'src', 'converged.ts'), 'converged\n')
 
-    mountedBranches.length = 0
+    // Export 3-way preview & conflict policies (including localDirty === false, deletion conflict, binary diff, 1-RPC fileHashBatch on host-base)
     const expPreview = await ctrl.previewExport(binding, {}, sig)
-    // >= 4 Host-existing changed files triggers single batch mount of host-base
-    expect(mountedBranches).toContain(HOST_BASE_BRANCH)
     expect(expPreview.localDirty).toBe(false)
     expect(expPreview.unchangedCount).toBe(1) // src/converged.ts deduped!
     expect(expPreview.conflictCount).toBe(2)
@@ -2716,16 +2750,20 @@ describe('MayflySandboxService', () => {
     expect(expByPath.get('src/del-clean.ts')).toMatchObject({ status: 'deleted', disposition: 'deleted' })
     expect(expByPath.get('src/del-conflict.ts')).toMatchObject({ status: 'deleted', disposition: 'conflict' })
     expect(expByPath.get('src/bin.dat')).toMatchObject({ binary: true, disposition: 'fast-forward' })
-    expect(expByPath.get('src/bin.dat')?.diff).toContain('Binary files differ')
-    // Real Host-vs-Sandbox diff (NOT stale host-base..work diff!)
+    // Default includeDiff ('conflicts') computes unified diffs ONLY for conflicts!
     expect(expPreview.patch).not.toContain('STALE-BRANCH-DIFF-SHOULD-NOT-BE-USED')
-    expect(expByPath.get('src/both.ts')?.diff).toContain('-export const both = "host-committed-v2"')
-    expect(expByPath.get('src/both.ts')?.diff).toContain('+export const both = "sandbox-v2"')
+    expect(expPreview.patch).not.toContain('src/sbx-ff.ts')
+    expect(expPreview.patch).toContain('-export const both = "host-committed-v2"')
+    expect(expPreview.patch).toContain('+export const both = "sandbox-v2"')
 
-    // Export preview with includeDiff: false omits per-file diff and patch
+    // includeDiff: true computes diffs for all changed files including binary fast-forward
+    const expAllDiff = await ctrl.previewExport(binding, { includeDiff: true }, sig)
+    expect(expAllDiff.patch).toContain('Binary files differ')
+    expect(expAllDiff.patch).toContain('src/sbx-ff.ts')
+
+    // Export preview with includeDiff: false omits patch
     const expNoDiff = await ctrl.previewExport(binding, { includeDiff: false }, sig)
     expect(expNoDiff.patch).toBe('')
-    expect(expNoDiff.files.every(f => f.diff === undefined)).toBe(true)
 
     // Export paths mode also detects conflict on src/both.ts
     const pathsConflictPreview = await ctrl.previewExport(binding, { paths: ['src/both.ts'] }, sig)
@@ -2817,16 +2855,18 @@ describe('MayflySandboxService', () => {
     expect(subImpPreview.unchangedCount).toBe(1)
     expect(subImpPreview.fileCount).toBe(0)
 
-    // Unmounted branch ('feat-extra') with 1 file uses direct branch fileRead (handling missing file cleanly)
+    // Unmounted branch ('feat-extra') with 1 file uses 1-RPC binary-safe fileHashBatch (BATCH_HASH_MOUNT_THRESHOLD = 1)
     const featPreview = await ctrl.previewImport(binding, { branch: 'feat-extra', paths: ['src/same.ts'] }, sig)
     expect(featPreview.fileCount).toBe(1)
     expect(featPreview.fileDetails[0]?.disposition).toBe('added')
 
-    // Non-NOT_FOUND error from fileRead propagates cleanly; EISDIR treats path as absent (null)
+    // Fallback fileRead when batch hash returns empty stdout: non-NOT_FOUND propagates; EISDIR treats path as absent
+    forceHashExecEmptyOnce = true
     forceFileReadNonNotFound = true
     await expect(ctrl.previewImport(binding, { branch: 'feat-extra', paths: ['src/same.ts'] }, sig))
       .rejects.toThrow(/denied/u)
 
+    forceHashExecEmptyOnce = true
     forceFileReadEisdir = true
     expect((await ctrl.previewImport(binding, { branch: 'feat-extra', paths: ['src/same.ts'] }, sig)).fileCount).toBe(1)
 
@@ -2880,18 +2920,17 @@ describe('MayflySandboxService', () => {
     setBranchFile('work', 'src/huge-remote.txt', 'R'.repeat(MAX_DIFF_INPUT_BYTES + 256))
     setBranchFile(HOST_BASE_BRANCH, 'src/huge-remote.txt', 'R0\n')
     await writeFile(path.join(hostRoot, 'src', 'huge-remote.txt'), 'local-small\n')
-    const oversizedWarmImp = await ctrl.previewImport(binding, { paths: ['src/huge-host.txt', 'src/huge-remote.txt'] }, sig)
-    const hugeHostEntry = oversizedWarmImp.fileDetails.find(f => f.path === 'src/huge-host.txt')
-    const hugeRemoteEntry = oversizedWarmImp.fileDetails.find(f => f.path === 'src/huge-remote.txt')
-    expect(hugeHostEntry?.diff).toContain('large text diff omitted')
-    expect(hugeRemoteEntry?.diff).toContain('large text diff omitted')
-    // Fallback oversized stat guard on non-tar branch ('feat-extra' / fallback path)
+    const oversizedWarmImp = await ctrl.previewImport(binding, { paths: ['src/huge-host.txt', 'src/huge-remote.txt'], includeDiff: true }, sig)
+    expect(oversizedWarmImp.patch).toContain('src/huge-host.txt')
+    expect(oversizedWarmImp.patch).toContain('src/huge-remote.txt')
+    expect(oversizedWarmImp.patch).toContain('large text diff omitted')
+    // Fallback oversized stat guard when downloadBytes returns empty
     setBranchFile('feat-extra', 'src/small-host.txt', 'remote-small\n')
     await writeFile(path.join(hostRoot, 'src', 'small-host.txt'), 'host-small\n')
     forceRemoteOversizedFallback = true
-    const fallbackOversized = await ctrl.previewImport(binding, { branch: 'feat-extra', paths: ['src/small-host.txt'] }, sig)
+    const fallbackOversized = await ctrl.previewImport(binding, { branch: 'feat-extra', paths: ['src/small-host.txt'], includeDiff: true }, sig)
     forceRemoteOversizedFallback = false
-    expect(fallbackOversized.fileDetails[0]?.diff).toContain('large text diff omitted')
+    expect(fallbackOversized.patch).toContain('large text diff omitted')
     await rm(path.join(hostRoot, 'src', 'huge-host.txt'), { force: true })
     await rm(path.join(hostRoot, 'src', 'huge-remote.txt'), { force: true })
     await rm(path.join(hostRoot, 'src', 'small-host.txt'), { force: true })
@@ -2952,7 +2991,7 @@ describe('MayflySandboxService', () => {
     }, sig)
     expect(autoPreview.status.state).toBe('cold')
     expect(autoPreview.importPreview?.fileCount).toBe(2)
-    expect(autoPreview.importPreview?.files.find(f => f.path === 'big.bin')?.diff).toContain('Binary files differ')
+    expect(autoPreview.importPreview?.patch).toContain('Binary files differ')
     await autoSvc.dispose()
 
     await svc.dispose()
@@ -3060,5 +3099,494 @@ describe('MayflySandboxService', () => {
     await fallbackSvc.performAction('s-resume-fallback', { sessionId: 's-resume-fallback' as SessionId, action: 'wake' }, sig)
     expect(fallbackEntry.workspaceMountPath).toBe('/workspace')
     await fallbackSvc.dispose()
+  })
+
+  it('handles <4 binary files across warm transfers + main export, smart includeDiff, cursor hints, readonlyHostDirs, resident session lifecycle, and pendingTurnEnds race', async () => {
+    const sig = new AbortController().signal
+    const hostRoot = await makeTempDir()
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a, 0x1a, 0x0a, 0xff, 0xfe])
+    const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+    await mkdir(path.join(hostRoot, 'assets'), { recursive: true })
+    await writeFile(path.join(hostRoot, 'assets', 'logo.png'), pngBytes)
+    await writeFile(path.join(hostRoot, 'assets', 'mod.wasm'), wasmBytes)
+
+    // 1. Resident worker lifecycle, zero idle-lease hold, cold-wake import fast-path, cursor hints, and pendingTurnEnds race
+    let residentSessionsOpened = 0
+    let residentSessionsClosed = 0
+    let maxLeasesObservedInSession = 0
+    const actionLog: string[] = []
+    const branches = new Map<string, Map<string, Uint8Array>>([
+      ['main', new Map([['assets/main-icon.png', pngBytes], ['assets/main.wasm', wasmBytes]])],
+    ])
+    const mountToBranch = new Map<string, { branch: string, mountPath: string }>()
+    const archives = new Map<string, Uint8Array>()
+    let delaySubagentCommitMs = 0
+
+    let entryRefForLeaseCheck: { readonly leaseManager: { snapshot: () => { readonly activeLeases: number } } } | undefined
+
+    const residentDriver: SandboxDriver = {
+      kind: 'e2b',
+      capabilities: {
+        pauseResume: true,
+        preservesMemoryAcrossPause: true,
+        preservesFuseAcrossPause: true,
+        supportsFileTransfer: true,
+      },
+      async create() {
+        return { id: 'sbx-res-1', driver: 'e2b', template: 'base', createdAt: 1 }
+      },
+      async connect(id) {
+        return { id, driver: 'e2b', template: 'base', createdAt: 1 }
+      },
+      async pause() {},
+      async kill() {},
+      async uploadBytes(_inst, remotePath, bytes) {
+        archives.set(remotePath, new Uint8Array(bytes))
+      },
+      async downloadBytes(_inst, remotePath) {
+        return archives.get(remotePath) ?? new Uint8Array()
+      },
+      getPortUrl(inst, port) {
+        return `http://${String(port)}-${inst.id}.e2b.local`
+      },
+      async exec(_inst, req) {
+        if (req.command.includes('MAYFLY_STORAGE_TIER')) {
+          return { exitCode: 0, stdout: 'MAYFLY_STORAGE_TIER=loop-ext4\n', stderr: '', timedOut: false, aborted: false }
+        }
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
+      },
+      async startSession(_inst, req) {
+        residentSessionsOpened += 1
+        let alive = true
+        let resolveClosed!: () => void
+        const closed = new Promise<void>(r => { resolveClosed = r })
+        req.onStdout?.(`${LAYERFS_RESULT_SENTINEL}${JSON.stringify({ ready: true })}\n`)
+        return {
+          pid: 700 + residentSessionsOpened,
+          get alive() { return alive },
+          closed,
+          writeStdin: async data => {
+            const active = entryRefForLeaseCheck?.leaseManager.snapshot().activeLeases ?? 0
+            if (active > maxLeasesObservedInSession) maxLeasesObservedInSession = active
+            const msg = JSON.parse(String(data)) as { id: number, action: string, params: Record<string, unknown> }
+            const p = msg.params
+            actionLog.push(msg.action)
+            const reply = (result: unknown) => {
+              req.onStdout?.(`${LAYERFS_RESULT_SENTINEL}${JSON.stringify({ id: msg.id, ok: true, result })}\n`)
+            }
+            const replyErr = (code: string, message: string, detail?: unknown) => {
+              req.onStdout?.(`${LAYERFS_RESULT_SENTINEL}${JSON.stringify({ id: msg.id, ok: false, error: { code, message, detail } })}\n`)
+            }
+
+            switch (msg.action) {
+              case 'ensureInitialized':
+                reply({ initialized: true })
+                return
+              case 'branchFork': {
+                const name = String(p['name'])
+                const from = String(p['from'] ?? 'main')
+                branches.set(name, new Map(branches.get(from) ?? []))
+                reply({ name, head: `c-${name}`, base: 'layer-1', isMain: false, workspace: null })
+                return
+              }
+              case 'branchDelete': {
+                branches.delete(String(p['name']))
+                reply({})
+                return
+              }
+              case 'branchList': {
+                reply({
+                  mainHead: 'layer-1',
+                  branches: [...branches.keys()].map(name => ({
+                    name,
+                    head: name === 'main' ? 'layer-1' : `c-${name}`,
+                    base: name === 'main' ? null : 'layer-1',
+                    isMain: name === 'main',
+                    workspace: null,
+                  })),
+                })
+                return
+              }
+              case 'workspaceMount': {
+                const br = String(p['branch'])
+                if (br === 'main') {
+                  replyErr('InvalidInput', 'Cannot mount immutable main directly')
+                  return
+                }
+                const wsName = String(p['workspaceName'])
+                const wsKey = `main:${wsName}`
+                const mp = `/var/lib/layerfs/sbx/workspaces/${wsName}`
+                mountToBranch.set(wsKey, { branch: br, mountPath: mp })
+                reply({ ws: wsKey, path: mp })
+                return
+              }
+              case 'workspaceUnmount': {
+                mountToBranch.delete(String(p['workspaceKey']))
+                reply({})
+                return
+              }
+              case 'workspaceCommit': {
+                if (delaySubagentCommitMs > 0 && String(p['workspaceKey']).includes('ws-sub-')) {
+                  const ms = delaySubagentCommitMs
+                  delaySubagentCommitMs = 0
+                  await new Promise(r => setTimeout(r, ms))
+                }
+                actionLog.push(`commit:${String(p['message'] ?? '')}`)
+                reply({ id: 'c-after', message: p['message'] })
+                return
+              }
+              case 'branchDiff': {
+                const from = String(p['from'])
+                const to = String(p['to'])
+                const fromMap = branches.get(from) ?? new Map()
+                const toMap = branches.get(to) ?? new Map()
+                const all = new Set([...fromMap.keys(), ...toMap.keys()])
+                const files: Array<{ path: string, status: string }> = []
+                for (const rel of all) {
+                  const a = fromMap.get(rel)
+                  const b = toMap.get(rel)
+                  if (a === undefined && b !== undefined) files.push({ path: rel, status: 'added' })
+                  else if (a !== undefined && b === undefined) files.push({ path: rel, status: 'deleted' })
+                  else if (a !== undefined && b !== undefined && Buffer.compare(a, b) !== 0) files.push({ path: rel, status: 'modified' })
+                }
+                reply({ files, patch: '' })
+                return
+              }
+              case 'branchMerge': {
+                if (p['source'] === 'conflict-br') {
+                  replyErr('Conflict', 'merge conflict', { conflicts: [{ path: 'assets/mod.wasm' }] })
+                  return
+                }
+                reply({ branch: p['into'], head: 'c-merged', summary: 'ok', mainHead: 'layer-1' })
+                return
+              }
+              case 'branchPublish': {
+                if (p['expectedBase'] === 'stale-base') {
+                  replyErr('HeadMoved', 'main moved', { mainHead: 'layer-2' })
+                  return
+                }
+                if (p['expectedBase'] === 'stale-no-detail') {
+                  replyErr('HeadMoved', 'main moved without detail')
+                  return
+                }
+                if (p['expectedHead'] === 'null-layer') {
+                  reply({ layer: null, commit: 'c-pub-null' })
+                  return
+                }
+                reply({ layer: 'layer-2', commit: 'c-pub', mainHead: 'layer-2' })
+                return
+              }
+              case 'fileRead': {
+                // Simulate real LayerFS UTF-8-only lfs.file.read rejecting binary bytes!
+                replyErr('ExecFailed', 'text contains NUL or invalid UTF-8')
+                return
+              }
+              case 'fileHashBatch': {
+                const br = String(p['branch'])
+                const brFiles = branches.get(br) ?? new Map<string, Uint8Array>()
+                const reqPaths = (p['paths'] as string[] | undefined) ?? []
+                const symlinks = reqPaths.filter(rel => rel.includes('symlink-escape'))
+                const out: Record<string, string | null> = {}
+                for (const rel of reqPaths) {
+                  if (rel.includes('symlink-escape')) continue
+                  const b = brFiles.get(rel)
+                  out[rel] = b === undefined ? null : sha256Hex(b)
+                }
+                const countSubdir = typeof p['countSubdir'] === 'string' ? p['countSubdir'] : undefined
+                const rootFileCount = countSubdir !== undefined ? brFiles.size : undefined
+                reply({ hashes: out, symlinks, ...(rootFileCount === undefined ? {} : { rootFileCount }) })
+                return
+              }
+              case 'workspaceExec': {
+                const wsKey = String(p['workspaceKey'])
+                const spec = p['execSpec'] as { command?: string, argv?: string[], env?: Record<string, string>, stdinBase64?: string } | undefined
+                const info = mountToBranch.get(wsKey)
+                const brFiles = branches.get(info?.branch ?? 'work') ?? new Map<string, Uint8Array>()
+                const stdinStr = spec?.stdinBase64 !== undefined ? Buffer.from(spec.stdinBase64, 'base64').toString('utf8') : ''
+                const joinedCmd = spec?.command ?? (spec?.argv ?? []).join(' ')
+
+                if (joinedCmd.includes('__MAYFLY_HASH_RESULT__')) {
+                  const parsed = JSON.parse(stdinStr) as { paths: string[], countRoot?: string }
+                  const out: Record<string, string | null> = {}
+                  for (const rel of parsed.paths) {
+                    const b = brFiles.get(rel)
+                    out[rel] = b === undefined ? null : sha256Hex(b)
+                  }
+                  const rootFileCount = parsed.countRoot !== undefined ? brFiles.size : undefined
+                  reply({
+                    exitCode: 0,
+                    stdout: `__MAYFLY_HASH_RESULT__:${JSON.stringify({ hashes: out, symlinks: [], ...(rootFileCount === undefined ? {} : { rootFileCount }) })}\n`,
+                    stderr: '',
+                  })
+                  return
+                }
+                if (joinedCmd.includes('__MAYFLY_SYMLINK_CHECK__')) {
+                  reply({ exitCode: 0, stdout: `__MAYFLY_SYMLINK_CHECK__:${JSON.stringify({ symlinks: [], oversized: {} })}\n`, stderr: '' })
+                  return
+                }
+                if (joinedCmd.includes('tar -czf')) {
+                  const archivePath = spec?.env?.['MAYFLY_ARCHIVE_PATH'] ?? ''
+                  const relList = stdinStr.split('\0').filter(Boolean)
+                  const stage = await makeTempDir()
+                  const present: string[] = []
+                  for (const rel of relList) {
+                    const b = brFiles.get(rel)
+                    if (b !== undefined) {
+                      const dst = path.join(stage, rel)
+                      await mkdir(path.dirname(dst), { recursive: true })
+                      await writeFile(dst, b)
+                      present.push(rel)
+                    }
+                  }
+                  archives.set(archivePath, await createImportTarGz(stage, present))
+                  reply({ exitCode: 0, stdout: '', stderr: '' })
+                  return
+                }
+                if (joinedCmd.includes('find "$MAYFLY_DEST" -mindepth 1')) {
+                  brFiles.clear()
+                }
+                if (joinedCmd.includes('-xzf "$MAYFLY_ARCHIVE"')) {
+                  const arch = archives.get(spec?.env?.['MAYFLY_ARCHIVE'] ?? '')
+                  if (arch !== undefined) {
+                    for (const entry of await extractTarGzEntries(arch)) {
+                      brFiles.set(entry.path, entry.content)
+                    }
+                  }
+                  reply({ exitCode: 0, stdout: '', stderr: '' })
+                  return
+                }
+                reply({ exitCode: 0, stdout: '', stderr: '' })
+                return
+              }
+              default:
+                reply({})
+            }
+          },
+          closeStdin: async () => {
+            residentSessionsClosed += 1
+            alive = false
+            resolveClosed()
+          },
+          kill: async () => {
+            residentSessionsClosed += 1
+            alive = false
+            resolveClosed()
+          },
+        }
+      },
+    }
+
+    const ctx = new Context()
+    const registeredTools = new Map<string, ToolDefinition>()
+    ctx.provide('tools', {
+      register(def: ToolDefinition) {
+        registeredTools.set(def.name, def)
+        return () => { registeredTools.delete(def.name) }
+      },
+    } as never)
+    const localReadSpy = vi.fn(async (target: { targetKey: string }) => {
+      return readFile(String(target.targetKey), 'utf8')
+    })
+    const localFs = {
+      sandboxMode: undefined,
+      resolve: vi.fn(async (p: string) => ({ targetKey: p, displayPath: p })),
+      readText: localReadSpy,
+    }
+    const localSub = {
+      terminalEnvironment: vi.fn(async () => ({ platform: 'posix' as const, defaultShell: '/bin/sh' })),
+    }
+    const mainAgent = { id: 'sess-wave2' as SessionId } as Agent
+    ctx.provide('fs', localFs as never)
+    ctx.provide('subprocess', localSub as never)
+    ctx.provide('agents', { currentInitiator: () => mainAgent } as never)
+
+    const svc = new MayflySandboxService(ctx, {
+      resolveApiKey: () => 'tok-res',
+      driverFactory: () => residentDriver,
+      gitStatusRunner: async () => false,
+    })
+
+    // Preset runtime wires readonlyHostDirs to shipped mayfly-cloud skills -> zero sandbox wake on skill reference read!
+    const presetCtx = ctx.isolate('fs').isolate('subprocess')
+    svc.mountPresetRuntime(presetCtx)
+    const routedFs = presetCtx.get('fs')!
+
+    const bound = svc.bindSession({ sessionId: 'sess-wave2', hostRoot })
+    entryRefForLeaseCheck = bound
+
+    const realSkillRef = path.resolve(
+      process.cwd(),
+      'packages/host/presets/mayfly-cloud/skills/cloud-sandbox-environment/references/transfer-and-storage-troubleshooting.md',
+    )
+    const skillTarget = await routedFs.resolve(realSkillRef)
+    const skillText = await routedFs.readText(skillTarget)
+    expect(skillText.length).toBeGreaterThan(50)
+    expect(residentSessionsOpened).toBe(0) // ZERO sandbox wake!
+    await expect(routedFs.writeText(skillTarget, 'tamper')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+
+    const ctrl = svc.createTransferController()
+    const binding = ctrl.resolveAgentBinding(mainAgent)!
+
+    // Cold-wake first import: uses shared resident session, skips branchList & pre-import checkpoint, populates { head, mainHead }, holds 0 idle leases!
+    const firstImp = await ctrl.applyImport(binding, {}, sig)
+    expect(residentSessionsOpened).toBe(1)
+    expect(actionLog.includes('branchList')).toBe(false)
+    expect(actionLog.includes('commit:mayfly: pre-import checkpoint')).toBe(false)
+    expect(firstImp).toMatchObject({
+      fileCount: 2,
+      patch: '', // smart includeDiff ('conflicts') omits patch on clean import!
+      head: 'c-after',
+      mainHead: 'layer-1',
+    })
+    expect(maxLeasesObservedInSession).toBeGreaterThanOrEqual(1)
+    expect(svc.getStatus('sess-wave2').activeLeases).toBe(0) // zero idle-lease hold!
+
+    // Warm binary import (< 4 binary files: 2 files, 1 modified on Host + 1 modified on both -> conflict!)
+    // Never touches UTF-8 fileRead (which throws "text contains NUL or invalid UTF-8" in residentDriver)!
+    await writeFile(path.join(hostRoot, 'assets', 'logo.png'), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x99]))
+    branches.get('work')!.set('assets/mod.wasm', new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x99]))
+    await writeFile(path.join(hostRoot, 'assets', 'mod.wasm'), new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x77]))
+
+    await expect(ctrl.applyImport(binding, {}, sig))
+      .rejects.toMatchObject({ code: 'SANDBOX_CONFLICT', message: expect.stringContaining('Binary files differ') })
+    await expect(ctrl.applyImport(binding, { includeDiff: false }, sig))
+      .rejects.toMatchObject({ code: 'SANDBOX_CONFLICT' })
+    await expect(ctrl.applyExport(binding, { includeDiff: false }, sig))
+      .rejects.toMatchObject({ code: 'SANDBOX_CONFLICT' })
+
+    // Exporting binary files from immutable 'main' (< 4 files: 2 binary files) forks ephemeral __mf_ro_main-*, tars, downloads, unmounts & deletes temp branch!
+    const mainExportDir = 'from-main'
+    const mainExportRes = await ctrl.applyExport(binding, { branch: 'main', targetDir: mainExportDir }, sig)
+    expect(mainExportRes.applied).toEqual(['from-main/assets/main-icon.png', 'from-main/assets/main.wasm'])
+    expect(mainExportRes.patch).toBe('') // clean export with default includeDiff omits patch!
+    expect(new Uint8Array(await readFile(path.join(hostRoot, 'from-main', 'assets', 'main-icon.png')))).toEqual(pngBytes)
+    expect([...branches.keys()].some(b => b.startsWith('__mf_ro_main'))).toBe(false)
+
+    // Cursor hints on branch_checkout, branch_merge, and branch_publish (published & head_moved)
+    const coCreate = await registeredTools.get('branch_checkout')!.execute({ branch: 'feat-cur', create: true }, makeToolRunContext(mainAgent))
+    expect(coCreate).toMatchObject({ branch: 'feat-cur', head: 'c-feat-cur', mainHead: 'layer-1' })
+    const coSwitch = await registeredTools.get('branch_checkout')!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
+    expect(coSwitch).toMatchObject({ branch: 'work', head: 'c-work', mainHead: 'layer-1' })
+    const mergeOut = await registeredTools.get('branch_merge')!.execute({ source: 'feat-cur', target: 'work', into: 'm-cur' }, makeToolRunContext(mainAgent))
+    expect(mergeOut).toMatchObject({ status: 'merged', mainHead: 'layer-1' })
+    const mergeConflict = await registeredTools.get('branch_merge')!.execute({ source: 'conflict-br', target: 'work' }, makeToolRunContext(mainAgent))
+    expect(mergeConflict).toMatchObject({ status: 'conflict' })
+    const pubMoved = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur', expectedBase: 'stale-base' }, makeToolRunContext(mainAgent))
+    expect(pubMoved).toMatchObject({ status: 'head_moved', mainHead: 'layer-2' })
+    const pubMovedNoDetail = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur', expectedBase: 'stale-no-detail' }, makeToolRunContext(mainAgent))
+    expect(pubMovedNoDetail).toMatchObject({ status: 'head_moved', mainHead: 'layer-2' })
+    const pubNullLayer = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur', expectedHead: 'null-layer' }, makeToolRunContext(mainAgent))
+    expect(pubNullLayer).toMatchObject({ status: 'published', layer: null, mainHead: 'layer-2' })
+    const pubOk = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur' }, makeToolRunContext(mainAgent))
+    expect(pubOk).toMatchObject({ status: 'published', layer: 'layer-2', mainHead: 'layer-2' })
+
+    // fileHashBatch symlink escape rejection + performAction optional field forwarding
+    await writeFile(path.join(hostRoot, 'assets', 'symlink-escape.txt'), 'x')
+    await expect(ctrl.previewImport(binding, { branch: 'feat-cur', paths: ['assets/symlink-escape.txt'] }, sig))
+      .rejects.toMatchObject({ code: 'SANDBOX_SYMLINK_ESCAPE' })
+    await rm(path.join(hostRoot, 'assets', 'symlink-escape.txt'), { force: true })
+
+    // Reconcile Host & work so host-base stale-hash & targetDir refresh + performAction options are exercised cleanly
+    branches.get('work')!.set('assets/logo.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x99]))
+    branches.get('work')!.set('assets/mod.wasm', new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x77]))
+    // Same file count in host-base (2) as selectionFiles (2), but stale hash on logo.png -> refreshes host-base!
+    await ctrl.applyImport(binding, {}, sig)
+    // Also exercise syncHostBaseFromTargetWorkspace with non-empty targetDir
+    branches.get('work')!.set('sub/assets/logo.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x99]))
+    branches.get('work')!.set('sub/assets/mod.wasm', new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x77]))
+    await ctrl.applyImport(binding, { targetDir: 'sub' }, sig)
+
+    const impPrevOpts = await svc.performAction('sess-wave2', {
+      sessionId: 'sess-wave2' as SessionId,
+      action: 'import-preview',
+      branch: 'feat-cur',
+      targetDir: 'opt-dir',
+      extraExcludes: ['*.bak'],
+      includeDiff: true,
+    }, sig)
+    expect(impPrevOpts.importPreview?.branch).toBe('feat-cur')
+
+    await svc.performAction('sess-wave2', {
+      sessionId: 'sess-wave2' as SessionId,
+      action: 'import',
+      branch: 'feat-cur',
+      includeDiff: false,
+      onConflict: 'overwrite',
+    }, sig)
+
+    const expPrevOpts = await svc.performAction('sess-wave2', {
+      sessionId: 'sess-wave2' as SessionId,
+      action: 'export-preview',
+      branch: 'feat-cur',
+      includeIgnored: true,
+    }, sig)
+    expect(expPrevOpts.exportPreview?.branch).toBe('feat-cur')
+
+    await svc.performAction('sess-wave2', {
+      sessionId: 'sess-wave2' as SessionId,
+      action: 'export-apply',
+      confirm: true,
+      branch: 'feat-cur',
+      targetDir: 'exp-opt-out',
+      includeIgnored: true,
+      includeDiff: false,
+      onConflict: 'overwrite',
+    }, sig)
+
+    await svc.performAction('sess-wave2', {
+      sessionId: 'sess-wave2' as SessionId,
+      action: 'save-config',
+    }, sig)
+
+    // Multi-session unbind replacement agent & approval lease isolation
+    const secondAgent = { id: 'sess-wave2-b' as SessionId } as Agent
+    svc.bindSession({ sessionId: 'sess-wave2-b', hostRoot, agent: secondAgent })
+    svc.handleSessionEvent('sess-wave2', { type: 'approval/asked', requestId: 'r-a' })
+    svc.handleSessionEvent('sess-wave2-b', { type: 'approval/asked', requestId: 'r-b' })
+    await svc.unbindSession('sess-wave2-b')
+
+    // Non-Error string throw in performAction maps to redacted RemoteError
+    const strThrowDriver: SandboxDriver = {
+      ...residentDriver,
+      async create() { throw 'string-boom' },
+    }
+    const strSvc = new MayflySandboxService(new Context(), { driverFactory: () => strThrowDriver })
+    const strRoot = await makeTempDir()
+    strSvc.bindSession({ sessionId: 's-str', hostRoot: strRoot, driver: strThrowDriver })
+    await expect(strSvc.performAction('s-str', { sessionId: 's-str' as SessionId, action: 'wake' }, sig))
+      .rejects.toMatchObject({ code: 'mayflyHost/sandbox-action-failed', message: 'string-boom' })
+    await strSvc.dispose()
+
+    // Subagent turn-end concurrency race fix: branch_diff awaits in-flight handleTurnEnd commit BEFORE diffing!
+    const subAgent = { id: 'sub-race' as SessionId } as Agent
+    const subBinding = await bound.subagents.onSubagentSpawn({
+      parentBinding: svc.resolveSessionRuntime('sess-wave2')!.binding,
+      childAgent: subAgent,
+      childLabel: 'racer',
+    })
+    actionLog.length = 0
+    delaySubagentCommitMs = 40
+    const turnEndFlight = svc.handleTurnEnd('sub-race')
+    await registeredTools.get('branch_diff')!.execute({ from: 'work', to: subBinding.branchName }, makeToolRunContext(mainAgent))
+    await turnEndFlight
+    const subCommitIdx = actionLog.findIndex(a => a.startsWith('commit:subagent(sub-race):'))
+    const diffIdx = actionLog.indexOf('branchDiff')
+    expect(subCommitIdx).toBeGreaterThanOrEqual(0)
+    expect(diffIdx).toBeGreaterThan(subCommitIdx)
+
+    // Pause closes resident session cleanly BEFORE VM freeze; next wake respawns cleanly; destroy & dispose also close!
+    const closedBeforePause = residentSessionsClosed
+    await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'pause' }, sig)
+    expect(residentSessionsClosed).toBeGreaterThan(closedBeforePause)
+    expect(bound.bridge.hasResidentSession).toBe(false)
+
+    await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'wake' }, sig)
+    await registeredTools.get('branch_list')!.execute({}, makeToolRunContext(mainAgent))
+    expect(bound.bridge.hasResidentSession).toBe(true)
+
+    await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'destroy', confirm: true }, sig)
+    expect(bound.bridge.hasResidentSession).toBe(false)
+
+    await ctx.fiber.dispose()
   })
 })

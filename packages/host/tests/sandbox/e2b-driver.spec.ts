@@ -285,7 +285,7 @@ describe('E2bCompatibleDriver', () => {
 
     const outLog: string[] = []
     const errLog: string[] = []
-    const largeStdin = 'A'.repeat(70_000)
+    const largeStdin = 'A'.repeat(300_000)
     const res = await driver.exec(instance, {
       command: 'cat',
       cwd: '/workspace',
@@ -617,5 +617,219 @@ describe('E2bCompatibleDriver', () => {
     await expect(deadDriver.exec(instance, { command: 'echo 1' })).rejects.toMatchObject({
       code: 'SANDBOX_UNAVAILABLE',
     })
+  })
+
+  it('reuses Keep-Alive sockets and retries once when a pooled socket resets before response headers', async () => {
+    let connectionCount = 0
+    let requestCount = 0
+    const server = http.createServer((req, res) => {
+      requestCount += 1
+      if (requestCount === 2) {
+        // Simulate idle keep-alive socket closed by upstream proxy right as request #2 arrives
+        req.socket.destroy()
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'keep-alive' })
+      res.end(JSON.stringify({ attempt: requestCount }))
+    })
+    server.on('connection', () => {
+      connectionCount += 1
+    })
+
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => resolve()) })
+    activeServers.push(server)
+    const port = (server.address() as AddressInfo).port
+    const url = `http://127.0.0.1:${String(port)}/ping`
+
+    const r1 = await nodeHttpTransport({ method: 'GET', url, headers: {} })
+    expect(r1.statusCode).toBe(200)
+    expect(connectionCount).toBe(1)
+
+    // Request #2 hits reusedSocket ECONNRESET and transparently retries on a fresh socket!
+    const r2 = await nodeHttpTransport({ method: 'GET', url, headers: {} })
+    expect(r2.statusCode).toBe(200)
+    expect(JSON.parse(Buffer.from(r2.body).toString('utf8'))).toEqual({ attempt: 3 })
+    expect(connectionCount).toBe(2)
+
+    // Request #3 reuses socket #2 without opening a 3rd TCP connection!
+    const r3 = await nodeHttpTransport({ method: 'GET', url, headers: {} })
+    expect(r3.statusCode).toBe(200)
+    expect(connectionCount).toBe(2)
+  })
+
+  it('supports persistent bidirectional startSession streams, serialized writeStdin, closeStdin, kill, and startup error paths', async () => {
+    const instance = {
+      id: 'sbx-sess',
+      driver: 'e2b' as const,
+      template: 't',
+      domain: 'cube.local',
+      envdAccessToken: 'tok-sess',
+      createdAt: 1,
+    }
+
+    // 1. Pre-aborted signal rejects immediately
+    const preAbort = new AbortController()
+    preAbort.abort()
+    const dPre = new E2bCompatibleDriver({ apiKey: 'k', template: 't' }, { env: {} })
+    await expect(dPre.startSession(instance, { command: 'node', signal: preAbort.signal })).rejects.toMatchObject({
+      code: 'SANDBOX_ABORTED',
+    })
+
+    // 2. Startup failures: HTTP 502, ConnectRPC unauthenticated, missing start pid, transport error, mid-startup abort
+    const d502 = new E2bCompatibleDriver({ apiKey: 'k', template: 't' }, {
+      env: {},
+      transport: async () => ({ statusCode: 502, headers: {}, body: jsonBytes({ message: 'bad gw' }) }),
+    })
+    await expect(d502.startSession(instance, { command: 'node' })).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE' })
+
+    const dAuth = new E2bCompatibleDriver({ apiKey: 'k', template: 't' }, {
+      env: {},
+      transport: async req => {
+        req.onChunk!(connectEndFrame({ error: { code: 'unauthenticated', message: 'denied' } }))
+        return { statusCode: 200, headers: {}, body: new Uint8Array(0) }
+      },
+    })
+    await expect(dAuth.startSession(instance, { command: 'node' })).rejects.toMatchObject({ code: 'SANDBOX_AUTH_FAILED' })
+
+    const dNoPid = new E2bCompatibleDriver({ apiKey: 'k', template: 't' }, {
+      env: {},
+      transport: async req => {
+        req.onChunk!(connectEndFrame({}))
+        return { statusCode: 200, headers: {}, body: new Uint8Array(0) }
+      },
+    })
+    await expect(dNoPid.startSession(instance, { command: 'node' })).rejects.toMatchObject({ code: 'SANDBOX_PROTOCOL_ERROR' })
+
+    const dNet = new E2bCompatibleDriver({ apiKey: 'k', template: 't' }, {
+      env: {},
+      transport: async () => { throw new Error('ECONNREFUSED') },
+    })
+    await expect(dNet.startSession(instance, { command: 'node' })).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE' })
+
+    const dDrvErr = new E2bCompatibleDriver({ apiKey: 'k', template: 't' }, {
+      env: {},
+      transport: async () => { throw new SandboxDriverError('SANDBOX_RATE_LIMITED', 'slow') },
+    })
+    await expect(dDrvErr.startSession(instance, { command: 'node' })).rejects.toMatchObject({ code: 'SANDBOX_RATE_LIMITED' })
+
+    const midStartupAbort = new AbortController()
+    const dMidAbort = new E2bCompatibleDriver({ apiKey: 'k', template: 't' }, {
+      env: {},
+      transport: async req => new Promise((_resolve, reject) => {
+        req.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      }),
+    })
+    const pendingStart = dMidAbort.startSession(instance, { command: 'node', signal: midStartupAbort.signal })
+    midStartupAbort.abort()
+    await expect(pendingStart).rejects.toMatchObject({ code: 'SANDBOX_ABORTED' })
+
+    // 3. Full interactive streaming session over real HTTP server
+    const receivedInputs: string[] = []
+    let closeStdinCount = 0
+    let killSignalCount = 0
+    let startHeaders: http.IncomingHttpHeaders = {}
+    let streamRes: http.ServerResponse | null = null
+
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/process.Process/Start') {
+        startHeaders = req.headers
+        streamRes = res
+        res.writeHead(200, { 'Content-Type': 'application/connect+json' })
+        res.write(Buffer.from(encodeConnectJsonFrame({ event: { start: { pid: 4242 } } })))
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>
+        if (url.pathname === '/process.Process/SendInput') {
+          const b64 = ((body.input as Record<string, unknown> | undefined)?.stdin as string | undefined) ?? ''
+          const text = Buffer.from(b64, 'base64').toString('utf8')
+          receivedInputs.push(text)
+          streamRes?.write(Buffer.from(encodeConnectJsonFrame({
+            event: {
+              data: {
+                stdout: Buffer.from(`ack:${text}`).toString('base64'),
+                stderr: Buffer.from('log\n').toString('base64'),
+              },
+            },
+          })))
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end('{}')
+          return
+        }
+        if (url.pathname === '/process.Process/CloseStdin') {
+          closeStdinCount += 1
+          streamRes?.write(Buffer.from(encodeConnectJsonFrame({ event: { end: { exitCode: 0 } } })))
+          streamRes?.write(Buffer.from(connectEndFrame({})))
+          streamRes?.end()
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end('{}')
+          return
+        }
+        if (url.pathname === '/process.Process/SendSignal') {
+          killSignalCount += 1
+          streamRes?.end()
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end('{}')
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+    })
+
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => resolve()) })
+    activeServers.push(server)
+    const port = (server.address() as AddressInfo).port
+    const baseUrl = `http://127.0.0.1:${String(port)}`
+
+    const liveDriver = new E2bCompatibleDriver(
+      { apiKey: 'k', template: 't', sandboxUrl: baseUrl },
+      { env: {} },
+    )
+
+    const stdoutEvents: string[] = []
+    const stderrEvents: string[] = []
+    const sess = await liveDriver.startSession(instance, {
+      command: 'exec node worker.mjs',
+      cwd: '/workspace',
+      user: 'root',
+      env: { LAYERFS_HOME: '/var/lib/layerfs/home' },
+      onStdout: chunk => stdoutEvents.push(chunk),
+      onStderr: chunk => stderrEvents.push(chunk),
+    })
+
+    expect(sess.pid).toBe(4242)
+    expect(sess.alive).toBe(true)
+    expect(startHeaders['keepalive-ping-interval']).toBe('20')
+    expect(startHeaders['connect-timeout-ms']).toBeUndefined()
+    expect(startHeaders.authorization).toBe(`Basic ${Buffer.from('root:').toString('base64')}`)
+
+    await Promise.all([
+      sess.writeStdin('msg1\n'),
+      sess.writeStdin(new Uint8Array(Buffer.from('msg2\n', 'utf8'))),
+      sess.writeStdin(''),
+    ])
+    expect(receivedInputs).toEqual(['msg1\n', 'msg2\n'])
+
+    const abortedWrite = new AbortController()
+    abortedWrite.abort()
+    await expect(sess.writeStdin('nope', abortedWrite.signal)).rejects.toMatchObject({ code: 'SANDBOX_ABORTED' })
+
+    await sess.closeStdin()
+    await sess.closed
+    expect(sess.alive).toBe(false)
+    expect(closeStdinCount).toBe(1)
+    expect(stdoutEvents.join('')).toBe('ack:msg1\nack:msg2\n')
+    expect(stderrEvents.length).toBeGreaterThan(0)
+
+    // Subsequent closeStdin is a safe no-op; writeStdin rejects cleanly
+    await sess.closeStdin()
+    await expect(sess.writeStdin('late')).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE' })
+
+    await sess.kill()
+    expect(killSignalCount).toBe(1)
   })
 })
