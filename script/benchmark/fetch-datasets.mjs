@@ -384,9 +384,14 @@ function materializeTerminalBenchTask({ task, cacheDir, destDir }) {
   rmSync(destDir, { recursive: true, force: true })
   mkdirSync(destDir, { recursive: true })
 
+  const dockerfilePath = join(envDir, 'Dockerfile')
+  const dockerfileText = existsSync(dockerfilePath) ? readFileSync(dockerfilePath, 'utf8') : ''
+  const stripsAgentDeps = /rm\s+-rf\s+[^\n]*agent-deps/iu.test(dockerfileText)
+
   for (const entry of readdirSync(envDir, { withFileTypes: true })) {
-    // Copy only task environment inputs; hold hidden tests/ out of agent workspace.
+    // Copy only task environment inputs; hold hidden tests/ and ephemeral Docker build manifests out of /app.
     if (entry.name === 'Dockerfile' || entry.name === '.git') continue
+    if (stripsAgentDeps && (entry.name === 'pyproject.toml' || entry.name === 'uv.lock')) continue
     cpSync(join(envDir, entry.name), join(destDir, entry.name), { recursive: true })
   }
 

@@ -51,7 +51,7 @@
       "title": "JavaScript Affine Cipher (Aider Polyglot)",
       "source": "Aider-AI/polyglot-benchmark@7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f",
       "exercisePath": "javascript/exercises/practice/affine-cipher",
-      "scenarios": [1],
+      "scenarios": [1, 6],
       "promptTemplate": "Solve the official Aider Polyglot JavaScript exercise in this workspace (`affine-cipher.js`). Follow `.docs/instructions.md` below. Make sure all test cases in `affine-cipher.spec.js` (including every `xtest` case once enabled) pass.\n\n{{INSTRUCTIONS}}",
       "verifyCommand": "sed -i 's/\\bxtest(/test(/g' affine-cipher.spec.js && (test -d node_modules || npm install --no-audit --no-fund --silent) && npm test -- --ci",
       "timeoutMs": 300000
@@ -75,7 +75,7 @@
       "title": "Rust Acronym Generator (Aider Polyglot)",
       "source": "Aider-AI/polyglot-benchmark@7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f",
       "exercisePath": "rust/exercises/practice/acronym",
-      "scenarios": [1],
+      "scenarios": [1, 6],
       "promptTemplate": "Solve the official Aider Polyglot Rust exercise in this workspace (`src/lib.rs`). Follow `.docs/instructions.md` below and ensure `cargo test -- --include-ignored` passes all tests in `tests/acronym.rs`.\n\n{{INSTRUCTIONS}}",
       "verifyCommand": "cargo test -- --include-ignored",
       "timeoutMs": 300000
@@ -99,7 +99,7 @@
       "title": "C++ Clock Implementation (Aider Polyglot)",
       "source": "Aider-AI/polyglot-benchmark@7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f",
       "exercisePath": "cpp/exercises/practice/clock",
-      "scenarios": [1],
+      "scenarios": [1, 6],
       "promptTemplate": "Solve the official Aider Polyglot C++17 exercise in this workspace (`clock.h`, `clock.cpp`). Follow `.docs/instructions.md` below and ensure all tests in `clock_test.cpp` compile cleanly with `-Wall -Wextra -Wpedantic -Werror -DEXERCISM_RUN_ALL_TESTS` and pass.\n\n{{INSTRUCTIONS}}",
       "verifyCommand": "if command -v cmake >/dev/null 2>&1; then cmake -B build -DEXERCISM_RUN_ALL_TESTS=1 && cmake --build build; else g++ -std=c++17 -DEXERCISM_RUN_ALL_TESTS -Wall -Wextra -Wpedantic -Werror clock.cpp clock_test.cpp test/tests-main.cpp -o build_clock && ./build_clock; fi",
       "timeoutMs": 300000
@@ -132,7 +132,7 @@
       "passToPassCount": 59,
       "scenarios": [1, 2],
       "promptTemplate": "Fix the real GitHub issue below in this `pallets/flask` repository (checked out at `7ee9ceb71e868944a46e1ff00b506772a53a4f1d`). Write a clean minimal fix and verify with pytest.\n\n## Issue Statement\n\n{{PROBLEM_STATEMENT}}",
-      "verifyCommand": "PYTHONPATH=src:. pytest -q tests/test_blueprints.py",
+      "verifyCommand": "PYTHONPATH=src:. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -c \"import _pytest.monkeypatch as m, pytest; m.notset = getattr(m, 'notset', m.NOTSET); raise SystemExit(pytest.main(['-q', 'tests/test_blueprints.py']))\"",
       "timeoutMs": 360000
     },
     {
@@ -170,7 +170,7 @@
       "passToPassCount": 15,
       "scenarios": [1, 4],
       "promptTemplate": "Fix the real GitHub issue below in this `pytest-dev/pytest` repository (checked out at `aa55975c7d3f6c9f6d7f68accc41bb7cadf0eb9a`). Write a clean minimal fix and verify with pytest.\n\n## Issue Statement\n\n{{PROBLEM_STATEMENT}}",
-      "verifyCommand": "PYTHONPATH=src:. python3 -m pytest -q testing/logging/test_fixture.py",
+      "verifyCommand": "([ -f src/_pytest/_version.py ] || printf 'version = \"7.2.0.dev0\"\\nversion_tuple = (7, 2, 0, \"dev0\")\\n' > src/_pytest/_version.py) && PYTHONPATH=src:. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q testing/logging/test_fixture.py",
       "timeoutMs": 360000
     },
     {

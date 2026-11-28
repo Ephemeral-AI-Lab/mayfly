@@ -1283,7 +1283,7 @@ export class MayflySandboxService extends Service {
     }
   }
 
-  /** Track approval wait leases (`approval` kind, auto-released after 45s default). */
+  /** Track approval wait leases and trigger turn-start background prewarm when configured. */
   handleSessionEvent(
     sessionId: string,
     event: { readonly type?: string, readonly id?: string, readonly requestId?: string },
@@ -1291,6 +1291,12 @@ export class MayflySandboxService extends Service {
     if (this.disposed) return
     const entry = this.resolveManagedSession(sessionId)
     if (entry === undefined) return
+    if (event.type === 'turn/start') {
+      if (entry.workspaceConfig !== null || entry.leaseManager.snapshot().sandboxId !== null) {
+        entry.leaseManager.prewarm()
+      }
+      return
+    }
     const key = `${sessionId}\0${event.requestId ?? event.id ?? 'default'}`
     if (event.type === 'approval/asked') {
       entry.approvalLeases.get(key)?.release()
@@ -1364,6 +1370,11 @@ export class MayflySandboxService extends Service {
 
     try {
       switch (request.action) {
+        case 'prewarm': {
+          entry.leaseManager.prewarm()
+          this.assertNotStale(capturedGen, sessionId, request.sessionId)
+          return { action: 'prewarm', status: this.getStatus(sessionId), message: 'Cloud sandbox prewarming in background' }
+        }
         case 'wake': {
           await entry.leaseManager.ensureAwake(combinedSignal)
           this.assertNotStale(capturedGen, sessionId, request.sessionId)

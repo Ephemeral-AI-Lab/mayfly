@@ -124,7 +124,11 @@ describe('Import and Export secret/artifact exclusions and targetDir', () => {
       'build/',
       'target/',
       '.venv/',
+      'venv/',
       '__pycache__/',
+      '.pytest_cache/',
+      '.mypy_cache/',
+      '.ruff_cache/',
       'coverage/',
     ])
 
@@ -176,6 +180,10 @@ describe('Import and Export secret/artifact exclusions and targetDir', () => {
     expect(shouldExcludeImportPath('sub/.git/config')).toBe(true)
     expect(shouldExcludeImportPath('coverage/lcov.info')).toBe(true)
     expect(shouldExcludeImportPath('__pycache__/mod.pyc')).toBe(true)
+    expect(shouldExcludeImportPath('.pytest_cache/v/cache/nodeids')).toBe(true)
+    expect(shouldExcludeImportPath('venv/bin/python')).toBe(true)
+    expect(shouldExcludeImportPath('.mypy_cache/3.11/mod.json')).toBe(true)
+    expect(shouldExcludeImportPath('.ruff_cache/0.1/cache')).toBe(true)
     expect(shouldExcludeImportPath('src/index.ts')).toBe(false)
     expect(shouldExcludeImportPath('src/debug.log', ['*.log', ' '])).toBe(true)
     expect(shouldExcludeImportPath('docs/gen/a.md', ['docs/**/*.md'])).toBe(true)
@@ -192,7 +200,12 @@ describe('Import and Export secret/artifact exclusions and targetDir', () => {
     expect(shouldExcludeExportPath('build/app.o', false)).toBe(true)
     expect(shouldExcludeExportPath('target/release/app', false)).toBe(true)
     expect(shouldExcludeExportPath('.venv/bin/python', false)).toBe(true)
+    expect(shouldExcludeExportPath('venv/bin/python', false)).toBe(true)
     expect(shouldExcludeExportPath('__pycache__/a.pyc', false)).toBe(true)
+    expect(shouldExcludeExportPath('.pytest_cache/v/cache/nodeids', false)).toBe(true)
+    expect(shouldExcludeExportPath('.pytest_cache/v/cache/nodeids', true)).toBe(false)
+    expect(shouldExcludeExportPath('.mypy_cache/3.11/mod.json', false)).toBe(true)
+    expect(shouldExcludeExportPath('.ruff_cache/0.1/cache', false)).toBe(true)
     expect(shouldExcludeExportPath('coverage/index.html', false)).toBe(true)
     expect(shouldExcludeExportPath('src/app.ts', false)).toBe(false)
   })

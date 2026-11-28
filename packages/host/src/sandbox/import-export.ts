@@ -51,7 +51,11 @@ export const DEFAULT_IMPORT_EXCLUDES: readonly string[] = [
   'build/',
   'target/',
   '.venv/',
+  'venv/',
   '__pycache__/',
+  '.pytest_cache/',
+  '.mypy_cache/',
+  '.ruff_cache/',
   'coverage/',
 ]
 
@@ -64,7 +68,11 @@ export const DEFAULT_EXPORT_EXCLUDES: readonly string[] = [
   'build/',
   'target/',
   '.venv/',
+  'venv/',
   '__pycache__/',
+  '.pytest_cache/',
+  '.mypy_cache/',
+  '.ruff_cache/',
   'coverage/',
 ]
 

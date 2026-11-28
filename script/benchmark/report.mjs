@@ -76,6 +76,12 @@ const SCENARIO_HARD_GATES = [
     aliases: ['sandboxDestroyCleanup', 'destroy_cleanup', 's5_destroy_cleanup', 's5_destroy_cleans_state_preserves_config'],
   },
   {
+    id: 'warm_workspace_multi_turn',
+    scenario: 'S6',
+    label: 'Warm-workspace multi-turn reuse (same `sandboxId`, 0ms cold boot, incremental dedup)',
+    aliases: ['warmWorkspaceMultiTurn', 's6_warm_workspace_multi_turn'],
+  },
+  {
     id: 'protected_sandbox_intact',
     scenario: 'Safety',
     label: `Protected sandbox (\`${PROTECTED_SANDBOX_ID}\`) & pre-existing sandboxes intact`,
@@ -390,6 +396,8 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
   const dedupVals = []
   const pauseVals = []
   const destroyVals = []
+  const prewarmVals = []
+  const warmTurnVals = []
   let subagentSessions = 0
   let totalDevMs = 0
   let totalOrchTimeMs = 0
@@ -424,6 +432,8 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
       if (typeof r.infraMetrics.importDedupRatioPct === 'number') dedupVals.push(r.infraMetrics.importDedupRatioPct)
       if (typeof r.infraMetrics.pauseDurationMs === 'number') pauseVals.push(r.infraMetrics.pauseDurationMs)
       if (typeof r.infraMetrics.destroyDurationMs === 'number') destroyVals.push(r.infraMetrics.destroyDurationMs)
+      if (typeof r.infraMetrics.prewarmDurationMs === 'number') prewarmVals.push(r.infraMetrics.prewarmDurationMs)
+      if (typeof r.infraMetrics.warmTurnDurationMs === 'number') warmTurnVals.push(r.infraMetrics.warmTurnDurationMs)
     }
 
     const tel = r.telemetry
@@ -589,6 +599,8 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
       avgImportDedupRatioPct: avgOf(dedupVals, 1),
       avgPauseDurationMs: avgOf(pauseVals, 0),
       avgDestroyDurationMs: avgOf(destroyVals, 0),
+      avgPrewarmDurationMs: avgOf(prewarmVals, 0),
+      avgWarmTurnDurationMs: avgOf(warmTurnVals, 0),
     },
     peakDiskKb,
     failureTaxonomy,
@@ -801,6 +813,9 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
     `| **4-Stage Pass Funnel** | ${fmtFunnel(trackA)} | ${fmtFunnel(trackB)} |`,
     `| **Setup Time** | ${fmtSec(trackA.setupDurationMs)} | ${fmtSec(trackB.setupDurationMs)} |`,
     `| **Agent Dev Time (Mean / P50 / P95)** | ${fmtLatencyDist(trackA.devLatencyDist)} | ${fmtLatencyDist(trackB.devLatencyDist)} |`,
+    ...((trackA.infra.avgWarmTurnDurationMs !== null || trackB.infra.avgWarmTurnDurationMs !== null) ? [
+      `| **S6 Warm Follow-Up Turn (Avg)** | ${fmtSec(trackA.infra.avgWarmTurnDurationMs)} | ${fmtSec(trackB.infra.avgWarmTurnDurationMs)} |`,
+    ] : []),
     `| **Verify Time (Mean / P50 / P95)** | ${fmtLatencyDist(trackA.verifyLatencyDist)} | ${fmtLatencyDist(trackB.verifyLatencyDist)} |`,
     `| **Avg Latency Breakdown** | ${fmtLatencyBreakdown(trackA.latencyBreakdownAvgMs)} | ${fmtLatencyBreakdown(trackB.latencyBreakdownAvgMs)} |`,
     `| **LLM Steps / Retries / Fan-out** | ${String(trackA.steps.totalLlmSteps)} steps (${String(trackA.steps.totalLlmRetries)} retries, ${trackA.steps.avgToolFanout ?? 'n/a'} tools/step) | ${String(trackB.steps.totalLlmSteps)} steps (${String(trackB.steps.totalLlmRetries)} retries, ${trackB.steps.avgToolFanout ?? 'n/a'} tools/step) |`,
@@ -946,6 +961,8 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
     lines.push(
       '## Cloud Sandbox & LayerFS 2.0 Infra Telemetry',
       '',
+      `- **Workspace Prewarm Cold-Boot (avg)**: ${fmtSec(trackB.infra.avgPrewarmDurationMs)}`,
+      `- **S6 Warm Follow-Up Turn Latency (avg)**: Track A=${fmtSec(trackA.infra.avgWarmTurnDurationMs)}, Track B=${fmtSec(trackB.infra.avgWarmTurnDurationMs)}`,
       `- **S2 Re-Import Hash Dedup Ratio (avg)**: ${fmtPct(trackB.infra.avgImportDedupRatioPct)}`,
       `- **S5 Pause Latency (avg)**: ${fmtSec(trackB.infra.avgPauseDurationMs)}`,
       `- **S5 Destroy Latency (avg)**: ${fmtSec(trackB.infra.avgDestroyDurationMs)}`,
@@ -955,7 +972,7 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
   }
 
   lines.push(
-    '## Scenario 2~5 Hard Gate Audit',
+    '## Scenario 2~6 Hard Gate Audit',
     '',
     '| Gate | Scope | Status | Evidence / Detail |',
     '| --- | --- | --- | --- |',

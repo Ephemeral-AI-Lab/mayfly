@@ -36,13 +36,16 @@ import {
   REMOTE_POLYGLOT_JS_DEPS_DIR,
   ROOT,
   auditSessionTraces,
+  buildScenario6WarmFollowUpPrompt,
   callHostSandboxAction,
   cleanupNewCubeSandboxes,
   collectSecrets,
   computeSandboxTimeoutSec,
   createE2bDriver,
   installPolyglotJsDepsInSandbox,
+  installTerminalBenchVerifierInSandbox,
   listCubeSandboxes,
+  prewarmWorkspaceSandboxViaHost,
   redactObject,
   redactText,
   resolveTaskTimeoutMs,
@@ -939,8 +942,25 @@ export function evaluateScenario5Gates({
   ]
 }
 
+/** Evaluate Scenario 6 (Warm-Workspace Multi-Turn Reuse & Incremental Dedup) gates. */
+export function evaluateScenario6Gates({
+  warmTurnOk,
+  sandboxIdBefore,
+  sandboxIdAfter,
+  dedupImportOk,
+}) {
+  const reusedSandbox = Boolean(sandboxIdBefore && sandboxIdAfter && sandboxIdBefore === sandboxIdAfter)
+  return [
+    {
+      name: 's6_warm_workspace_multi_turn',
+      passed: Boolean(warmTurnOk) && reusedSandbox && Boolean(dedupImportOk),
+      detail: `warmTurnOk=${String(Boolean(warmTurnOk))}, sandboxIdMatch=${String(reusedSandbox)} (${String(sandboxIdBefore)} -> ${String(sandboxIdAfter)}), dedupImportOk=${String(Boolean(dedupImportOk))}`,
+    },
+  ]
+}
+
 /**
- * Map detailed Scenario 2~5 gate arrays onto the canonical hard-gate IDs
+ * Map detailed Scenario 2~6 gate arrays onto the canonical hard-gate IDs
  * audited by `script/benchmark/report.mjs`.
  */
 export function mapScenarioGatesToCanonicalHardGates({
@@ -948,8 +968,9 @@ export function mapScenarioGatesToCanonicalHardGates({
   s3Gates = [],
   s4Gates = [],
   s5Gates = [],
+  s6Gates = [],
 } = {}) {
-  const byName = new Map([...s2Gates, ...s3Gates, ...s4Gates, ...s5Gates].map(g => [g.name, g]))
+  const byName = new Map([...s2Gates, ...s3Gates, ...s4Gates, ...s5Gates, ...s6Gates].map(g => [g.name, g]))
   const combine = (id, names) => {
     const items = names.map(n => byName.get(n)).filter(Boolean)
     if (items.length === 0) return null
@@ -970,6 +991,7 @@ export function mapScenarioGatesToCanonicalHardGates({
     combine('subagent_cow_isolation', ['s4_distinct_subagent_cow_branches', 's4_subagent_tool_isolation', 's4_branch_merge_and_publish']),
     combine('pause_resume_cross_session', ['s5_pause_reached_paused_state', 's5_cross_session_reuses_sandbox_and_branch']),
     combine('sandbox_destroy_cleanup', ['s5_destroy_cleans_state_preserves_config']),
+    combine('warm_workspace_multi_turn', ['s6_warm_workspace_multi_turn']),
   ].filter(Boolean)
 }
 
@@ -1194,14 +1216,14 @@ async function verifyExportedWorkspaceInCleanE2b({
     if (typeof hiddenTestsDir === 'string' && hiddenTestsDir.length > 0 && existsSync(hiddenTestsDir)) {
       const targetPath = hiddenTestsTargetRel === '.'
         ? remoteDir
-        : `${remoteDir}/${hiddenTestsTargetRel.replace(/^\/+/u, '')}`
+        : `/tmp/bench-hidden-tests-${slug}`
       const testsBytes = createTarGzBuffer(hiddenTestsDir)
       const remoteTestsTar = `/tmp/verify-tests-${slug}.tar.gz`
       await driver.uploadBytes(verifySandbox, remoteTestsTar, testsBytes)
       await driver.exec(verifySandbox, {
         command: [
-          `mkdir -p "${targetPath}" && tar --no-same-owner -xzf "${remoteTestsTar}" -C "${targetPath}" && rm -f "${remoteTestsTar}"`,
-          `rm -rf /tests && ln -sfn "${targetPath}" /tests && chmod +x "${targetPath}"/*.sh 2>/dev/null || true`,
+          `rm -rf "${targetPath}" && mkdir -p "${targetPath}" && tar --no-same-owner -xzf "${remoteTestsTar}" -C "${targetPath}" && rm -f "${remoteTestsTar}"`,
+          `rm -rf /tests /output /logs && ln -sfn "${targetPath}" /tests && chmod +x "${targetPath}"/*.sh 2>/dev/null || true`,
         ].join('\n'),
         timeoutMs: 60_000,
       })
@@ -1229,7 +1251,7 @@ async function verifyExportedWorkspaceInCleanE2b({
     }
   } finally {
     await driver.exec(verifySandbox, {
-      command: `rm -rf "${remoteParentDir}" /tests /app /output /logs/verifier`,
+      command: `rm -rf "${remoteParentDir}" /tests /app /output /logs "/tmp/bench-hidden-tests-${slug}"`,
       timeoutMs: 30_000,
     }).catch(() => undefined)
   }
@@ -1526,7 +1548,7 @@ async function runScenario3Stress({
  */
 export async function runMayflyCloudTrack({
   tasks,
-  scenarios = ['1', '2', '3', '4', '5'],
+  scenarios = ['1', '2', '3', '4', '5', '6'],
   e2bConfig,
   profile = DEFAULT_PROFILE,
   cacheDir = CACHE_DIR,
@@ -1599,6 +1621,14 @@ export async function runMayflyCloudTrack({
         secrets: secretsRef.secrets,
       })
     }
+    if (tasks.some(t => t.suite === 'terminal-bench')) {
+      await installTerminalBenchVerifierInSandbox({
+        driver,
+        instance: verifySandbox,
+        cacheDir,
+        secrets: secretsRef.secrets,
+      })
+    }
     const setupDurationMs = Math.round(performance.now() - setupStart)
 
     for (const task of tasks) {
@@ -1613,12 +1643,15 @@ export async function runMayflyCloudTrack({
       const runS3 = activeScenarios.includes('3')
       const runS4 = activeScenarios.includes('4')
       const runS5 = activeScenarios.includes('5')
+      const runS6 = activeScenarios.includes('6')
 
       const taskStartedAtMs = Date.now()
       const headlessTurns = []
       const sessionIdsToAudit = []
       let fullGitDiff = ''
       let verifyResult = null
+      let prewarmDurationMs = null
+      let warmTurnDurationMs = null
       let devDurationMs = 0
       let taskRecord
 
@@ -1642,10 +1675,23 @@ export async function runMayflyCloudTrack({
           appendGitExclude(workDir, ['.env', 'server.key'])
         }
 
+        // Prewarm the workspace sandbox before `devStart` so cold-boot infrastructure
+        // creation is accounted for symmetrically in `prewarmDurationMs` / `setupDurationMs`.
+        const prewarmed = await prewarmWorkspaceSandboxViaHost({
+          startupUrl: host.startupUrl,
+          cwd: workDir,
+          preset: 'mayfly-cloud',
+          secrets: secretsRef.secrets,
+        })
+        prewarmDurationMs = prewarmed.prewarmDurationMs
+        if (prewarmed.sandboxId) observedSandboxIds.add(prewarmed.sandboxId)
+        const taskSetupDurationMs = setupDurationMs + (prewarmDurationMs ?? 0)
+
         let mainSessionId = null
         let turnResult = null
         let s5Data = null
-        let activeSandboxId = null
+        let s6Data = null
+        let activeSandboxId = prewarmed.sandboxId ?? null
 
         if (runS5) {
           // --- Scenario 5: Mid-task pause -> fresh /new session reusing exact sandboxId & branch -> finish -> destroy ---
@@ -1654,6 +1700,7 @@ export async function runMayflyCloudTrack({
             startupUrl: host.startupUrl,
             cwd: workDir,
             preset: 'mayfly-cloud',
+            ...(prewarmed.sessionId ? { resumeSessionId: prewarmed.sessionId } : {}),
             autoApprove: true,
             timeoutMs: Math.min(taskTimeoutMs, 180_000),
             task: [
@@ -1745,6 +1792,7 @@ export async function runMayflyCloudTrack({
             startupUrl: host.startupUrl,
             cwd: workDir,
             preset: 'mayfly-cloud',
+            ...(prewarmed.sessionId ? { resumeSessionId: prewarmed.sessionId } : {}),
             autoApprove: true,
             timeoutMs: taskTimeoutMs,
             task: prompt,
@@ -1752,12 +1800,42 @@ export async function runMayflyCloudTrack({
           })
           devDurationMs = Math.round(performance.now() - devStart)
           headlessTurns.push({ label: 'main', events: turnResult?.events ?? [] })
-          mainSessionId = turnResult.sessionId ?? null
+          mainSessionId = turnResult.sessionId ?? prewarmed.sessionId ?? null
           if (mainSessionId) sessionIdsToAudit.push(mainSessionId)
           for (const id of turnResult.sandboxIds ?? []) observedSandboxIds.add(id)
           const stateSnap = readWorkspaceStateJson(workDir)
-          activeSandboxId = stateSnap?.sandboxId ?? turnResult.lastSandboxStatus?.sandboxId ?? null
+          activeSandboxId = stateSnap?.sandboxId ?? turnResult.lastSandboxStatus?.sandboxId ?? prewarmed.sandboxId ?? null
           if (activeSandboxId) observedSandboxIds.add(activeSandboxId)
+
+          if (runS6 && mainSessionId && turnResult?.doneEvent?.ok === true && !turnResult?.timedOut) {
+            const sandboxIdBeforeS6 = activeSandboxId
+            const s6Start = performance.now()
+            const turnS6 = await runMayflyHeadless({
+              startupUrl: host.startupUrl,
+              cwd: workDir,
+              preset: 'mayfly-cloud',
+              resumeSessionId: mainSessionId,
+              autoApprove: true,
+              timeoutMs: Math.min(taskTimeoutMs, 180_000),
+              task: buildScenario6WarmFollowUpPrompt({ mode: 'cloud' }),
+              secrets: secretsRef.secrets,
+            })
+            warmTurnDurationMs = Math.round(performance.now() - s6Start)
+            devDurationMs += warmTurnDurationMs
+            headlessTurns.push({ label: 's6-warm-turn', events: turnS6?.events ?? [] })
+            for (const id of turnS6.sandboxIds ?? []) observedSandboxIds.add(id)
+            const stateAfterS6 = readWorkspaceStateJson(workDir)
+            const sandboxIdAfterS6 = stateAfterS6?.sandboxId ?? turnS6.lastSandboxStatus?.sandboxId ?? sandboxIdBeforeS6
+            if (sandboxIdAfterS6) {
+              activeSandboxId = sandboxIdAfterS6
+              observedSandboxIds.add(sandboxIdAfterS6)
+            }
+            s6Data = {
+              warmTurnOk: turnS6?.exitCode === 0 && turnS6?.doneEvent?.ok === true && !turnS6?.timedOut,
+              sandboxIdBefore: sandboxIdBeforeS6,
+              sandboxIdAfter: sandboxIdAfterS6,
+            }
+          }
         }
 
         // Capture git diff on Host workspace before any S3 conflict probes or verification.
@@ -1983,15 +2061,42 @@ export async function runMayflyCloudTrack({
           })
         }
 
+        let s6Gates = []
+        if (runS6) {
+          let dedupImportOk = signals.importEvents.some(
+            (ev, idx) => idx >= 1 && ev && !ev.isError && ((Number(ev.unchangedCount ?? 0) > 0) || ev.importedFiles === 0),
+          )
+          if (!dedupImportOk && mainSessionId) {
+            try {
+              const previewRes = await callHostSandboxAction({
+                startupUrl: host.startupUrl,
+                sessionId: mainSessionId,
+                action: 'import-preview',
+                secrets: secretsRef.secrets,
+              })
+              dedupImportOk = Number(previewRes?.importPreview?.unchangedCount ?? 0) > 0
+            } catch {
+              dedupImportOk = false
+            }
+          }
+          s6Gates = evaluateScenario6Gates({
+            warmTurnOk: Boolean(s6Data?.warmTurnOk),
+            sandboxIdBefore: s6Data?.sandboxIdBefore ?? null,
+            sandboxIdAfter: s6Data?.sandboxIdAfter ?? null,
+            dedupImportOk,
+          })
+        }
+
         const scenarioGates = {
           ...(s1Gates.length > 0 ? { s1: s1Gates } : {}),
           ...(s2Gates.length > 0 ? { s2: s2Gates } : {}),
           ...(s3Gates.length > 0 ? { s3: s3Gates } : {}),
           ...(s4Gates.length > 0 ? { s4: s4Gates } : {}),
           ...(s5Gates.length > 0 ? { s5: s5Gates } : {}),
+          ...(s6Gates.length > 0 ? { s6: s6Gates } : {}),
         }
-        const allScenarioGates = [...s1Gates, ...s2Gates, ...s3Gates, ...s4Gates, ...s5Gates]
-        const hardGates = mapScenarioGatesToCanonicalHardGates({ s2Gates, s3Gates, s4Gates, s5Gates })
+        const allScenarioGates = [...s1Gates, ...s2Gates, ...s3Gates, ...s4Gates, ...s5Gates, ...s6Gates]
+        const hardGates = mapScenarioGatesToCanonicalHardGates({ s2Gates, s3Gates, s4Gates, s5Gates, s6Gates })
         const taskPassed = verifyResult.passed && !traceAudit.secretLeakDetected
 
         // Archive full redacted trajectory for Track B task.
@@ -2028,7 +2133,7 @@ export async function runMayflyCloudTrack({
           scenarios: activeScenarios,
           passed: taskPassed,
           allGatesPassed: allScenarioGates.every(g => g.passed),
-          setupDurationMs,
+          setupDurationMs: taskSetupDurationMs,
           devDurationMs,
           verifyDurationMs: verifyResult.verifyDurationMs,
           totalDurationMs: devDurationMs + verifyResult.verifyDurationMs,
@@ -2050,7 +2155,10 @@ export async function runMayflyCloudTrack({
           telemetry: traceAudit.telemetry ? redactObject(traceAudit.telemetry, secretsRef.secrets) : null,
           patchStats,
           infraMetrics: {
-            setupDurationMs,
+            setupDurationMs: taskSetupDurationMs,
+            hostSetupDurationMs: setupDurationMs,
+            prewarmDurationMs,
+            warmTurnDurationMs,
             importDedupRatioPct,
             excludedSecretsCount: excludedSecretsCountMetric ?? signals.maxExcludedSecretsCount,
             conflictDenials: signals.conflictDenials,
@@ -2124,7 +2232,7 @@ export async function runMayflyCloudTrack({
           scenarios: activeScenarios,
           passed: false,
           allGatesPassed: false,
-          setupDurationMs,
+          setupDurationMs: setupDurationMs + (prewarmDurationMs ?? 0),
           devDurationMs,
           verifyDurationMs: verifyResult?.verifyDurationMs ?? 0,
           totalDurationMs: devDurationMs + (verifyResult?.verifyDurationMs ?? 0),
@@ -2145,7 +2253,10 @@ export async function runMayflyCloudTrack({
           telemetry: catchAudit?.telemetry ? redactObject(catchAudit.telemetry, secretsRef.secrets) : null,
           patchStats: catchPatchStats,
           infraMetrics: {
-            setupDurationMs,
+            setupDurationMs: setupDurationMs + (prewarmDurationMs ?? 0),
+            hostSetupDurationMs: setupDurationMs,
+            prewarmDurationMs,
+            warmTurnDurationMs,
             importDedupRatioPct: null,
             excludedSecretsCount: null,
             conflictDenials: catchAudit?.conflictDenials ?? 0,

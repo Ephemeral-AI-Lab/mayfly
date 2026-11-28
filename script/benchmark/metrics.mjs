@@ -873,6 +873,8 @@ const CSV_COLUMNS = [
   'untrackedArtifacts',
   'peakDiskKb',
   'importDedupRatioPct',
+  'prewarmDurationMs',
+  'warmTurnDurationMs',
   'pauseDurationMs',
   'destroyDurationMs',
 ]
@@ -942,6 +944,8 @@ export function formatTasksCsv(records = [], { runId = '' } = {}) {
       patch?.untrackedArtifactCount ?? '',
       r.peakDiskKb ?? '',
       infra?.importDedupRatioPct ?? '',
+      infra?.prewarmDurationMs ?? '',
+      infra?.warmTurnDurationMs ?? '',
       infra?.pauseDurationMs ?? '',
       infra?.destroyDurationMs ?? '',
     ]

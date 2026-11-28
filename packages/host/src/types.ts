@@ -639,6 +639,7 @@ export interface MayflySandboxStatus {
 
 /** Explicit lifecycle and Import/Export actions supported by `mayflyHost.sandboxAction`. */
 export type MayflySandboxActionKind =
+  | 'prewarm'
   | 'wake'
   | 'pause'
   | 'import-preview'

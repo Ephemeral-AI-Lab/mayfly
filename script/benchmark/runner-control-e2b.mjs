@@ -41,10 +41,12 @@ import {
   REMOTE_POLYGLOT_JS_DEPS_DIR,
   ROOT,
   auditSessionTraces,
+  buildScenario6WarmFollowUpPrompt,
   collectSecrets,
   computeSandboxTimeoutSec,
   createE2bDriver,
   installPolyglotJsDepsInSandbox,
+  installTerminalBenchVerifierInSandbox,
   redactObject,
   redactText,
   resolveTaskTimeoutMs,
@@ -756,6 +758,8 @@ async function applyOfficialTestsAndVerifyInSandbox({
   }
 
   // Copy held-out test directory when materialized provides one (e.g. Terminal-Bench tests/).
+  // Unpack outside remoteWorkDir when hiddenTestsTargetRel !== '.' so anti-cheat checks on /app stay clean.
+  const slug = sanitizeTaskSlug(task.id)
   const hiddenTestsDir = materialized.hiddenTestsDir
     ?? materialized.metadata?.hiddenTestsDir
     ?? materialized.metadata?.testsDir
@@ -767,7 +771,7 @@ async function applyOfficialTestsAndVerifyInSandbox({
   if (typeof hiddenTestsDir === 'string' && hiddenTestsDir.length > 0 && existsSync(hiddenTestsDir)) {
     const targetPath = hiddenTestsTargetRel === '.'
       ? remoteWorkDir
-      : `${remoteWorkDir}/${hiddenTestsTargetRel.replace(/^\/+/u, '')}`
+      : `/tmp/bench-hidden-tests-${slug}`
     await uploadDirectoryToSandbox({
       driver,
       instance,
@@ -779,7 +783,7 @@ async function applyOfficialTestsAndVerifyInSandbox({
     await execChecked(
       driver,
       instance,
-      `rm -rf /tests && ln -sfn "${targetPath}" /tests && chmod +x "${targetPath}"/*.sh 2>/dev/null || true`,
+      `rm -rf /tests /output /logs && ln -sfn "${targetPath}" /tests && chmod +x "${targetPath}"/*.sh 2>/dev/null || true`,
       { timeoutMs: 30_000 },
       secrets,
     )
@@ -797,7 +801,7 @@ async function applyOfficialTestsAndVerifyInSandbox({
   } finally {
     if (linkedGlobalTests) {
       await driver.exec(instance, {
-        command: 'rm -rf /tests /app /output /logs/verifier',
+        command: `rm -rf /tests /app /output /logs "/tmp/bench-hidden-tests-${slug}"`,
         timeoutMs: 15_000,
       }).catch(() => undefined)
     }
@@ -825,7 +829,7 @@ async function applyOfficialTestsAndVerifyInSandbox({
  */
 export async function runControlTrack({
   tasks,
-  scenarios = ['1', '2', '3', '4', '5'],
+  scenarios = ['1', '2', '3', '4', '5', '6'],
   e2bConfig,
   profile = DEFAULT_PROFILE,
   cacheDir = CACHE_DIR,
@@ -886,7 +890,19 @@ export async function runControlTrack({
     const jsDepsSetupMs = tasks.some(t => t.suite === 'polyglot' && t.language === 'javascript')
       ? Math.round(performance.now() - jsDepsStart)
       : 0
-    const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs + jsDepsSetupMs
+    const tbenchDepsStart = performance.now()
+    if (tasks.some(t => t.suite === 'terminal-bench')) {
+      await installTerminalBenchVerifierInSandbox({
+        driver,
+        instance: controlSandbox,
+        cacheDir,
+        secrets,
+      })
+    }
+    const tbenchDepsSetupMs = tasks.some(t => t.suite === 'terminal-bench')
+      ? Math.round(performance.now() - tbenchDepsStart)
+      : 0
+    const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs + jsDepsSetupMs + tbenchDepsSetupMs
 
     for (const task of tasks) {
       const { slug, parentRel, workRel } = resolveTaskWorkspaceSubpath(task)
@@ -897,10 +913,17 @@ export async function runControlTrack({
       const taskTimeoutMs = resolveTaskTimeoutMs(task, { timeoutMs, timeoutOverrideMs }, DEFAULT_TASK_TIMEOUT_MS)
       const taskScenarios = Array.isArray(task.scenarios) ? task.scenarios.map(String) : ['1']
       const scenario4Enabled = taskScenarios.includes('4') && selectedScenarioSet.has('4')
+      const scenario6Enabled = taskScenarios.includes('6') && selectedScenarioSet.has('6')
+      const activeControlScenarios = [
+        '1',
+        ...(scenario4Enabled ? ['4'] : []),
+        ...(scenario6Enabled ? ['6'] : []),
+      ]
 
       let taskRecord
       let devDurationMs = 0
-      let parsedEvents = []
+      let warmTurnDurationMs = null
+      let headlessTurns = []
       let capturedSessionId = null
       let fullGitDiff = ''
       let verifyResult = null
@@ -970,15 +993,66 @@ export async function runControlTrack({
           cwd: remoteWorkDir,
           timeoutMs: taskTimeoutMs + 30_000,
         })
-        devDurationMs = Math.round(performance.now() - devStart)
+        const turn1DurationMs = Math.round(performance.now() - devStart)
+        devDurationMs = turn1DurationMs
         const parsed = parseHeadlessJsonlOutput(headlessExec.stdout, secrets)
-        parsedEvents = parsed.events
+        headlessTurns = [{ label: 'main', events: parsed.events }]
         capturedSessionId = parsed.sessionId
+
+        let fallbackToolCalls = parsed.toolCalls
+        let fallbackToolErrors = parsed.toolErrors
+        const fallbackToolCounts = { ...parsed.toolCounts }
+        let s6Stdout = ''
+        let s6Stderr = ''
+
+        if (scenario6Enabled && capturedSessionId && parsed.doneOk && !headlessExec.timedOut) {
+          const s6PromptText = buildScenario6WarmFollowUpPrompt({ mode: 'control' })
+          const remoteS6PromptFile = `/tmp/bench-prompt-s6-${slug}.txt`
+          await driver.uploadBytes(controlSandbox, remoteS6PromptFile, Buffer.from(s6PromptText, 'utf8'))
+          const s6TimeoutMs = Math.min(taskTimeoutMs, 180_000)
+          const s6Start = performance.now()
+          const s6Cmd = [
+            `export PATH="${dirname(setupInfo.nodeBin)}:$PATH"`,
+            `export DSH_HOME="${REMOTE_DSH_HOME}"`,
+            `export MAYFLY_DSH_STARTUP_URL="$(cat ${REMOTE_DSH_HOME}/startup.url)"`,
+            'unset E2B_API_KEY',
+            `"${setupInfo.nodeBin}" "${setupInfo.mayflyBin}" \\`,
+            '  --headless \\',
+            `  --resume "${capturedSessionId}" \\`,
+            '  --auto-approve \\',
+            '  --questions recommended \\',
+            '  --output-format jsonl \\',
+            `  --timeout ${String(s6TimeoutMs)} \\`,
+            `  --cwd "${remoteWorkDir}" \\`,
+            `  < "${remoteS6PromptFile}"`,
+          ].join('\n')
+          const s6Exec = await driver.exec(controlSandbox, {
+            command: s6Cmd,
+            cwd: remoteWorkDir,
+            timeoutMs: s6TimeoutMs + 30_000,
+          })
+          warmTurnDurationMs = Math.round(performance.now() - s6Start)
+          devDurationMs += warmTurnDurationMs
+          s6Stdout = s6Exec.stdout
+          s6Stderr = s6Exec.stderr
+          const parsedS6 = parseHeadlessJsonlOutput(s6Exec.stdout, secrets)
+          headlessTurns.push({ label: 's6-warm-turn', events: parsedS6.events })
+          fallbackToolCalls += parsedS6.toolCalls
+          fallbackToolErrors += parsedS6.toolErrors
+          for (const [k, v] of Object.entries(parsedS6.toolCounts)) {
+            fallbackToolCounts[k] = (fallbackToolCounts[k] ?? 0) + v
+          }
+        }
 
         // Secret leak check across raw stdout/stderr.
         const apiKey = e2bConfig?.apiKey ?? ''
         const secretLeakDetected = apiKey.length > 0
-          && (headlessExec.stdout.includes(apiKey) || headlessExec.stderr.includes(apiKey))
+          && (
+            headlessExec.stdout.includes(apiKey)
+            || headlessExec.stderr.includes(apiKey)
+            || s6Stdout.includes(apiKey)
+            || s6Stderr.includes(apiKey)
+          )
 
         // Measure peak disk usage (KB) inside the Control sandbox workspace.
         const diskProbe = await driver.exec(controlSandbox, {
@@ -1021,9 +1095,9 @@ export async function runControlTrack({
           })
           : null
         const useTraceAudit = Boolean(traceAudit && traceAudit.traceCount > 0)
-        const effectiveToolCalls = useTraceAudit ? traceAudit.totalToolCalls : parsed.toolCalls
-        const effectiveToolErrors = useTraceAudit ? traceAudit.toolErrorCount : parsed.toolErrors
-        const effectiveToolCounts = useTraceAudit ? traceAudit.toolCounts : parsed.toolCounts
+        const effectiveToolCalls = useTraceAudit ? traceAudit.totalToolCalls : fallbackToolCalls
+        const effectiveToolErrors = useTraceAudit ? traceAudit.toolErrorCount : fallbackToolErrors
+        const effectiveToolCounts = useTraceAudit ? traceAudit.toolCounts : fallbackToolCounts
         const effectiveSecretLeak = secretLeakDetected || Boolean(traceAudit?.secretLeakDetected)
         const patchStats = computePatchStats(fullGitDiff, gitStatusShort)
 
@@ -1048,7 +1122,7 @@ export async function runControlTrack({
           passed: taskPassed,
           devDurationMs,
           verifyDurationMs: verifyResult.verifyDurationMs,
-          headlessTurns: [{ label: 'main', events: parsedEvents }],
+          headlessTurns,
           sessionsDir: downloadedSessionsDir,
           sessionIds: capturedSessionId ? [capturedSessionId] : [],
           startedAtMs: 0,
@@ -1071,7 +1145,7 @@ export async function runControlTrack({
           suite: task.suite,
           language: task.language,
           title: task.title,
-          scenarios: scenario4Enabled ? ['1', '4'] : ['1'],
+          scenarios: activeControlScenarios,
           passed: taskPassed,
           setupDurationMs: totalSetupDurationMs,
           devDurationMs,
@@ -1099,6 +1173,9 @@ export async function runControlTrack({
             bundleBytes: setupInfo.bundleBytes,
             bundleCached: setupInfo.bundleCached,
             jsDepsSetupMs,
+            tbenchDepsSetupMs,
+            turn1DurationMs,
+            warmTurnDurationMs,
           },
           traceAudit: traceAudit ? redactObject(traceAudit, secrets) : null,
           trajectoryDir: trajectory?.traceDir ?? null,
@@ -1146,7 +1223,7 @@ export async function runControlTrack({
           passed: false,
           devDurationMs,
           verifyDurationMs: verifyResult?.verifyDurationMs ?? 0,
-          headlessTurns: [{ label: 'main', events: parsedEvents }],
+          headlessTurns,
           sessionsDir: downloadedSessionsDir,
           sessionIds: capturedSessionId ? [capturedSessionId] : [],
           startedAtMs: 0,
@@ -1171,7 +1248,7 @@ export async function runControlTrack({
           suite: task.suite,
           language: task.language,
           title: task.title,
-          scenarios: scenario4Enabled ? ['1', '4'] : ['1'],
+          scenarios: activeControlScenarios,
           passed: false,
           setupDurationMs: totalSetupDurationMs,
           devDurationMs,
@@ -1198,6 +1275,8 @@ export async function runControlTrack({
             bundleBytes: setupInfo?.bundleBytes ?? 0,
             bundleCached: Boolean(setupInfo?.bundleCached),
             jsDepsSetupMs,
+            tbenchDepsSetupMs,
+            warmTurnDurationMs,
           },
           traceAudit: catchAudit ? redactObject(catchAudit, secrets) : null,
           trajectoryDir: trajectory?.traceDir ?? null,
@@ -1219,7 +1298,7 @@ export async function runControlTrack({
         rmSync(localStageDir, { recursive: true, force: true })
         rmSync(localSessionsDir, { recursive: true, force: true })
         await driver.exec(controlSandbox, {
-          command: `rm -rf "${remoteParentDir}" "/tmp/bench-prompt-${slug}.txt"`,
+          command: `rm -rf "${remoteParentDir}" "/tmp/bench-prompt-${slug}.txt" "/tmp/bench-prompt-s6-${slug}.txt"`,
           timeoutMs: 30_000,
         }).catch(() => undefined)
       }

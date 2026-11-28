@@ -27,7 +27,7 @@ import {
   resolveTaskTimeoutMs,
   resolveTaskWorkspaceSubpath,
 } from '../benchmark/common.mjs'
-import { loadManifest } from '../benchmark/fetch-datasets.mjs'
+import { loadManifest, materializeTaskWorkspace } from '../benchmark/fetch-datasets.mjs'
 import {
   classifyTaskFailure,
   computePassAtK,
@@ -64,6 +64,7 @@ import {
   evaluateScenario3Gates,
   evaluateScenario4Gates,
   evaluateScenario5Gates,
+  evaluateScenario6Gates,
   extractAuditSignals,
   mapScenarioGatesToCanonicalHardGates,
   parseLayerFsWorkspaceProbeOutput,
@@ -89,7 +90,7 @@ test('manifest loads cleanly and satisfies official benchmark schema', async () 
   assert.equal(bySuite.polyglot, 8, 'expected 8 Aider Polyglot tasks')
   assert.equal(bySuite.swebench, 4, 'expected 4 SWE-bench Verified tasks')
   assert.equal(bySuite['terminal-bench'], 2, 'expected 2 Terminal-Bench tasks')
-  for (const scenario of ['1', '2', '3', '4', '5']) {
+  for (const scenario of ['1', '2', '3', '4', '5', '6']) {
     assert.ok(coveredScenarios.has(scenario), `manifest must cover Scenario ${scenario}`)
   }
 })
@@ -131,7 +132,7 @@ test('parseBenchmarkArgs parses defaults and explicit flags cleanly', () => {
   const defaults = parseBenchmarkArgs([])
   assert.equal(defaults.track, 'both')
   assert.deepEqual(defaults.suites, ['polyglot', 'swebench', 'terminal-bench'])
-  assert.deepEqual(defaults.scenarios, ['1', '2', '3', '4', '5'])
+  assert.deepEqual(defaults.scenarios, ['1', '2', '3', '4', '5', '6'])
   assert.equal(defaults.dryRun, false)
   assert.equal(defaults.fetchOnly, false)
   assert.equal(defaults.keepSandboxes, false)
@@ -536,13 +537,28 @@ test('Scenario 1~5 gate evaluators pass on valid evidence and fail closed on vio
     sandboxJsonPreservedAfterDestroy: false,
   })
   assert.ok(s5Bad.every(g => !g.passed))
+
+  const s6Ok = evaluateScenario6Gates({
+    warmTurnOk: true,
+    sandboxIdBefore: 'sbx-123',
+    sandboxIdAfter: 'sbx-123',
+    dedupImportOk: true,
+  })
+  assert.ok(s6Ok.every(g => g.passed))
+  const s6Bad = evaluateScenario6Gates({
+    warmTurnOk: true,
+    sandboxIdBefore: 'sbx-123',
+    sandboxIdAfter: 'sbx-456',
+    dedupImportOk: false,
+  })
+  assert.ok(s6Bad.every(g => !g.passed))
 })
 
 // ---------------------------------------------------------------------------
-// 7. Report Markdown / JSON generation (Track A vs Track B & S2~S5 gates)
+// 7. Report Markdown / JSON generation (Track A vs Track B & S2~S6 gates)
 // ---------------------------------------------------------------------------
 
-test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics and S2~S5 gates', async t => {
+test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics and S2~S6 gates', async t => {
   const tmpArtifacts = mkdtempSync(join(tmpdir(), 'mayfly-bench-report-test-'))
   t.after(() => rmSync(tmpArtifacts, { recursive: true, force: true }))
 
@@ -591,8 +607,14 @@ test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics 
     stateJsonDeletedAfterDestroy: true,
     sandboxJsonPreservedAfterDestroy: true,
   })
+  const s6Gates = evaluateScenario6Gates({
+    warmTurnOk: true,
+    sandboxIdBefore: 'sbx-1',
+    sandboxIdAfter: 'sbx-1',
+    dedupImportOk: true,
+  })
 
-  const hardGates = mapScenarioGatesToCanonicalHardGates({ s2Gates, s3Gates, s4Gates, s5Gates })
+  const hardGates = mapScenarioGatesToCanonicalHardGates({ s2Gates, s3Gates, s4Gates, s5Gates, s6Gates })
   const secretLeakCanary = 'e2b_canary_secret_never_in_report'
 
   const sampleResults = {
@@ -603,7 +625,7 @@ test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics 
         suite: 'polyglot',
         language: 'python',
         title: 'Python Affine Cipher',
-        scenarios: ['1'],
+        scenarios: ['1', '6'],
         passed: true,
         setupDurationMs: 12_000,
         devDurationMs: 18_000,
@@ -611,6 +633,7 @@ test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics 
         toolCalls: 8,
         toolErrors: 1,
         peakDiskKb: 4096,
+        infraMetrics: { warmTurnDurationMs: 5_200 },
         note: `redaction probe ${secretLeakCanary}`,
       },
     ],
@@ -621,7 +644,7 @@ test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics 
         suite: 'polyglot',
         language: 'python',
         title: 'Python Affine Cipher',
-        scenarios: ['1', '2', '3', '4', '5'],
+        scenarios: ['1', '2', '3', '4', '5', '6'],
         passed: true,
         allGatesPassed: true,
         setupDurationMs: 4_000,
@@ -630,7 +653,8 @@ test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics 
         toolCalls: 10,
         toolErrors: 0,
         peakDiskKb: 2048,
-        scenarioGates: { s2: s2Gates, s3: s3Gates, s4: s4Gates, s5: s5Gates },
+        infraMetrics: { prewarmDurationMs: 48_000, warmTurnDurationMs: 6_100 },
+        scenarioGates: { s2: s2Gates, s3: s3Gates, s4: s4Gates, s5: s5Gates, s6: s6Gates },
         hardGates,
       },
     ],
@@ -646,7 +670,7 @@ test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics 
       protectedSandboxId: PROTECTED_SANDBOX_ID,
       track: 'both',
       suites: ['polyglot'],
-      scenarios: ['1', '2', '3', '4', '5'],
+      scenarios: ['1', '2', '3', '4', '5', '6'],
       cleanup: {
         skipped: false,
         protectedIntact: true,
@@ -671,12 +695,13 @@ test('generateBenchmarkReport writes Markdown and JSON reports with A/B metrics 
   assert.ok(md.includes('polyglot-py-affine-cipher'), 'report.md must include per-task results')
   assert.ok(md.includes('Track A — Control'), 'report.md must include Track A comparison')
   assert.ok(md.includes('Track B — Experimental'), 'report.md must include Track B comparison')
-  assert.ok(md.includes('Scenario 2~5 Hard Gate Audit'), 'report.md must include S2~S5 Hard Gate Audit')
+  assert.ok(md.includes('S6 Warm Follow-Up Turn (Avg)'), 'report.md must include S6 warm turn comparison')
+  assert.ok(md.includes('Scenario 2~6 Hard Gate Audit'), 'report.md must include S2~S6 Hard Gate Audit')
   assert.equal(reportOut.summary.tracks.control.passed, 1)
   assert.equal(reportOut.summary.tracks.cloud.passed, 1)
-  assert.equal(reportOut.summary.hardGatesPassed, 10, 'all 10 canonical hard gates (S2~S5 + Safety) should PASS')
+  assert.equal(reportOut.summary.hardGatesPassed, 11, 'all 11 canonical hard gates (S2~S6 + Safety) should PASS')
   assert.equal(reportOut.summary.hardGatesFailed, 0)
-  assert.equal(json.summary.hardGatesPassed, 10)
+  assert.equal(json.summary.hardGatesPassed, 11)
 })
 
 // ---------------------------------------------------------------------------
@@ -1501,4 +1526,60 @@ test('buildFailedScenario3Gates fails closed on S3 stress errors while preservin
   const cloudS4 = buildScenario4Prompt({ task: { id: 't4', title: 'T4' }, basePrompt: 'Solve', mode: 'cloud' })
   assert.ok(ctrlS4.includes('<=5 tool calls'))
   assert.ok(cloudS4.includes('<=5 tool calls'))
+})
+
+test('materializeTaskWorkspace strips ephemeral agent-deps pyproject.toml when Dockerfile deletes /opt/agent-deps', async t => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'mayfly-bench-tbench-mat-'))
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }))
+
+  const cacheDir = join(tmpRoot, 'cache')
+  const destStrip = join(tmpRoot, 'dest-strip')
+  const destKeep = join(tmpRoot, 'dest-keep')
+
+  const taskStripDir = join(cacheDir, 'terminal-bench', 'tasks/session-window-debug')
+  mkdirSync(join(taskStripDir, 'environment'), { recursive: true })
+  mkdirSync(join(taskStripDir, 'tests'), { recursive: true })
+  writeFileSync(join(taskStripDir, 'instruction.md'), 'Debug session window bug.', 'utf8')
+  writeFileSync(
+    join(taskStripDir, 'environment', 'Dockerfile'),
+    'FROM python:3.11\nCOPY pyproject.toml /opt/agent-deps/pyproject.toml\nRUN rm -rf /opt/agent-deps\n',
+    'utf8',
+  )
+  writeFileSync(join(taskStripDir, 'environment', 'pyproject.toml'), '[project]\nname = "agent-deps"\n', 'utf8')
+  writeFileSync(join(taskStripDir, 'environment', 'uv.lock'), 'version = 1\n', 'utf8')
+  writeFileSync(join(taskStripDir, 'environment', 'pipeline.py'), 'def run(): pass\n', 'utf8')
+
+  await materializeTaskWorkspace({
+    task: {
+      id: 'tbench-strip',
+      suite: 'terminal-bench',
+      taskDir: 'tasks/session-window-debug',
+      promptTemplate: '{{INSTRUCTIONS}}',
+      verifyCommand: 'pytest',
+    },
+    cacheDir,
+    destDir: destStrip,
+  })
+  assert.equal(existsSync(join(destStrip, 'pyproject.toml')), false)
+  assert.equal(existsSync(join(destStrip, 'uv.lock')), false)
+  assert.equal(existsSync(join(destStrip, 'pipeline.py')), true)
+
+  const taskKeepDir = join(cacheDir, 'terminal-bench', 'tasks/cargo-flight-dispatch')
+  mkdirSync(join(taskKeepDir, 'environment'), { recursive: true })
+  writeFileSync(join(taskKeepDir, 'instruction.md'), 'Dispatch flights.', 'utf8')
+  writeFileSync(join(taskKeepDir, 'environment', 'Dockerfile'), 'FROM python:3.11\nWORKDIR /app\n', 'utf8')
+  writeFileSync(join(taskKeepDir, 'environment', 'pyproject.toml'), '[project]\nname = "dispatch"\n', 'utf8')
+
+  await materializeTaskWorkspace({
+    task: {
+      id: 'tbench-keep',
+      suite: 'terminal-bench',
+      taskDir: 'tasks/cargo-flight-dispatch',
+      promptTemplate: '{{INSTRUCTIONS}}',
+      verifyCommand: 'pytest',
+    },
+    cacheDir,
+    destDir: destKeep,
+  })
+  assert.equal(existsSync(join(destKeep, 'pyproject.toml')), true)
 })

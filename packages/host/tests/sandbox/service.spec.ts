@@ -3544,6 +3544,7 @@ describe('MayflySandboxService', () => {
     svc.handleSessionEvent('sess-wave2', { type: 'approval/asked', requestId: 'r-a' })
     svc.handleSessionEvent('sess-wave2-b', { type: 'approval/asked', requestId: 'r-b' })
     await svc.unbindSession('sess-wave2-b')
+    svc.handleSessionEvent('sess-wave2', { type: 'approval/decided', requestId: 'r-a' })
 
     // Non-Error string throw in performAction maps to redacted RemoteError
     const strThrowDriver: SandboxDriver = {
@@ -3573,6 +3574,24 @@ describe('MayflySandboxService', () => {
     const diffIdx = actionLog.indexOf('branchDiff')
     expect(subCommitIdx).toBeGreaterThanOrEqual(0)
     expect(diffIdx).toBeGreaterThan(subCommitIdx)
+    await bound.subagents.releaseSubagent('sub-race')
+
+    // Turn-start auto-prewarm: no-op when unconfigured & cold; wakes when workspaceConfig/sandboxId present; explicit prewarm action works!
+    const uncfgRoot = await makeTempDir()
+    svc.bindSession({ sessionId: 'sess-uncfg', hostRoot: uncfgRoot, driver: residentDriver })
+    svc.handleSessionEvent('sess-uncfg', { type: 'turn/start' })
+    expect(svc.getStatus('sess-uncfg').state).toBe('cold')
+    await svc.unbindSession('sess-uncfg')
+
+    await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'pause' }, sig)
+    expect(svc.getStatus('sess-wave2').state).toBe('paused')
+    svc.handleSessionEvent('sess-wave2', { type: 'turn/start' })
+    await expect.poll(() => svc.getStatus('sess-wave2').state).toBe('running')
+
+    await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'pause' }, sig)
+    const prewarmRes = await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'prewarm' }, sig)
+    expect(prewarmRes.action).toBe('prewarm')
+    await expect.poll(() => svc.getStatus('sess-wave2').state).toBe('running')
 
     // Pause closes resident session cleanly BEFORE VM freeze; next wake respawns cleanly; destroy & dispose also close!
     const closedBeforePause = residentSessionsClosed

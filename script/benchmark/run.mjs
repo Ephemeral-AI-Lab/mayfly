@@ -30,7 +30,7 @@ import { runMayflyCloudTrack } from './runner-mayfly-cloud.mjs'
 
 const VALID_TRACKS = new Set(['control', 'cloud', 'both'])
 const VALID_SUITES = ['polyglot', 'swebench', 'terminal-bench']
-const VALID_SCENARIOS = ['1', '2', '3', '4', '5']
+const VALID_SCENARIOS = ['1', '2', '3', '4', '5', '6']
 const DEFAULT_TIMEOUT_MS = 300_000
 
 const HELP_TEXT = `Mayfly A/B Cloud Sandbox Real-Benchmark Harness
@@ -42,7 +42,7 @@ Options:
   --track <control|cloud|both>              Tracks to run (default: both)
   --suite <polyglot|swebench|terminal-bench|all>
                                             Comma-separated suite filter or "all" (default: all)
-  --scenario <1,2,3,4,5|all>                Comma-separated scenario filter or "all" (default: all)
+  --scenario <1,2,3,4,5,6|all>              Comma-separated scenario filter or "all" (default: all)
   --tasks <id1,id2,...>                     Optional comma-separated task ID subset
   --fetch-only                              Download/cache official datasets and exit 0
   --dry-run                                 Validate manifest, print plan & check E2B health (no sandboxes/LLMs)
@@ -82,7 +82,7 @@ function normalizeScenarios(raw) {
   const parts = parseCsvList(token, '--scenario').map(p => p.replace(/^(?:scenario-|s)/u, ''))
   for (const part of parts) {
     if (!VALID_SCENARIOS.includes(part)) {
-      throw new Error(`Invalid --scenario value "${part}"; expected 1, 2, 3, 4, 5, or all`)
+      throw new Error(`Invalid --scenario value "${part}"; expected 1, 2, 3, 4, 5, 6, or all`)
     }
   }
   return [...new Set(parts)]

@@ -994,6 +994,112 @@ export async function installPolyglotJsDepsInSandbox({
   return { remoteDir: REMOTE_POLYGLOT_JS_DEPS_DIR, cached, bytes: bytes.byteLength }
 }
 
+export const TBENCH_VERIFIER_TARBALL_NAME = 'tbench-verifier-deps-v1.tar.gz'
+
+/**
+ * Build and cache an offline `.tar.gz` containing pure-Python wheels required by
+ * Terminal-Bench 2.0 verifiers (`harbor-rewardkit==0.2.4` with a stdlib-only
+ * `rewardkit/__init__.py` shim so `litellm`/Python 3.12 `typing.override` are not
+ * needed, plus `pytest-json-ctrf==0.5.2` for `pytest --ctrf`).
+ */
+export function ensureTerminalBenchVerifierTarball({
+  cacheDir = CACHE_DIR,
+} = {}) {
+  mkdirSync(cacheDir, { recursive: true })
+  const tarballPath = join(cacheDir, TBENCH_VERIFIER_TARBALL_NAME)
+  if (existsSync(tarballPath) && statSync(tarballPath).size > 0) {
+    return { tarballPath, cached: true }
+  }
+
+  const stageDir = mkdtempSync(join(tmpdir(), 'mayfly-tbench-whl-'))
+  try {
+    const pyScript = [
+      'import json, os, sys, tarfile, urllib.request, zipfile',
+      'stage_dir, out_tar = sys.argv[1], sys.argv[2]',
+      'site_dir = os.path.join(stage_dir, "site")',
+      'os.makedirs(site_dir, exist_ok=True)',
+      'pkgs = [("harbor-rewardkit", "0.2.4"), ("pytest-json-ctrf", "0.5.2")]',
+      'for name, ver in pkgs:',
+      '    meta_url = f"https://pypi.org/pypi/{name}/{ver}/json"',
+      '    with urllib.request.urlopen(meta_url, timeout=60) as resp:',
+      '        meta = json.loads(resp.read().decode("utf-8"))',
+      '    wheels = [u["url"] for u in meta.get("urls", []) if u.get("packagetype") == "bdist_wheel"]',
+      '    if not wheels:',
+      '        raise RuntimeError(f"No wheel found on PyPI for {name}=={ver}")',
+      '    whl_path = os.path.join(stage_dir, f"{name}-{ver}.whl")',
+      '    urllib.request.urlretrieve(wheels[0], whl_path)',
+      '    with zipfile.ZipFile(whl_path, "r") as zf:',
+      '        zf.extractall(site_dir)',
+      'rk_init = os.path.join(site_dir, "rewardkit", "__init__.py")',
+      'shim = """import typing as _typing\\nif not hasattr(_typing, "override"):\\n    _typing.override = lambda fn: fn\\nfrom rewardkit.sandbox import Worker, WorkerError, WorkerResult, WorkerSetupError\\n\\nclass Reward:\\n    pass\\n\\n__all__ = ["Reward", "Worker", "WorkerError", "WorkerResult", "WorkerSetupError"]\\n"""',
+      'with open(rk_init, "w", encoding="utf-8") as fh:',
+      '    fh.write(shim)',
+      'tmp_tar = out_tar + f".tmp-{os.getpid()}"',
+      'with tarfile.open(tmp_tar, "w:gz") as tf:',
+      '    for entry in os.listdir(site_dir):',
+      '        tf.add(os.path.join(site_dir, entry), arcname=entry)',
+      'os.replace(tmp_tar, out_tar)',
+    ].join('\n')
+
+    execFileSync('python3', ['-c', pyScript, stageDir, tarballPath], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 180_000,
+    })
+    return { tarballPath, cached: false }
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Upload and unpack cached offline Terminal-Bench verifier wheels (`rewardkit` +
+ * `pytest-json-ctrf`) into Python `purelib` inside an isolated E2B sandbox.
+ */
+export async function installTerminalBenchVerifierInSandbox({
+  driver,
+  instance,
+  cacheDir = CACHE_DIR,
+  secrets = [],
+} = {}) {
+  const { tarballPath, cached } = ensureTerminalBenchVerifierTarball({ cacheDir })
+  const bytes = readFileSync(tarballPath)
+  const remoteTar = '/tmp/mayfly-tbench-verifier-deps.tar.gz'
+  await driver.uploadBytes(instance, remoteTar, bytes)
+  const res = await driver.exec(instance, {
+    command: [
+      'PURELIB="$(python3 -c \'import sysconfig; print(sysconfig.get_paths()["purelib"])\')"',
+      'mkdir -p "$PURELIB"',
+      `tar --no-same-owner -xzf "${remoteTar}" -C "$PURELIB" && rm -f "${remoteTar}"`,
+      'python3 -c "from rewardkit import Worker, WorkerError, Reward, WorkerSetupError"',
+      'pytest --help 2>/dev/null | grep -q -- "--ctrf"',
+    ].join('\n'),
+    timeoutMs: 60_000,
+  })
+  if (res.exitCode !== 0 || res.timedOut) {
+    throw new Error(
+      `Failed installing offline Terminal-Bench verifier deps in sandbox: ${redactText(`${res.stdout}\n${res.stderr}`.slice(-1000), secrets)}`,
+    )
+  }
+  return { cached, bytes: bytes.byteLength }
+}
+
+/**
+ * Build the Scenario 6 ("Warm-Workspace Reuse / Multi-Turn Iteration") follow-up
+ * prompt used symmetrically on Track A (`mode: 'control'`) and Track B (`mode: 'cloud'`).
+ */
+export function buildScenario6WarmFollowUpPrompt({ mode = 'cloud' } = {}) {
+  if (mode === 'control') {
+    return [
+      'Iterative Follow-Up (Scenario 6 — Warm Workspace Reuse):',
+      'Without breaking any existing tests, inspect your current solution in this warm workspace, run the test suite once to verify edge cases pass cleanly, and reply in 2 concise sentences explaining how boundary inputs are handled. Do not leave temporary files behind.',
+    ].join('\n')
+  }
+  return [
+    'Iterative Follow-Up (Scenario 6 — Warm Workspace Reuse):',
+    'Reusing your already-warm cloud sandbox workspace on the same sandboxId and working branch, call `sandbox_import` once to verify incremental hash deduplication (`unchangedCount > 0` or `fileCount === 0`), run the test suite once inside the cloud sandbox to confirm edge cases pass cleanly, and reply in 2 concise sentences explaining how boundary inputs are handled. Do not leave temporary files behind.',
+  ].join('\n')
+}
+
 async function waitForHostClientConnection(client, signal) {
   let check
   const ready = new Promise((resolveReady, rejectReady) => {
@@ -1105,6 +1211,73 @@ export async function callHostSandboxAction({
     const error = new Error(redactText(`mayflyHost.sandboxAction(${String(action)}) failed (${String(code)}): ${String(message)}`, effectiveSecrets))
     error.code = code
     throw error
+  } finally {
+    clearTimeout(timer)
+    await client.detach().catch(() => {})
+  }
+}
+
+/**
+ * Create a `mayfly-cloud` session on `cwd` and synchronously wake its workspace
+ * sandbox (`action: 'wake'`) BEFORE task coding begins so cold-boot latency is
+ * measured transparently in `prewarmDurationMs` / `setupDurationMs` rather than
+ * confounding warm coding `devDurationMs`.
+ */
+export async function prewarmWorkspaceSandboxViaHost({
+  startupUrl,
+  cwd,
+  preset = 'mayfly-cloud',
+  timeoutMs = 180_000,
+  secrets = [],
+} = {}) {
+  const effectiveSecrets = collectSecrets(startupUrl, secrets)
+  const clientEntry = resolve(ROOT, 'packages/mayfly/lib/client.js')
+  const remoteEntry = resolve(ROOT, 'packages/host/lib/typert.remote-client.js')
+  if (!existsSync(clientEntry)) {
+    throw new Error(`Built client library not found at ${clientEntry}; run pnpm run build first`)
+  }
+  if (!existsSync(remoteEntry)) {
+    throw new Error(`Built host remote artifact not found at ${remoteEntry}; run pnpm run build first`)
+  }
+
+  const startedAt = performance.now()
+  const { createHostClient, HostKey } = await import(pathToFileURL(clientEntry).href)
+  const { TYPERT_REMOTE } = await import(pathToFileURL(remoteEntry).href)
+  const client = await createHostClient({
+    key: HostKey(`bench-prewarm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`),
+    startupUrl,
+    mayflyHost: TYPERT_REMOTE,
+  })
+
+  const controller = new AbortController()
+  const timer = setTimeout(
+    () => controller.abort(new Error(`Host prewarm timed out after ${String(timeoutMs)}ms`)),
+    timeoutMs,
+  )
+
+  try {
+    await waitForHostClientConnection(client, controller.signal)
+    await client.sessions.refresh()
+    const sessionId = await client.sessions.create({
+      cwd,
+      ...(preset ? { agentPreset: preset } : {}),
+    })
+    const result = await client.remote.mayflyHost.sandboxAction(
+      { sessionId, action: 'wake' },
+      controller.signal,
+    )
+    if (result?.ok !== true) {
+      const code = result?.error?.code ?? 'unknown'
+      const message = result?.error?.message ?? 'Prewarm wake failed'
+      throw new Error(redactText(`mayflyHost.sandboxAction(wake) failed (${String(code)}): ${String(message)}`, effectiveSecrets))
+    }
+    const status = redactObject(result.value?.status ?? null, effectiveSecrets)
+    return {
+      sessionId: String(sessionId),
+      sandboxId: typeof status?.sandboxId === 'string' && status.sandboxId.length > 0 ? status.sandboxId : null,
+      status,
+      prewarmDurationMs: Math.round(performance.now() - startedAt),
+    }
   } finally {
     clearTimeout(timer)
     await client.detach().catch(() => {})
