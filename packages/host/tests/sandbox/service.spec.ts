@@ -3454,13 +3454,13 @@ describe('MayflySandboxService', () => {
     await expect(ctrl.applyExport(binding, { includeDiff: false }, sig))
       .rejects.toMatchObject({ code: 'SANDBOX_CONFLICT' })
 
-    // Exporting binary files from immutable 'main' (< 4 files: 2 binary files) forks ephemeral __mf_ro_main-*, tars, downloads, unmounts & deletes temp branch!
+    // Exporting binary files from immutable 'main' (< 4 files: 2 binary files) forks ephemeral mf-ro-main-*, tars, downloads, unmounts & deletes temp branch!
     const mainExportDir = 'from-main'
     const mainExportRes = await ctrl.applyExport(binding, { branch: 'main', targetDir: mainExportDir }, sig)
     expect(mainExportRes.applied).toEqual(['from-main/assets/main-icon.png', 'from-main/assets/main.wasm'])
     expect(mainExportRes.patch).toBe('') // clean export with default includeDiff omits patch!
     expect(new Uint8Array(await readFile(path.join(hostRoot, 'from-main', 'assets', 'main-icon.png')))).toEqual(pngBytes)
-    expect([...branches.keys()].some(b => b.startsWith('__mf_ro_main'))).toBe(false)
+    expect([...branches.keys()].some(b => b.startsWith('mf-ro-main'))).toBe(false)
 
     // Cursor hints on branch_checkout, branch_merge, and branch_publish (published & head_moved)
     const coCreate = await registeredTools.get('branch_checkout')!.execute({ branch: 'feat-cur', create: true }, makeToolRunContext(mainAgent))

@@ -672,6 +672,7 @@ describe('LayerFsBridge', () => {
         '  sandbox: { async create() {} },',
         '  branch: {',
         '    async fork(_ref, name, from) {',
+        '      if (!/^[a-z0-9][a-z0-9-]*$/u.test(name)) { const e = new Error("`" + name + "` is not a valid name"); e.code = "InvalidInput"; throw e; }',
         '      for (const [k, v] of [...branchFiles.entries()]) {',
         '        if (k.startsWith(from + ":")) branchFiles.set(name + ":" + k.slice(from.length + 1), Buffer.from(v));',
         '      }',
@@ -679,7 +680,7 @@ describe('LayerFsBridge', () => {
         '    },',
         '    async delete(_ref, name) { deletedBranches.push(name); },',
         '    async list() {',
-        '      return { items: [{ name: "main", head: "layer-7", isMain: true }, { name: "__mf_ro_leak", head: "x" }, { name: "work", head: "c-work" }], has_more: false };',
+        '      return { items: [{ name: "main", head: "layer-7", isMain: true }, { name: "mf-ro-leak", head: "x" }, { name: "work", head: "c-work" }], has_more: false };',
         '    },',
         '    async merge(_ref, into) { return { branch: into, head: "c-m", summary: "ok" }; },',
         '    async publish(_ref, br, opts) {',
@@ -783,7 +784,7 @@ describe('LayerFsBridge', () => {
       expect(execFallbackCalls).toBe(0)
       expect(bridge.hasResidentSession).toBe(true)
 
-      // branchList populates mainHead and filters internal __mf_ro_* branches
+      // branchList populates mainHead and filters internal mf-ro-* branches
       const listed = await boundBridge.branchList(false)
       expect(listed.mainHead).toBe('layer-7')
       expect(listed.branches.map(b => b.name)).toEqual(['main', 'work'])

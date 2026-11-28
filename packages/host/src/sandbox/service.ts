@@ -1636,7 +1636,7 @@ export class MayflySandboxService extends Service {
       }
     }
     if (branch === 'main') {
-      const tempBranch = makeTempTag('__mf_ro_main')
+      const tempBranch = makeTempTag('mf-ro-main')
       await entry.bridge.branchFork(tempBranch, 'main', signal)
       try {
         const mounted = await entry.bridge.workspaceMount(tempBranch, makeTempTag('ws-xfer'), signal)
