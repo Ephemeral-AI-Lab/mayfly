@@ -283,6 +283,44 @@ export function computePatchStats(gitDiff = '', gitStatusShort = '') {
 }
 
 /**
+ * Parse pytest / test-runner summary lines across single or multi-step verification
+ * outputs into granular subtest counts (`passed`, `failed`, `errors`, `total`, `scorePct`).
+ */
+export function parseVerifySubtestStats(outputText) {
+  const text = String(outputText ?? '')
+  if (text.trim().length === 0) return null
+  let passed = 0
+  let failed = 0
+  let errors = 0
+  let matched = false
+
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const line = rawLine.trim()
+    // Match pytest summary lines like "=== 2 failed, 7 passed in 1.72s ===" or "167 passed in 0.77s"
+    if (!/\bin\s+\d+(?:\.\d+)?s\b/u.test(line)) continue
+    if (!/\b(?:passed|failed|error|errors)\b/u.test(line)) continue
+    const pMatch = /(\d+)\s+passed\b/u.exec(line)
+    const fMatch = /(\d+)\s+failed\b/u.exec(line)
+    const eMatch = /(\d+)\s+errors?\b/u.exec(line)
+    if (!pMatch && !fMatch && !eMatch) continue
+    matched = true
+    if (pMatch) passed += Number(pMatch[1])
+    if (fMatch) failed += Number(fMatch[1])
+    if (eMatch) errors += Number(eMatch[1])
+  }
+
+  const total = passed + failed + errors
+  if (!matched || total === 0) return null
+  return {
+    passed,
+    failed,
+    errors,
+    total,
+    scorePct: roundTo((passed / total) * 100, 1),
+  }
+}
+
+/**
  * Classify a task failure into a canonical failure taxonomy bucket, or `null`
  * when both official verification and all scenario hard gates passed.
  */
@@ -408,6 +446,7 @@ export function extractSessionTelemetry(analyzedSessions = [], {
   const byModel = {}
 
   let peakContextTokens = 0
+  let coordinatorPeakContextTokens = 0
   const contextGrowthSlopes = []
   let compactionCount = 0
 
@@ -454,6 +493,23 @@ export function extractSessionTelemetry(analyzedSessions = [], {
   const subagentIntervals = []
   let subagentTotalWallMs = 0
   const subagentBreakdown = []
+  const subagentEditedFilesMap = new Map()
+  let branchMergeCalls = 0
+  let branchMergeClean = 0
+  let branchMergeConflicts = 0
+  let branchDiffCalls = 0
+
+  const normalizeEditedPath = rawPath => {
+    if (typeof rawPath !== 'string') return null
+    const cleaned = rawPath.trim().replaceAll('\\', '/')
+    if (!cleaned || cleaned.startsWith('/tmp/')) return null
+    const stripped = cleaned
+      .replace(/^\/workspace\/bench\/[^/]+\//u, '')
+      .replace(/^\/var\/lib\/layerfs\/[^/]+\/machine\/native\/run\/[^/]+\/workspaces\/[^/]+\//u, '')
+      .replace(/^\/tmp\/mayfly-bench-ws-[^/]+\//u, '')
+      .replace(/^\.\//u, '')
+    return stripped || null
+  }
 
   const ensureToolEntry = name => {
     if (!byTool[name]) {
@@ -559,6 +615,9 @@ export function extractSessionTelemetry(analyzedSessions = [], {
           addTokenUsage(byModel[modelKey], usage)
 
           if (added.contextTokens > peakContextTokens) peakContextTokens = added.contextTokens
+          if (!isSubagent && added.contextTokens > coordinatorPeakContextTokens) {
+            coordinatorPeakContextTokens = added.contextTokens
+          }
           if (sessionFirstContext === null) sessionFirstContext = added.contextTokens
           sessionLastContext = added.contextTokens
           sessionStepCountForSlope += 1
@@ -599,10 +658,25 @@ export function extractSessionTelemetry(analyzedSessions = [], {
 
         if (EDIT_TOOLS.has(name)) {
           sawEditSinceLastTest = true
+          if (isSubagent) {
+            try {
+              const parsedArgs = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : (data.arguments ?? {})
+              const rel = normalizeEditedPath(parsedArgs?.file_path ?? parsedArgs?.path)
+              if (rel) {
+                const editors = subagentEditedFilesMap.get(rel) ?? new Set()
+                editors.add(String(session.sessionId ?? session.label ?? subagentBreakdown.length))
+                subagentEditedFilesMap.set(rel, editors)
+              }
+            } catch {
+              // Ignore malformed JSON arguments.
+            }
+          }
         } else if (name === 'bash' && sawEditSinceLastTest && TEST_OR_BUILD_CMD_RE.test(argsRaw)) {
           editTestCycles += 1
           sawEditSinceLastTest = false
         }
+        if (name === 'branch_merge') branchMergeCalls += 1
+        else if (name === 'branch_diff') branchDiffCalls += 1
       } else if (type === 'tool/result') {
         const msg = data.message ?? {}
         const callId = String(msg.toolCallId ?? msg.source?.callId ?? data.callId ?? '')
@@ -612,6 +686,11 @@ export function extractSessionTelemetry(analyzedSessions = [], {
         const name = info?.name ?? 'unknown'
         const cat = info?.category ?? classifyToolCategory(name)
         const entry = ensureToolEntry(name)
+        if (name === 'branch_merge' && !isError) {
+          const outRaw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '')
+          if (/"status"\s*:\s*"conflict"/iu.test(outRaw)) branchMergeConflicts += 1
+          else if (/"status"\s*:\s*"merged"/iu.test(outRaw)) branchMergeClean += 1
+        }
         if (isError) {
           totalToolErrors += 1
           sessionToolErrors += 1
@@ -805,6 +884,24 @@ export function extractSessionTelemetry(analyzedSessions = [], {
       parallelSpeedup,
       bySession: subagentBreakdown,
     },
+    collaboration: {
+      coordinatorPeakContextTokens,
+      coordinatorContextOffloadPct: totalTokens.totalTokens > 0
+        ? roundTo((subagentTokens.totalTokens / totalTokens.totalTokens) * 100, 1)
+        : 0,
+      distinctSubagentsEditing: new Set(
+        [...subagentEditedFilesMap.values()].flatMap(set => [...set]),
+      ).size,
+      concurrentFileOverlaps: [...subagentEditedFilesMap.entries()]
+        .filter(([, editors]) => editors.size >= 2)
+        .map(([file]) => file)
+        .sort(),
+      concurrentFileOverlapCount: [...subagentEditedFilesMap.values()].filter(editors => editors.size >= 2).length,
+      branchDiffCalls,
+      branchMergeCalls,
+      branchMergeClean,
+      branchMergeConflicts,
+    },
   }
 }
 
@@ -827,10 +924,12 @@ const CSV_COLUMNS = [
   'track',
   'taskId',
   'suite',
+  'dimension',
   'language',
   'scenarios',
   'passed',
   'verifyPassed',
+  'subtestScorePct',
   'allGatesPassed',
   'doneOk',
   'failureCategory',
@@ -867,6 +966,9 @@ const CSV_COLUMNS = [
   'estimatedCostUsd',
   'subagentCount',
   'subagentParallelSpeedup',
+  'coordinatorPeakContextTokens',
+  'coordinatorContextOffloadPct',
+  'concurrentFileOverlapCount',
   'patchFilesChanged',
   'patchInsertions',
   'patchDeletions',
@@ -898,10 +1000,12 @@ export function formatTasksCsv(records = [], { runId = '' } = {}) {
       r.track,
       r.taskId,
       r.suite,
+      r.dimension ?? '',
       r.language,
       Array.isArray(r.scenarios) ? r.scenarios.join('|') : '',
       Boolean(r.passed),
       Boolean(r.verify?.passed ?? r.passed),
+      r.subtestStats?.scorePct ?? r.verify?.subtestStats?.scorePct ?? '',
       r.allGatesPassed ?? '',
       Boolean(r.doneOk),
       r.failureCategory ?? '',
@@ -938,6 +1042,9 @@ export function formatTasksCsv(records = [], { runId = '' } = {}) {
       tel?.tokens?.cost?.estimatedUsd ?? '',
       sub?.count ?? r.subagentCount ?? 0,
       sub?.parallelSpeedup ?? '',
+      tel?.collaboration?.coordinatorPeakContextTokens ?? '',
+      tel?.collaboration?.coordinatorContextOffloadPct ?? '',
+      tel?.collaboration?.concurrentFileOverlapCount ?? '',
       patch?.filesChanged ?? '',
       patch?.insertions ?? '',
       patch?.deletions ?? '',

@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { CACHE_DIR } from './common.mjs'
 
 const MANIFEST_PATH = fileURLToPath(new URL('./manifest.json', import.meta.url))
-const VALID_SUITES = new Set(['polyglot', 'swebench', 'terminal-bench'])
+const VALID_SUITES = new Set(['polyglot', 'swebench', 'terminal-bench', 'multiagent'])
 
 // ---------------------------------------------------------------------------
 // Manifest loading & validation
@@ -64,6 +64,9 @@ export function loadManifest(manifestPath = MANIFEST_PATH) {
     if (task.suite === 'terminal-bench' && !task.taskDir) {
       throw new Error(`Terminal-Bench task "${task.id}" is missing taskDir`)
     }
+    if (task.suite === 'multiagent' && (!task.collaborationKind || !task.dimension)) {
+      throw new Error(`Multi-agent task "${task.id}" requires collaborationKind and dimension`)
+    }
   }
   return manifest
 }
@@ -95,15 +98,15 @@ function initCleanGitRepo(dir, commitMessage = 'Initial benchmark baseline') {
 }
 
 function normalizeSuites(suites) {
-  if (!suites || suites === 'all') return ['polyglot', 'swebench', 'terminal-bench']
+  if (!suites || suites === 'all') return ['polyglot', 'swebench', 'terminal-bench', 'multiagent']
   const list = Array.isArray(suites)
     ? suites
     : String(suites).split(',').map(s => s.trim()).filter(Boolean)
-  if (list.includes('all')) return ['polyglot', 'swebench', 'terminal-bench']
+  if (list.includes('all')) return ['polyglot', 'swebench', 'terminal-bench', 'multiagent']
   const resolved = []
   for (const suite of list) {
     if (!VALID_SUITES.has(suite)) {
-      throw new Error(`Unknown benchmark suite "${suite}"; expected polyglot, swebench, terminal-bench, or all`)
+      throw new Error(`Unknown benchmark suite "${suite}"; expected polyglot, swebench, terminal-bench, multiagent, or all`)
     }
     if (!resolved.includes(suite)) resolved.push(suite)
   }
@@ -266,7 +269,7 @@ export async function ensureDatasetsCached({
     }
   }
 
-  if (selectedSuites.includes('terminal-bench')) {
+  if (selectedSuites.includes('terminal-bench') || selectedSuites.includes('multiagent')) {
     const src = manifest.sources['terminal-bench']
     const repoDir = join(cacheDir, 'terminal-bench')
     if (!existsSync(join(repoDir, 'tasks'))) {
@@ -275,6 +278,30 @@ export async function ensureDatasetsCached({
     }
     const head = runExec('git', ['-C', repoDir, 'rev-parse', 'HEAD']).trim()
     summary.suites['terminal-bench'] = { path: repoDir, commit: head, ready: true }
+  }
+
+  if (selectedSuites.includes('multiagent')) {
+    const parquetSpecs = [
+      ['cooperbench', 'cooperbench.parquet', manifest.sources?.cooperbench?.parquetUrl],
+      ['commit0', 'commit0.parquet', manifest.sources?.commit0?.parquetUrl],
+      ['swe-evo', 'swe-evo.parquet', manifest.sources?.['swe-evo']?.parquetUrl],
+    ]
+    for (const [label, fileName, url] of parquetSpecs) {
+      const dest = join(cacheDir, fileName)
+      if (!existsSync(dest) && url) {
+        const res = await fetch(url)
+        if (!res.ok) {
+          throw new Error(`Failed downloading ${label} parquet: HTTP ${String(res.status)}`)
+        }
+        writeFileSync(dest, new Uint8Array(await res.arrayBuffer()))
+      }
+    }
+    summary.suites.multiagent = {
+      cooperbenchParquet: join(cacheDir, 'cooperbench.parquet'),
+      commit0Parquet: join(cacheDir, 'commit0.parquet'),
+      sweEvoParquet: join(cacheDir, 'swe-evo.parquet'),
+      ready: true,
+    }
   }
 
   return summary
@@ -415,6 +442,168 @@ function materializeTerminalBenchTask({ task, cacheDir, destDir }) {
   }
 }
 
+function extractPatchTargetPaths(patchText) {
+  const files = new Set()
+  for (const line of String(patchText ?? '').split(/\r?\n/u)) {
+    const m = /^diff --git a\/(.+?) b\/(.+)$/u.exec(line)
+    if (m?.[2]) files.add(m[2])
+  }
+  return [...files]
+}
+
+function getCachedMultiAgentInstanceRow({ prefix, parquetFile, instanceId, cacheDir }) {
+  const instDir = join(cacheDir, 'multiagent-instances')
+  const slug = instanceId.replaceAll('/', '__')
+  const cachedPath = join(instDir, `${prefix}__${slug}.json`)
+  if (existsSync(cachedPath)) {
+    return JSON.parse(readFileSync(cachedPath, 'utf8'))
+  }
+  const parquetPath = join(cacheDir, parquetFile)
+  if (!existsSync(parquetPath)) {
+    throw new Error(`Parquet ${parquetPath} not found; run fetch-datasets.mjs --suite multiagent first`)
+  }
+  const rows = readSweBenchInstancesFromParquet(parquetPath, [instanceId])
+  const row = rows[instanceId]
+  if (!row) {
+    throw new Error(`Instance "${instanceId}" not found in ${parquetPath}`)
+  }
+  mkdirSync(instDir, { recursive: true })
+  writeFileSync(cachedPath, `${JSON.stringify(row, null, 2)}\n`, 'utf8')
+  return row
+}
+
+function checkoutCleanCachedRepo({ repo, baseCommit, cacheDir, destDir }) {
+  const repoCachePath = ensureSweBenchRepoCached({ repo, baseCommit, cacheDir })
+  rmSync(destDir, { recursive: true, force: true })
+  mkdirSync(destDir, { recursive: true })
+  runExec('git', ['init', '-q', destDir])
+  runExec('git', ['-C', destDir, 'remote', 'add', 'origin', repoCachePath])
+  runExec('git', ['-C', destDir, 'fetch', '--depth', '1', 'origin', baseCommit])
+  runExec('git', ['-C', destDir, 'checkout', '-q', '-b', 'bench-base', 'FETCH_HEAD'])
+  runExec('git', ['-C', destDir, 'config', 'user.email', 'benchmark@mayfly.local'])
+  runExec('git', ['-C', destDir, 'config', 'user.name', 'Mayfly Benchmark'])
+  return repoCachePath
+}
+
+function materializeMultiAgentTask({ task, cacheDir, destDir }) {
+  const kind = task.collaborationKind
+  if (kind === 'tbench-best-of-n') {
+    const base = materializeTerminalBenchTask({ task, cacheDir, destDir })
+    return {
+      ...base,
+      metadata: {
+        ...base.metadata,
+        suite: 'multiagent',
+        dimension: task.dimension,
+        collaborationKind: kind,
+      },
+    }
+  }
+
+  if (kind === 'cooperbench') {
+    const ids = Array.isArray(task.cooperInstanceIds) ? task.cooperInstanceIds : []
+    if (ids.length < 2) {
+      throw new Error(`CooperBench task "${task.id}" requires at least 2 cooperInstanceIds`)
+    }
+    const rows = ids.map(instanceId => getCachedMultiAgentInstanceRow({
+      prefix: 'cb',
+      parquetFile: 'cooperbench.parquet',
+      instanceId,
+      cacheDir,
+    }))
+    checkoutCleanCachedRepo({ repo: task.repo, baseCommit: task.baseCommit, cacheDir, destDir })
+    const combinedSpec = rows
+      .map((r, idx) => `### Feature ${String(idx + 1)} (\`${r.instance_id}\`)\n\n${String(r.problem_statement ?? '').trim()}`)
+      .join('\n\n---\n\n')
+    const prompt = task.promptTemplate.replace('{{PROBLEM_STATEMENT}}', combinedSpec)
+    const verifySteps = rows.map(r => ({
+      label: r.instance_id,
+      testPatch: String(r.test_patch ?? ''),
+      testFiles: extractPatchTargetPaths(r.test_patch),
+      command: task.verifyCommand,
+    }))
+    return {
+      task,
+      workDir: destDir,
+      prompt,
+      testPatch: null,
+      verifySteps,
+      verifyCommand: task.verifyCommand,
+      metadata: {
+        suite: 'multiagent',
+        dimension: task.dimension,
+        collaborationKind: kind,
+        repo: task.repo,
+        baseCommit: task.baseCommit,
+        cooperInstanceIds: ids,
+      },
+    }
+  }
+
+  if (kind === 'commit0') {
+    const row = getCachedMultiAgentInstanceRow({
+      prefix: 'c0',
+      parquetFile: 'commit0.parquet',
+      instanceId: task.commit0Id,
+      cacheDir,
+    })
+    checkoutCleanCachedRepo({ repo: task.repo, baseCommit: task.baseCommit, cacheDir, destDir })
+    const specText = `Target package directory: \`${String(row.src_dir ?? '')}\`\nTest directory (read-only specification): \`tests/\``
+    const prompt = task.promptTemplate.replace('{{PROBLEM_STATEMENT}}', specText)
+    return {
+      task,
+      workDir: destDir,
+      prompt,
+      testPatch: null,
+      restorePathsBeforeVerify: ['tests'],
+      verifyCommand: task.verifyCommand,
+      metadata: {
+        suite: 'multiagent',
+        dimension: task.dimension,
+        collaborationKind: kind,
+        commit0Id: task.commit0Id,
+        repo: task.repo,
+        baseCommit: task.baseCommit,
+      },
+    }
+  }
+
+  if (kind === 'swe-evo') {
+    const row = getCachedMultiAgentInstanceRow({
+      prefix: 'se',
+      parquetFile: 'swe-evo.parquet',
+      instanceId: task.sweEvoId,
+      cacheDir,
+    })
+    checkoutCleanCachedRepo({ repo: task.repo, baseCommit: task.baseCommit, cacheDir, destDir })
+    const prompt = task.promptTemplate.replace('{{PROBLEM_STATEMENT}}', String(row.problem_statement ?? '').trim())
+    const verifySteps = [{
+      label: row.instance_id,
+      testPatch: String(row.test_patch ?? ''),
+      testFiles: extractPatchTargetPaths(row.test_patch),
+      command: task.verifyCommand,
+    }]
+    return {
+      task,
+      workDir: destDir,
+      prompt,
+      testPatch: null,
+      verifySteps,
+      verifyCommand: task.verifyCommand,
+      metadata: {
+        suite: 'multiagent',
+        dimension: task.dimension,
+        collaborationKind: kind,
+        sweEvoId: task.sweEvoId,
+        repo: task.repo,
+        baseCommit: task.baseCommit,
+      },
+    }
+  }
+
+  throw new Error(`Unsupported multiagent collaborationKind: ${String(kind)}`)
+}
+
 /**
  * Materialize a clean, git-initialized workspace for any manifest task without
  * leaking hidden tests or reference solutions.
@@ -440,6 +629,9 @@ export async function materializeTaskWorkspace({
   }
   if (task.suite === 'terminal-bench') {
     return materializeTerminalBenchTask({ task, cacheDir, destDir: targetDir })
+  }
+  if (task.suite === 'multiagent') {
+    return materializeMultiAgentTask({ task, cacheDir, destDir: targetDir })
   }
   throw new Error(`Unsupported benchmark suite: ${String(task.suite)}`)
 }

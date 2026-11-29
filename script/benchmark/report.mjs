@@ -18,6 +18,7 @@ import {
   computePassPowerK,
   computePatchStats,
   formatTasksCsv,
+  parseVerifySubtestStats,
 } from './metrics.mjs'
 
 const SCENARIO_HARD_GATES = [
@@ -165,6 +166,7 @@ function normalizeRecords(results) {
     const repeat = Number.isInteger(entry.repeat) && entry.repeat > 0 ? entry.repeat : 1
     const taskId = String(entry.taskId ?? entry.id ?? entry.task?.id ?? 'unknown')
     const suite = String(entry.suite ?? entry.task?.suite ?? 'unknown')
+    const dimension = entry.dimension ?? entry.task?.dimension ?? null
     const language = String(entry.language ?? entry.task?.language ?? '-')
     const title = String(entry.title ?? entry.task?.title ?? taskId)
     const scenarios = Array.isArray(entry.scenarios)
@@ -205,16 +207,23 @@ function normalizeRecords(results) {
           ? Number(entry.peakDiskMb) * 1024
           : null
     const patchStats = entry.patchStats ?? computePatchStats(entry.gitDiff ?? '', entry.gitStatusShort ?? '')
+    const subtestStats = entry.subtestStats
+      ?? entry.verify?.subtestStats
+      ?? parseVerifySubtestStats(entry.verify?.output ?? '')
+    const featureStats = entry.featureStats ?? entry.verify?.featureStats ?? null
     const normalized = {
       ...entry,
       track,
       repeat,
       taskId,
       suite,
+      dimension,
       language,
       title,
       scenarios,
       passed,
+      subtestStats,
+      featureStats,
       setupDurationMs,
       devDurationMs,
       verifyDurationMs,
@@ -296,11 +305,35 @@ function summarizeSlice(records) {
   const passed = records.filter(r => r.passed).length
   const totalTools = records.reduce((s, r) => s + r.toolCalls, 0)
   const totalTok = records.reduce((s, r) => s + (r.telemetry?.tokens?.total?.totalTokens ?? 0), 0)
+  const subtestVals = records.map(r => r.subtestStats?.scorePct).filter(v => typeof v === 'number' && Number.isFinite(v))
+  const featRecords = records.filter(r => r.featureStats && Number.isFinite(r.featureStats.total))
+  const featuresPassed = featRecords.reduce((s, r) => s + (r.featureStats.passed ?? 0), 0)
+  const featuresTotal = featRecords.reduce((s, r) => s + (r.featureStats.total ?? 0), 0)
+  const speedups = records.map(r => r.telemetry?.subagents?.parallelSpeedup).filter(v => typeof v === 'number' && Number.isFinite(v))
+  const coordPeaks = records
+    .map(r => r.telemetry?.collaboration?.coordinatorPeakContextTokens)
+    .filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0)
+  const offloadVals = records
+    .map(r => r.telemetry?.collaboration?.coordinatorContextOffloadPct)
+    .filter(v => typeof v === 'number' && Number.isFinite(v))
+  const totalOverlaps = records.reduce((s, r) => s + (r.telemetry?.collaboration?.concurrentFileOverlapCount ?? 0), 0)
+  const mergeClean = records.reduce((s, r) => s + (r.telemetry?.collaboration?.branchMergeClean ?? 0), 0)
+  const mergeConflicts = records.reduce((s, r) => s + (r.telemetry?.collaboration?.branchMergeConflicts ?? 0), 0)
+
   return {
     total,
     passed,
     passRatePct: total > 0 ? roundTo((passed / total) * 100, 1) : null,
+    avgSubtestScorePct: avgOf(subtestVals, 1),
+    featuresPassed: featuresTotal > 0 ? featuresPassed : null,
+    featuresTotal: featuresTotal > 0 ? featuresTotal : null,
     avgDevMs: total > 0 ? Math.round(records.reduce((s, r) => s + r.devDurationMs, 0) / total) : null,
+    avgParallelSpeedup: avgOf(speedups, 2),
+    avgCoordinatorPeakContextTokens: coordPeaks.length > 0 ? Math.round(coordPeaks.reduce((a, b) => a + b, 0) / coordPeaks.length) : null,
+    avgCoordinatorContextOffloadPct: avgOf(offloadVals, 1),
+    totalConcurrentFileOverlaps: totalOverlaps,
+    branchMergeClean: mergeClean,
+    branchMergeConflicts: mergeConflicts,
     totalToolCalls: totalTools,
     totalTokens: totalTok,
   }
@@ -410,6 +443,13 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
   const failureTaxonomy = {}
   const bySuiteRaw = new Map()
   const byLangRaw = new Map()
+  const byDimRaw = new Map()
+  const subtestVals = []
+  const coordPeakVals = []
+  const coordOffloadVals = []
+  let totalConcurrentFileOverlaps = 0
+  let totalBranchMergeClean = 0
+  let totalBranchMergeConflicts = 0
 
   for (const r of records) {
     totalDevMs += r.devDurationMs
@@ -420,6 +460,13 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
     bySuiteRaw.get(r.suite).push(r)
     if (!byLangRaw.has(r.language)) byLangRaw.set(r.language, [])
     byLangRaw.get(r.language).push(r)
+    if (r.dimension) {
+      if (!byDimRaw.has(r.dimension)) byDimRaw.set(r.dimension, [])
+      byDimRaw.get(r.dimension).push(r)
+    }
+    if (typeof r.subtestStats?.scorePct === 'number' && Number.isFinite(r.subtestStats.scorePct)) {
+      subtestVals.push(r.subtestStats.scorePct)
+    }
 
     if (r.patchStats) {
       totalFilesChanged += r.patchStats.filesChanged ?? 0
@@ -491,6 +538,17 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
       subagentSessions += tel.subagents.count ?? 0
       if (typeof tel.subagents.parallelSpeedup === 'number') speedupVals.push(tel.subagents.parallelSpeedup)
     }
+    if (tel.collaboration) {
+      if ((tel.collaboration.coordinatorPeakContextTokens ?? 0) > 0) {
+        coordPeakVals.push(tel.collaboration.coordinatorPeakContextTokens)
+      }
+      if (typeof tel.collaboration.coordinatorContextOffloadPct === 'number') {
+        coordOffloadVals.push(tel.collaboration.coordinatorContextOffloadPct)
+      }
+      totalConcurrentFileOverlaps += tel.collaboration.concurrentFileOverlapCount ?? 0
+      totalBranchMergeClean += tel.collaboration.branchMergeClean ?? 0
+      totalBranchMergeConflicts += tel.collaboration.branchMergeConflicts ?? 0
+    }
   }
 
   const promptDenom = inputTokens + cacheReadTokens + cacheWriteTokens
@@ -517,6 +575,8 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
   for (const [k, list] of bySuiteRaw.entries()) bySuite[k] = summarizeSlice(list)
   const byLanguage = {}
   for (const [k, list] of byLangRaw.entries()) byLanguage[k] = summarizeSlice(list)
+  const byDimension = {}
+  for (const [k, list] of byDimRaw.entries()) byDimension[k] = summarizeSlice(list)
 
   return {
     total,
@@ -595,6 +655,16 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
       sessions: subagentSessions,
       avgParallelSpeedup: avgOf(speedupVals, 2),
     },
+    collaboration: {
+      avgSubtestScorePct: avgOf(subtestVals, 1),
+      avgCoordinatorPeakContextTokens: coordPeakVals.length > 0
+        ? Math.round(coordPeakVals.reduce((a, b) => a + b, 0) / coordPeakVals.length)
+        : null,
+      avgCoordinatorContextOffloadPct: avgOf(coordOffloadVals, 1),
+      totalConcurrentFileOverlaps,
+      branchMergeClean: totalBranchMergeClean,
+      branchMergeConflicts: totalBranchMergeConflicts,
+    },
     infra: {
       avgImportDedupRatioPct: avgOf(dedupVals, 1),
       avgPauseDurationMs: avgOf(pauseVals, 0),
@@ -606,6 +676,7 @@ function summarizeTrack(records, trackSetupMsFallback = 0) {
     failureTaxonomy,
     bySuite,
     byLanguage,
+    byDimension,
   }
 }
 
@@ -807,6 +878,9 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
     '| Metric | Track A — Control (In-Sandbox E2B) | Track B — Experimental (`mayfly-cloud` + LayerFS 2.0) |',
     '| --- | --- | --- |',
     `| **Pass@1 / Resolved %** | ${fmtPassRate(trackA)} | ${fmtPassRate(trackB)} |`,
+    ...((trackA.collaboration.avgSubtestScorePct !== null || trackB.collaboration.avgSubtestScorePct !== null) ? [
+      `| **Granular Subtest Score % (Avg)** | ${fmtPct(trackA.collaboration.avgSubtestScorePct)} | ${fmtPct(trackB.collaboration.avgSubtestScorePct)} |`,
+    ] : []),
     ...(repeats > 1 ? [
       `| **Multi-Repeat Pass@k / Pass^k** | ${fmtPct(trackA.funnel.passAtK)} / ${fmtPct(trackA.funnel.passPowerK)} | ${fmtPct(trackB.funnel.passAtK)} / ${fmtPct(trackB.funnel.passPowerK)} |`,
     ] : []),
@@ -826,9 +900,44 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
     `| **Estimated USD Cost (Total / per Pass)** | ${fmtUsd(trackA.tokens.estimatedCostUsd)} / ${fmtUsd(trackA.tokens.costPerResolvedTaskUsd)} (${trackA.tokens.pricingSource}) | ${fmtUsd(trackB.tokens.estimatedCostUsd)} / ${fmtUsd(trackB.tokens.costPerResolvedTaskUsd)} (${trackB.tokens.pricingSource}) |`,
     `| **Patch Hygiene (Avg Files / Churn / Leftovers)** | ${trackA.patchHygiene.avgFilesChanged ?? 'n/a'} files (+${String(trackA.patchHygiene.totalInsertions)}/-${String(trackA.patchHygiene.totalDeletions)}, ${String(trackA.patchHygiene.totalUntrackedArtifacts)} leftovers) | ${trackB.patchHygiene.avgFilesChanged ?? 'n/a'} files (+${String(trackB.patchHygiene.totalInsertions)}/-${String(trackB.patchHygiene.totalDeletions)}, ${String(trackB.patchHygiene.totalUntrackedArtifacts)} leftovers) |`,
     `| **Subagents (Sessions / Parallel Speedup)** | ${String(trackA.subagents.sessions)} (${trackA.subagents.avgParallelSpeedup !== null ? `${String(trackA.subagents.avgParallelSpeedup)}x` : 'n/a'}) | ${String(trackB.subagents.sessions)} (${trackB.subagents.avgParallelSpeedup !== null ? `${String(trackB.subagents.avgParallelSpeedup)}x` : 'n/a'}) |`,
+    ...((trackA.subagents.sessions > 0 || trackB.subagents.sessions > 0) ? [
+      `| **Coordinator Peak Context / Offload %** | ${fmtTokens(trackA.collaboration.avgCoordinatorPeakContextTokens)} (${fmtPct(trackA.collaboration.avgCoordinatorContextOffloadPct)} subagent tok) | ${fmtTokens(trackB.collaboration.avgCoordinatorPeakContextTokens)} (${fmtPct(trackB.collaboration.avgCoordinatorContextOffloadPct)} subagent tok) |`,
+      `| **Concurrent Multi-Subagent File Overlaps** | ${String(trackA.collaboration.totalConcurrentFileOverlaps)} overlapping files (shared dir) | ${String(trackB.collaboration.totalConcurrentFileOverlaps)} overlapping files (${String(trackB.collaboration.branchMergeClean)} clean merges / ${String(trackB.collaboration.branchMergeConflicts)} diff-resolved) |`,
+    ] : []),
     `| **Peak Disk** | ${fmtDisk(trackA.peakDiskKb)} | ${fmtDisk(trackB.peakDiskKb)} |`,
     '',
   ]
+
+  // Breakdown by Collaboration Dimension (when multiagent tasks are present)
+  const dimensionOrder = [
+    'd1_concurrent_overlap',
+    'd2_module_decomposition',
+    'd3_release_evolution',
+    'd4_best_of_n_exploration',
+  ]
+  const presentDims = [
+    ...dimensionOrder.filter(d => trackA.byDimension?.[d] || trackB.byDimension?.[d]),
+    ...[...new Set(records.map(r => r.dimension).filter(d => d && !dimensionOrder.includes(d)))].sort(),
+  ]
+  if (presentDims.length > 0) {
+    lines.push(
+      '## Breakdown by Collaboration Dimension',
+      '',
+      '| Dimension | Track A (Pass@1 / Subtest% / Avg Dev / Speedup / Coord Ctx / Overlaps) | Track B (Pass@1 / Subtest% / Avg Dev / Speedup / Coord Ctx / Overlaps) |',
+      '| --- | --- | --- |',
+    )
+    const fmtDimSlice = sl => {
+      if (!sl || sl.total === 0) return '-'
+      const featPart = sl.featuresTotal ? ` [feat ${String(sl.featuresPassed)}/${String(sl.featuresTotal)}]` : ''
+      const subPart = sl.avgSubtestScorePct !== null ? `sub ${fmtPct(sl.avgSubtestScorePct)}` : 'sub n/a'
+      const spPart = sl.avgParallelSpeedup !== null ? `${String(sl.avgParallelSpeedup)}x` : 'n/a'
+      return `${String(sl.passed)}/${String(sl.total)} (${fmtPct(sl.passRatePct)})${featPart} · ${subPart} · ${fmtSec(sl.avgDevMs)} · ${spPart} · ctx ${fmtTokens(sl.avgCoordinatorPeakContextTokens)} · ${String(sl.totalConcurrentFileOverlaps)} ovlp`
+    }
+    for (const dim of presentDims) {
+      lines.push(`| \`${escapeCell(dim)}\` | ${fmtDimSlice(trackA.byDimension?.[dim])} | ${fmtDimSlice(trackB.byDimension?.[dim])} |`)
+    }
+    lines.push('')
+  }
 
   // Breakdown by Suite & Language
   const allLangs = [...new Set(records.map(r => r.language))].sort()
@@ -850,7 +959,7 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
 
   lines.push('## Per-Task Detailed Breakdown', '')
 
-  const suites = ['polyglot', 'swebench', 'terminal-bench']
+  const suites = ['polyglot', 'swebench', 'terminal-bench', 'multiagent']
   const extraSuites = [...new Set(records.map(r => r.suite).filter(s => !suites.includes(s)))]
   const orderedSuites = [...suites, ...extraSuites]
 
@@ -886,12 +995,18 @@ function buildMarkdownReport({ runId, generatedAt, metadata, summary, records, h
     const fmtTaskCell = rec => {
       if (!rec) return '-'
       const res = rec.passed ? '**PASS**' : 'FAIL'
+      const featBadge = rec.featureStats
+        ? ` [feat ${String(rec.featureStats.passed)}/${String(rec.featureStats.total)}]`
+        : ''
+      const subBadge = rec.subtestStats
+        ? ` [sub ${String(rec.subtestStats.passed)}/${String(rec.subtestStats.total)} ${fmtPct(rec.subtestStats.scorePct)}]`
+        : ''
       const tok = rec.telemetry?.tokens?.total?.totalTokens ?? 0
       const hit = rec.telemetry?.tokens?.cacheHitRatePct
       const steps = rec.telemetry?.steps?.llmSteps ?? 0
       const tokStr = tok > 0 ? `${fmtTokens(tok)}${hit !== null && hit !== undefined ? ` (${fmtPct(hit)})` : ''}` : '0'
       const errStr = rec.toolErrorCount > 0 ? `/${String(rec.toolErrorCount)}e` : ''
-      return `${res} · ${fmtSec(rec.devDurationMs)}+${fmtSec(rec.verifyDurationMs)} · ${String(steps)}st/${String(rec.toolCalls)}t${errStr} · ${tokStr}`
+      return `${res}${featBadge}${subBadge} · ${fmtSec(rec.devDurationMs)}+${fmtSec(rec.verifyDurationMs)} · ${String(steps)}st/${String(rec.toolCalls)}t${errStr} · ${tokStr}`
     }
 
     for (const row of byKey.values()) {

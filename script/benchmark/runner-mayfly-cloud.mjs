@@ -54,7 +54,7 @@ import {
   startDshHost,
 } from './common.mjs'
 import { materializeTaskWorkspace } from './fetch-datasets.mjs'
-import { classifyTaskFailure, computePatchStats } from './metrics.mjs'
+import { classifyTaskFailure, computePatchStats, parseVerifySubtestStats } from './metrics.mjs'
 
 const DEFAULT_TASK_TIMEOUT_MS = 300_000
 const DEFAULT_VERIFY_TIMEOUT_MS = 180_000
@@ -78,6 +78,37 @@ const BUILD_POLLUTION_DIRS = ['node_modules', '.venv', 'venv', '__pycache__', '.
  */
 export function buildScenario4Prompt({ task, basePrompt, mode = 'cloud' }) {
   const isCloud = mode === 'cloud'
+  const workerRoles = Array.isArray(task?.workerRoles) ? task.workerRoles : null
+  if (workerRoles && workerRoles.length >= 2) {
+    const roleBullets = workerRoles.map(
+      (role, idx) => `   - Worker ${String(idx + 1)} (label \`${role.label}\`): ${role.assignment}`,
+    )
+    const lines = [
+      basePrompt,
+      '',
+      `Parallel Multi-Agent Collaboration Workflow (${String(workerRoles.length)} Concurrent Workers):`,
+      '- Do NOT call `web_search` or `web_fetch`; everything needed is in the local repository.',
+      ...(isCloud
+        ? ['1. First call `sandbox_import` ONCE so your `work` branch has the complete baseline repository before spawning subagents.']
+        : ['1. Inspect the current workspace directory directly so you know the baseline layout before spawning subagents.']),
+      `2. Spawn ALL ${String(workerRoles.length)} subagents IN PARALLEL in the same assistant step using the \`subagent\` tool (IMPORTANT: OMIT the optional \`cwd\` parameter when calling \`subagent\` so each worker inherits its bound workspace automatically; instruct every worker to directly edit the real source files for its role, run its unit verification, and return concisely without calling \`web_search\`):`,
+      ...roleBullets,
+      `3. Wait for all ${String(workerRoles.length)} subagents to finish.`,
+      ...(isCloud
+        ? [
+          '4. Call `branch_list` and `branch_diff` to inspect every `subagent-*` branch. Call `branch_merge` to merge subagent branches into `work` (merge the first subagent branch cleanly; if a subsequent `branch_merge` reports `status: "conflict"` on overlapping files, read that branch\'s exact patch via `branch_diff` and integrate both sets of changes cleanly onto `work` so zero work is lost).',
+          '5. Remove any temporary scratch files inside the workspace, run the full verification test suite inside the cloud sandbox until all requirements pass together, call `branch_publish` to publish `work` to `main`, and finally call `sandbox_export({ branch: "main" })` to export your integrated solution to the Host workspace.',
+        ]
+        : [
+          '4. Review the workspace `git diff` / `git status` and all subagents\' reports, reconcile any concurrent/overwritten edits so every worker\'s feature/module/hypothesis works together cleanly, remove any temporary scratch files inside the workspace, and run the full verification test suite until all requirements pass together before finishing.',
+        ]),
+    ]
+    if (task?.title) {
+      lines.unshift(`Task: ${task.title}`)
+    }
+    return lines.join('\n')
+  }
+
   const lines = [
     basePrompt,
     '',
@@ -85,7 +116,7 @@ export function buildScenario4Prompt({ task, basePrompt, mode = 'cloud' }) {
     ...(isCloud
       ? ['1. First call `sandbox_import` to import the local repository into your cloud sandbox workspace.']
       : ['1. Inspect the current workspace directory directly.']),
-    '2. Spawn TWO subagents IN PARALLEL in the same step using the `subagent` tool:',
+    '2. Spawn TWO subagents IN PARALLEL in the same step using the `subagent` tool (OMIT the optional `cwd` parameter):',
     '   - Subagent A (label `bench-analyzer`): read the relevant source files, diagnose the root cause of the issue/requirements, write a short note to `.bench-subagent-analysis.md`, and report whether `sandbox_import`, `sandbox_export`, or `branch_publish` are available in its tool list.',
     '   - Subagent B (label `bench-tester`): run the existing test suite or reproducer to inspect current behavior and edge cases, and write its findings to `.bench-subagent-tests.md`.',
     '   - Keep each subagent focused (<=5 tool calls; inspect/run existing tests without creating scratch projects, write a brief <=20-line note, and return immediately).',
@@ -1003,6 +1034,10 @@ function sanitizeTaskSlug(id) {
   return String(id ?? 'task').replace(/[^a-zA-Z0-9._-]+/gu, '-')
 }
 
+function shellQuote(value) {
+  return `'${String(value ?? '').replaceAll('\'', '\'\\\'\'')}'`
+}
+
 function appendGitExclude(workDir, patterns) {
   const excludeFile = join(workDir, '.git', 'info', 'exclude')
   if (!existsSync(join(workDir, '.git'))) return
@@ -1190,6 +1225,117 @@ async function verifyExportedWorkspaceInCleanE2b({
       })
     }
 
+    const verifyCommand = materialized.verifyCommand || task.verifyCommand
+
+    if (Array.isArray(materialized.restorePathsBeforeVerify) && materialized.restorePathsBeforeVerify.length > 0) {
+      const restoreCmds = [
+        `cd ${shellQuote(remoteDir)}`,
+        ...materialized.restorePathsBeforeVerify.map(
+          p => `rm -rf -- ${shellQuote(p)} && (git -c safe.directory='*' checkout bench-base -- ${shellQuote(p)} 2>/dev/null || git -c safe.directory='*' checkout HEAD -- ${shellQuote(p)} 2>/dev/null || true)`,
+        ),
+      ]
+      await driver.exec(verifySandbox, {
+        command: restoreCmds.join('\n'),
+        timeoutMs: 30_000,
+      })
+    }
+
+    if (Array.isArray(materialized.verifySteps) && materialized.verifySteps.length > 0) {
+      await driver.exec(verifySandbox, {
+        command: [
+          `cd ${shellQuote(remoteDir)}`,
+          'git -c safe.directory=\'*\' config user.email "bench@mayfly.local"',
+          'git -c safe.directory=\'*\' config user.name "Mayfly Benchmark"',
+          'git -c safe.directory=\'*\' add -A',
+          'git -c safe.directory=\'*\' commit -q --allow-empty -m "bench-agent-solution"',
+        ].join('\n'),
+        timeoutMs: 30_000,
+      })
+
+      const stepResults = []
+      for (let idx = 0; idx < materialized.verifySteps.length; idx += 1) {
+        const step = materialized.verifySteps[idx]
+        const stepLabel = String(step.label ?? `step-${String(idx + 1)}`)
+        const stepPrepCmds = [
+          `cd ${shellQuote(remoteDir)}`,
+          'git -c safe.directory=\'*\' reset -q --hard HEAD',
+          'git -c safe.directory=\'*\' clean -fdq',
+          ...(Array.isArray(step.testFiles) ? step.testFiles : []).map(
+            f => `rm -f -- ${shellQuote(f)} && (git -c safe.directory='*' checkout bench-base -- ${shellQuote(f)} 2>/dev/null || true)`,
+          ),
+        ]
+        if (typeof step.testPatch === 'string' && step.testPatch.trim().length > 0) {
+          const remoteStepPatch = `/tmp/verify-step-${slug}-${String(idx)}.diff`
+          await driver.uploadBytes(verifySandbox, remoteStepPatch, Buffer.from(step.testPatch, 'utf8'))
+          stepPrepCmds.push(
+            `if ! git -c safe.directory='*' apply --whitespace=nowarn ${shellQuote(remoteStepPatch)} 2>/dev/null; then`,
+            `  patch -p1 --batch --forward < ${shellQuote(remoteStepPatch)}`,
+            'fi',
+            `rm -f ${shellQuote(remoteStepPatch)}`,
+          )
+        }
+        const prepRes = await driver.exec(verifySandbox, {
+          command: stepPrepCmds.join('\n'),
+          timeoutMs: 60_000,
+        })
+        if (prepRes.exitCode !== 0 || prepRes.timedOut) {
+          throw new Error(
+            `Failed preparing verifyStep ${stepLabel} in verification sandbox: ${redactText(`${prepRes.stdout}\n${prepRes.stderr}`.trim(), secrets)}`,
+          )
+        }
+
+        const stepCommand = step.command || verifyCommand
+        const stepRes = await driver.exec(verifySandbox, {
+          command: stepCommand,
+          cwd: remoteDir,
+          timeoutMs: verifyTimeoutMs,
+        })
+        const stepPassed = stepRes.exitCode === 0 && !stepRes.timedOut && !stepRes.aborted
+        const stepCombined = `${stepRes.stdout}${stepRes.stderr ? `\n--- stderr ---\n${stepRes.stderr}` : ''}`.trim()
+        stepResults.push({
+          label: stepLabel,
+          passed: stepPassed,
+          exitCode: stepRes.exitCode,
+          timedOut: stepRes.timedOut,
+          command: stepCommand,
+          output: stepCombined,
+        })
+      }
+
+      const verifyDurationMs = Math.round(performance.now() - verifyStart)
+      const combined = redactText(
+        stepResults
+          .map((s, i) => `=== Verify Step ${String(i + 1)}/${String(stepResults.length)} [${s.label}] passed=${String(s.passed)} exit=${String(s.exitCode)} ===\n${s.output}`)
+          .join('\n\n'),
+        secrets,
+      )
+      const passed = stepResults.every(s => s.passed)
+      const timedOut = stepResults.some(s => s.timedOut)
+      const exitCode = passed ? 0 : (stepResults.find(s => !s.passed)?.exitCode ?? 1)
+      const subtestStats = parseVerifySubtestStats(combined)
+      const featuresPassed = stepResults.filter(s => s.passed).length
+      const featureStats = stepResults.length >= 2
+        ? {
+          passed: featuresPassed,
+          total: stepResults.length,
+          scorePct: Math.round((featuresPassed / stepResults.length) * 1000) / 10,
+          steps: stepResults.map(s => ({ label: s.label, passed: s.passed, exitCode: s.exitCode })),
+        }
+        : null
+
+      return {
+        passed,
+        exitCode,
+        timedOut,
+        verifyDurationMs,
+        verifyCommand,
+        fullOutput: combined,
+        verifyOutput: combined.slice(-MAX_LOG_CHARS),
+        subtestStats,
+        featureStats,
+      }
+    }
+
     const testPatch = materialized.testPatch ?? ''
     if (typeof testPatch === 'string' && testPatch.trim().length > 0) {
       const remotePatch = `/tmp/verify-patch-${slug}.diff`
@@ -1232,7 +1378,6 @@ async function verifyExportedWorkspaceInCleanE2b({
       })
     }
 
-    const verifyCommand = materialized.verifyCommand || task.verifyCommand
     const res = await driver.exec(verifySandbox, {
       command: verifyCommand,
       cwd: remoteDir,
@@ -1243,6 +1388,7 @@ async function verifyExportedWorkspaceInCleanE2b({
       `${res.stdout}${res.stderr ? `\n--- stderr ---\n${res.stderr}` : ''}`.trim(),
       secrets,
     )
+    const subtestStats = parseVerifySubtestStats(combined)
     return {
       passed: res.exitCode === 0 && !res.timedOut && !res.aborted,
       exitCode: res.exitCode,
@@ -1251,6 +1397,8 @@ async function verifyExportedWorkspaceInCleanE2b({
       verifyCommand,
       fullOutput: combined,
       verifyOutput: combined.slice(-MAX_LOG_CHARS),
+      subtestStats,
+      featureStats: null,
     }
   } finally {
     await driver.exec(verifySandbox, {
@@ -1624,7 +1772,7 @@ export async function runMayflyCloudTrack({
         secrets: secretsRef.secrets,
       })
     }
-    if (tasks.some(t => t.suite === 'terminal-bench')) {
+    if (tasks.some(t => t.suite === 'terminal-bench' || t.collaborationKind === 'tbench-best-of-n')) {
       await installTerminalBenchVerifierInSandbox({
         driver,
         instance: verifySandbox,
@@ -2131,10 +2279,14 @@ export async function runMayflyCloudTrack({
           repeat,
           taskId: task.id,
           suite: task.suite,
+          dimension: task.dimension ?? null,
+          collaborationKind: task.collaborationKind ?? null,
           language: task.language,
           title: task.title,
           scenarios: activeScenarios,
           passed: taskPassed,
+          subtestStats: verifyResult.subtestStats ?? null,
+          featureStats: verifyResult.featureStats ?? null,
           allGatesPassed: allScenarioGates.every(g => g.passed),
           setupDurationMs: taskSetupDurationMs,
           devDurationMs,
@@ -2180,6 +2332,8 @@ export async function runMayflyCloudTrack({
             timedOut: verifyResult.timedOut,
             command: verifyResult.verifyCommand,
             output: verifyResult.verifyOutput,
+            subtestStats: verifyResult.subtestStats ?? null,
+            featureStats: verifyResult.featureStats ?? null,
           },
           stderr: redactText((turnResult?.stderr ?? '').slice(-MAX_LOG_CHARS), secretsRef.secrets),
           assistantPreview: redactText((turnResult?.assistantText ?? '').slice(0, 1000), secretsRef.secrets),
@@ -2230,10 +2384,14 @@ export async function runMayflyCloudTrack({
           repeat,
           taskId: task.id,
           suite: task.suite,
+          dimension: task.dimension ?? null,
+          collaborationKind: task.collaborationKind ?? null,
           language: task.language,
           title: task.title,
           scenarios: activeScenarios,
           passed: false,
+          subtestStats: verifyResult?.subtestStats ?? null,
+          featureStats: verifyResult?.featureStats ?? null,
           allGatesPassed: false,
           setupDurationMs: setupDurationMs + (prewarmDurationMs ?? 0),
           devDurationMs,
@@ -2278,6 +2436,8 @@ export async function runMayflyCloudTrack({
             timedOut: Boolean(verifyResult?.timedOut),
             command: task.verifyCommand,
             output: verifyResult?.verifyOutput ?? '',
+            subtestStats: verifyResult?.subtestStats ?? null,
+            featureStats: verifyResult?.featureStats ?? null,
           },
           stderr: '',
           assistantPreview: '',

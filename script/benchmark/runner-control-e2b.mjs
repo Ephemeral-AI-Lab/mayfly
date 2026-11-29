@@ -53,7 +53,7 @@ import {
   resolveTaskWorkspaceSubpath,
 } from './common.mjs'
 import { materializeTaskWorkspace } from './fetch-datasets.mjs'
-import { classifyTaskFailure, computePatchStats } from './metrics.mjs'
+import { classifyTaskFailure, computePatchStats, parseVerifySubtestStats } from './metrics.mjs'
 import {
   archiveTaskTrajectory,
   buildScenario4Prompt,
@@ -238,6 +238,10 @@ export function buildControlTaskPrompt({ task, basePrompt, scenario4Enabled }) {
 
 function sanitizeTaskSlug(id) {
   return String(id ?? 'task').replace(/[^a-zA-Z0-9._-]+/gu, '-')
+}
+
+function shellQuote(value) {
+  return `'${String(value ?? '').replaceAll('\'', '\'\\\'\'')}'`
 }
 
 function computeRuntimeFingerprint(workspaceRoot = ROOT) {
@@ -738,9 +742,113 @@ async function applyOfficialTestsAndVerifyInSandbox({
   secrets,
 }) {
   const verifyStart = performance.now()
+  const slug = sanitizeTaskSlug(task.id)
+  const verifyCommand = materialized.verifyCommand || task.verifyCommand
+
+  if (Array.isArray(materialized.restorePathsBeforeVerify) && materialized.restorePathsBeforeVerify.length > 0) {
+    const restoreCmds = [
+      `cd ${shellQuote(remoteWorkDir)}`,
+      ...materialized.restorePathsBeforeVerify.map(
+        p => `rm -rf -- ${shellQuote(p)} && (git -c safe.directory='*' checkout bench-base -- ${shellQuote(p)} 2>/dev/null || git -c safe.directory='*' checkout HEAD -- ${shellQuote(p)} 2>/dev/null || true)`,
+      ),
+    ]
+    await driver.exec(instance, {
+      command: restoreCmds.join('\n'),
+      timeoutMs: 30_000,
+    })
+  }
+
+  if (Array.isArray(materialized.verifySteps) && materialized.verifySteps.length > 0) {
+    await driver.exec(instance, {
+      command: [
+        `cd ${shellQuote(remoteWorkDir)}`,
+        'git -c safe.directory=\'*\' config user.email "bench@mayfly.local"',
+        'git -c safe.directory=\'*\' config user.name "Mayfly Benchmark"',
+        'git -c safe.directory=\'*\' add -A',
+        'git -c safe.directory=\'*\' commit -q --allow-empty -m "bench-agent-solution"',
+      ].join('\n'),
+      timeoutMs: 30_000,
+    })
+
+    const stepResults = []
+    for (let idx = 0; idx < materialized.verifySteps.length; idx += 1) {
+      const step = materialized.verifySteps[idx]
+      const stepLabel = String(step.label ?? `step-${String(idx + 1)}`)
+      const stepPrepCmds = [
+        `cd ${shellQuote(remoteWorkDir)}`,
+        'git -c safe.directory=\'*\' reset -q --hard HEAD',
+        'git -c safe.directory=\'*\' clean -fdq',
+        ...(Array.isArray(step.testFiles) ? step.testFiles : []).map(
+          f => `rm -f -- ${shellQuote(f)} && (git -c safe.directory='*' checkout bench-base -- ${shellQuote(f)} 2>/dev/null || true)`,
+        ),
+      ]
+      if (typeof step.testPatch === 'string' && step.testPatch.trim().length > 0) {
+        const remoteStepPatch = `/tmp/bench-step-patch-${slug}-${String(idx)}.diff`
+        await driver.uploadBytes(instance, remoteStepPatch, Buffer.from(step.testPatch, 'utf8'))
+        stepPrepCmds.push(
+          `if ! git -c safe.directory='*' apply --whitespace=nowarn ${shellQuote(remoteStepPatch)} 2>/dev/null; then`,
+          `  patch -p1 --batch --forward < ${shellQuote(remoteStepPatch)}`,
+          'fi',
+          `rm -f ${shellQuote(remoteStepPatch)}`,
+        )
+      }
+      await execChecked(driver, instance, stepPrepCmds.join('\n'), { timeoutMs: 60_000 }, secrets)
+
+      const stepCommand = step.command || verifyCommand
+      const stepRes = await driver.exec(instance, {
+        command: stepCommand,
+        cwd: remoteWorkDir,
+        timeoutMs: verifyTimeoutMs,
+      })
+      const stepPassed = stepRes.exitCode === 0 && !stepRes.timedOut && !stepRes.aborted
+      const stepCombined = `${stepRes.stdout}${stepRes.stderr ? `\n--- stderr ---\n${stepRes.stderr}` : ''}`.trim()
+      stepResults.push({
+        label: stepLabel,
+        passed: stepPassed,
+        exitCode: stepRes.exitCode,
+        timedOut: stepRes.timedOut,
+        command: stepCommand,
+        output: stepCombined,
+      })
+    }
+
+    const verifyDurationMs = Math.round(performance.now() - verifyStart)
+    const combinedLog = redactText(
+      stepResults
+        .map((s, i) => `=== Verify Step ${String(i + 1)}/${String(stepResults.length)} [${s.label}] passed=${String(s.passed)} exit=${String(s.exitCode)} ===\n${s.output}`)
+        .join('\n\n'),
+      secrets,
+    )
+    const passed = stepResults.every(s => s.passed)
+    const timedOut = stepResults.some(s => s.timedOut)
+    const exitCode = passed ? 0 : (stepResults.find(s => !s.passed)?.exitCode ?? 1)
+    const subtestStats = parseVerifySubtestStats(combinedLog)
+    const featuresPassed = stepResults.filter(s => s.passed).length
+    const featureStats = stepResults.length >= 2
+      ? {
+        passed: featuresPassed,
+        total: stepResults.length,
+        scorePct: Math.round((featuresPassed / stepResults.length) * 1000) / 10,
+        steps: stepResults.map(s => ({ label: s.label, passed: s.passed, exitCode: s.exitCode })),
+      }
+      : null
+
+    return {
+      passed,
+      exitCode,
+      timedOut,
+      verifyDurationMs,
+      verifyCommand,
+      fullOutput: combinedLog,
+      verifyOutput: combinedLog.slice(-MAX_LOG_CHARS),
+      subtestStats,
+      featureStats,
+    }
+  }
+
   const testPatch = materialized.testPatch ?? ''
   if (typeof testPatch === 'string' && testPatch.trim().length > 0) {
-    const remotePatch = `/tmp/bench-test-patch-${sanitizeTaskSlug(task.id)}.diff`
+    const remotePatch = `/tmp/bench-test-patch-${slug}.diff`
     await driver.uploadBytes(instance, remotePatch, Buffer.from(testPatch, 'utf8'))
     await execChecked(
       driver,
@@ -759,7 +867,6 @@ async function applyOfficialTestsAndVerifyInSandbox({
 
   // Copy held-out test directory when materialized provides one (e.g. Terminal-Bench tests/).
   // Unpack outside remoteWorkDir when hiddenTestsTargetRel !== '.' so anti-cheat checks on /app stay clean.
-  const slug = sanitizeTaskSlug(task.id)
   const hiddenTestsDir = materialized.hiddenTestsDir
     ?? materialized.metadata?.hiddenTestsDir
     ?? materialized.metadata?.testsDir
@@ -790,7 +897,6 @@ async function applyOfficialTestsAndVerifyInSandbox({
     linkedGlobalTests = true
   }
 
-  const verifyCommand = materialized.verifyCommand || task.verifyCommand
   let verifyRes
   try {
     verifyRes = await driver.exec(instance, {
@@ -811,6 +917,7 @@ async function applyOfficialTestsAndVerifyInSandbox({
     `${verifyRes.stdout}${verifyRes.stderr ? `\n--- stderr ---\n${verifyRes.stderr}` : ''}`.trim(),
     secrets,
   )
+  const subtestStats = parseVerifySubtestStats(combinedLog)
 
   return {
     passed: verifyRes.exitCode === 0 && !verifyRes.timedOut && !verifyRes.aborted,
@@ -820,6 +927,8 @@ async function applyOfficialTestsAndVerifyInSandbox({
     verifyCommand,
     fullOutput: combinedLog,
     verifyOutput: combinedLog.slice(-MAX_LOG_CHARS),
+    subtestStats,
+    featureStats: null,
   }
 }
 
@@ -891,7 +1000,10 @@ export async function runControlTrack({
       ? Math.round(performance.now() - jsDepsStart)
       : 0
     const tbenchDepsStart = performance.now()
-    if (tasks.some(t => t.suite === 'terminal-bench')) {
+    const needsTbenchVerifier = tasks.some(
+      t => t.suite === 'terminal-bench' || t.collaborationKind === 'tbench-best-of-n',
+    )
+    if (needsTbenchVerifier) {
       await installTerminalBenchVerifierInSandbox({
         driver,
         instance: controlSandbox,
@@ -899,7 +1011,7 @@ export async function runControlTrack({
         secrets,
       })
     }
-    const tbenchDepsSetupMs = tasks.some(t => t.suite === 'terminal-bench')
+    const tbenchDepsSetupMs = needsTbenchVerifier
       ? Math.round(performance.now() - tbenchDepsStart)
       : 0
     const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs + jsDepsSetupMs + tbenchDepsSetupMs
@@ -1146,10 +1258,14 @@ export async function runControlTrack({
           repeat,
           taskId: task.id,
           suite: task.suite,
+          dimension: task.dimension ?? null,
+          collaborationKind: task.collaborationKind ?? null,
           language: task.language,
           title: task.title,
           scenarios: activeControlScenarios,
           passed: taskPassed,
+          subtestStats: verifyResult.subtestStats ?? null,
+          featureStats: verifyResult.featureStats ?? null,
           setupDurationMs: totalSetupDurationMs,
           devDurationMs,
           verifyDurationMs: verifyResult.verifyDurationMs,
@@ -1190,6 +1306,8 @@ export async function runControlTrack({
             timedOut: verifyResult.timedOut,
             command: verifyResult.verifyCommand,
             output: verifyResult.verifyOutput,
+            subtestStats: verifyResult.subtestStats ?? null,
+            featureStats: verifyResult.featureStats ?? null,
           },
           stderr: redactText(headlessExec.stderr.trim().slice(-MAX_LOG_CHARS), secrets),
           assistantPreview: parsed.assistantText.slice(0, 1000),
@@ -1249,10 +1367,14 @@ export async function runControlTrack({
           repeat,
           taskId: task.id,
           suite: task.suite,
+          dimension: task.dimension ?? null,
+          collaborationKind: task.collaborationKind ?? null,
           language: task.language,
           title: task.title,
           scenarios: activeControlScenarios,
           passed: false,
+          subtestStats: verifyResult?.subtestStats ?? null,
+          featureStats: verifyResult?.featureStats ?? null,
           setupDurationMs: totalSetupDurationMs,
           devDurationMs,
           verifyDurationMs: verifyResult?.verifyDurationMs ?? 0,
@@ -1291,6 +1413,8 @@ export async function runControlTrack({
             timedOut: Boolean(verifyResult?.timedOut),
             command: task.verifyCommand,
             output: verifyResult?.verifyOutput ?? '',
+            subtestStats: verifyResult?.subtestStats ?? null,
+            featureStats: verifyResult?.featureStats ?? null,
           },
           stderr: '',
           assistantPreview: '',

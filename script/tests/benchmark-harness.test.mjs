@@ -36,6 +36,7 @@ import {
   estimateTokenCostUsd,
   extractSessionTelemetry,
   formatTasksCsv,
+  parseVerifySubtestStats,
 } from '../benchmark/metrics.mjs'
 import { generateBenchmarkReport } from '../benchmark/report.mjs'
 import {
@@ -78,18 +79,25 @@ test('manifest loads cleanly and satisfies official benchmark schema', async () 
   const manifest = await loadManifest()
   const tasks = validateManifestTasks(manifest)
 
-  assert.equal(tasks.length, 14, `expected 14 real benchmark tasks, got ${String(tasks.length)}`)
+  assert.equal(tasks.length, 22, `expected 22 real benchmark tasks, got ${String(tasks.length)}`)
 
-  const bySuite = { polyglot: 0, swebench: 0, 'terminal-bench': 0 }
+  const bySuite = { polyglot: 0, swebench: 0, 'terminal-bench': 0, multiagent: 0 }
+  const byDimension = {}
   const coveredScenarios = new Set()
   for (const task of tasks) {
     bySuite[task.suite] = (bySuite[task.suite] ?? 0) + 1
+    if (task.dimension) byDimension[task.dimension] = (byDimension[task.dimension] ?? 0) + 1
     for (const s of task.scenarios) coveredScenarios.add(String(s))
   }
 
   assert.equal(bySuite.polyglot, 8, 'expected 8 Aider Polyglot tasks')
   assert.equal(bySuite.swebench, 4, 'expected 4 SWE-bench Verified tasks')
   assert.equal(bySuite['terminal-bench'], 2, 'expected 2 Terminal-Bench tasks')
+  assert.equal(bySuite.multiagent, 8, 'expected 8 Multi-Agent collaboration tasks')
+  assert.equal(byDimension.d1_concurrent_overlap, 3, 'expected 3 D1 CooperBench concurrent collision tasks')
+  assert.equal(byDimension.d2_module_decomposition, 2, 'expected 2 D2 Commit0 parallel subsystem tasks')
+  assert.equal(byDimension.d3_release_evolution, 1, 'expected 1 D3 SWE-EVO release evolution task')
+  assert.equal(byDimension.d4_best_of_n_exploration, 2, 'expected 2 D4 Terminal-Bench Best-of-3 tasks')
   for (const scenario of ['1', '2', '3', '4', '5', '6']) {
     assert.ok(coveredScenarios.has(scenario), `manifest must cover Scenario ${scenario}`)
   }
@@ -131,7 +139,7 @@ test('validateManifestTasks rejects duplicate IDs and missing suite locators', (
 test('parseBenchmarkArgs parses defaults and explicit flags cleanly', () => {
   const defaults = parseBenchmarkArgs([])
   assert.equal(defaults.track, 'both')
-  assert.deepEqual(defaults.suites, ['polyglot', 'swebench', 'terminal-bench'])
+  assert.deepEqual(defaults.suites, ['polyglot', 'swebench', 'terminal-bench', 'multiagent'])
   assert.deepEqual(defaults.scenarios, ['1', '2', '3', '4', '5', '6'])
   assert.equal(defaults.dryRun, false)
   assert.equal(defaults.fetchOnly, false)
@@ -1582,4 +1590,161 @@ test('materializeTaskWorkspace strips ephemeral agent-deps pyproject.toml when D
     destDir: destKeep,
   })
   assert.equal(existsSync(join(destKeep, 'pyproject.toml')), true)
+})
+
+// ---------------------------------------------------------------------------
+// 14. Multi-Agent 4-Dimension Suite: symmetric prompts, subtest parsing,
+//     concurrent file overlap telemetry, and Breakdown by Collaboration Dimension
+// ---------------------------------------------------------------------------
+
+test('multiagent workerRoles prompts, subtest parsing, collaboration overlap telemetry, and dimension report work cleanly', t => {
+  const multiTask = {
+    id: 'multi-cooper-jinja-1465',
+    suite: 'multiagent',
+    dimension: 'd1_concurrent_overlap',
+    collaborationKind: 'cooperbench',
+    title: 'Jinja2 Dual-Feature Concurrent Edit',
+    workerRoles: [
+      { label: 'feat-default', assignment: 'Add default parameter to do_groupby in src/jinja2/filters.py' },
+      { label: 'feat-case', assignment: 'Add case_sensitive parameter to do_groupby in src/jinja2/filters.py' },
+    ],
+  }
+  const ctrlPrompt = buildScenario4Prompt({ task: multiTask, basePrompt: 'Implement both features.', mode: 'control' })
+  const cloudPrompt = buildScenario4Prompt({ task: multiTask, basePrompt: 'Implement both features.', mode: 'cloud' })
+
+  assert.ok(ctrlPrompt.includes('feat-default'))
+  assert.ok(ctrlPrompt.includes('feat-case'))
+  assert.ok(ctrlPrompt.includes('OMIT the optional `cwd` parameter'))
+  assert.equal(ctrlPrompt.includes('sandbox_import'), false)
+
+  assert.ok(cloudPrompt.includes('feat-default'))
+  assert.ok(cloudPrompt.includes('feat-case'))
+  assert.ok(cloudPrompt.includes('OMIT the optional `cwd` parameter'))
+  assert.ok(cloudPrompt.includes('sandbox_import'))
+  assert.ok(cloudPrompt.includes('branch_diff'))
+  assert.ok(cloudPrompt.includes('branch_merge'))
+
+  // Granular pytest subtest summary parser (single and multi-step)
+  const subSingle = parseVerifySubtestStats('...F...\n2 failed, 7 passed in 1.42s\n')
+  assert.deepEqual(subSingle, { passed: 7, failed: 2, errors: 0, total: 9, scorePct: 77.8 })
+
+  const subMulti = parseVerifySubtestStats(
+    '=== Verify Step 1/2 [f1] ===\n52 passed in 0.21s\n=== Verify Step 2/2 [f2] ===\n1 failed, 51 passed in 0.23s\n',
+  )
+  assert.deepEqual(subMulti, { passed: 103, failed: 1, errors: 0, total: 104, scorePct: 99.0 })
+
+  // Concurrent multi-subagent file overlap & branch_merge conflict telemetry
+  const tel = extractSessionTelemetry([
+    {
+      role: 'main',
+      sessionId: 'coord-1',
+      events: [
+        {
+          type: 'assistant/message',
+          time: 1000,
+          data: { usage: { inputTokens: 8000, cacheReadTokens: 0, outputTokens: 200, totalTokens: 8200 } },
+        },
+        { type: 'tool/call', time: 2000, data: { callId: 'm1', name: 'branch_merge', arguments: '{"source":"subagent-a"}' } },
+        {
+          type: 'tool/result',
+          time: 2050,
+          data: { callId: 'm1', isError: false, message: { toolCallId: 'm1', content: '{"status":"merged"}' } },
+        },
+        { type: 'tool/call', time: 2100, data: { callId: 'm2', name: 'branch_merge', arguments: '{"source":"subagent-b"}' } },
+        {
+          type: 'tool/result',
+          time: 2150,
+          data: { callId: 'm2', isError: false, message: { toolCallId: 'm2', content: '{"status":"conflict","conflicts":["src/jinja2/filters.py"]}' } },
+        },
+        { type: 'tool/call', time: 2200, data: { callId: 'd1', name: 'branch_diff', arguments: '{"branch":"subagent-b"}' } },
+        {
+          type: 'tool/result',
+          time: 2250,
+          data: { callId: 'd1', isError: false, message: { toolCallId: 'd1', content: 'diff --git a/src/jinja2/filters.py ...' } },
+        },
+      ],
+    },
+    {
+      role: 'subagent',
+      sessionId: 'sub-a',
+      label: 'feat-default',
+      events: [
+        {
+          type: 'assistant/message',
+          time: 1200,
+          data: { usage: { inputTokens: 12000, cacheReadTokens: 0, outputTokens: 400, totalTokens: 12400 } },
+        },
+        { type: 'tool/call', time: 1300, data: { callId: 'sa1', name: 'edit', arguments: '{"path":"src/jinja2/filters.py"}' } },
+        { type: 'tool/result', time: 1350, data: { callId: 'sa1', isError: false, message: { toolCallId: 'sa1', content: 'ok' } } },
+      ],
+    },
+    {
+      role: 'subagent',
+      sessionId: 'sub-b',
+      label: 'feat-case',
+      events: [
+        {
+          type: 'assistant/message',
+          time: 1250,
+          data: { usage: { inputTokens: 14000, cacheReadTokens: 0, outputTokens: 500, totalTokens: 14500 } },
+        },
+        { type: 'tool/call', time: 1400, data: { callId: 'sb1', name: 'write', arguments: '{"path":"./src/jinja2/filters.py"}' } },
+        { type: 'tool/result', time: 1450, data: { callId: 'sb1', isError: false, message: { toolCallId: 'sb1', content: 'ok' } } },
+      ],
+    },
+  ], { devDurationMs: 5000 })
+
+  assert.equal(tel.collaboration.coordinatorPeakContextTokens, 8000)
+  assert.ok(tel.collaboration.coordinatorContextOffloadPct > 70)
+  assert.deepEqual(tel.collaboration.concurrentFileOverlaps, ['src/jinja2/filters.py'])
+  assert.equal(tel.collaboration.concurrentFileOverlapCount, 1)
+  assert.equal(tel.collaboration.branchMergeCalls, 2)
+  assert.equal(tel.collaboration.branchMergeClean, 1)
+  assert.equal(tel.collaboration.branchMergeConflicts, 1)
+  assert.equal(tel.collaboration.branchDiffCalls, 1)
+
+  const tmpOut = mkdtempSync(join(tmpdir(), 'mayfly-bench-multi-rep-'))
+  t.after(() => rmSync(tmpOut, { recursive: true, force: true }))
+  const rep = generateBenchmarkReport({
+    runId: 'bench-multiagent-unit',
+    artifactsDir: tmpOut,
+    metadata: { suites: ['multiagent'], scenarios: ['1', '4'] },
+    results: {
+      control: [{
+        track: 'control',
+        taskId: 'multi-cooper-jinja-1465',
+        suite: 'multiagent',
+        dimension: 'd1_concurrent_overlap',
+        language: 'python',
+        scenarios: ['1', '4'],
+        passed: false,
+        doneOk: true,
+        devDurationMs: 45_000,
+        verifyDurationMs: 2_000,
+        featureStats: { passed: 1, total: 2, scorePct: 50 },
+        subtestStats: subMulti,
+        telemetry: tel,
+      }],
+      cloud: [{
+        track: 'cloud',
+        taskId: 'multi-cooper-jinja-1465',
+        suite: 'multiagent',
+        dimension: 'd1_concurrent_overlap',
+        language: 'python',
+        scenarios: ['1', '4'],
+        passed: true,
+        allGatesPassed: true,
+        doneOk: true,
+        devDurationMs: 42_000,
+        verifyDurationMs: 2_000,
+        featureStats: { passed: 2, total: 2, scorePct: 100 },
+        subtestStats: { passed: 104, failed: 0, errors: 0, total: 104, scorePct: 100 },
+        telemetry: tel,
+      }],
+    },
+  })
+  assert.ok(rep.markdown.includes('## Breakdown by Collaboration Dimension'))
+  assert.ok(rep.markdown.includes('d1_concurrent_overlap'))
+  assert.ok(rep.markdown.includes('[feat 1/2]'))
+  assert.ok(rep.markdown.includes('[feat 2/2]'))
 })

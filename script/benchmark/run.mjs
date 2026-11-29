@@ -29,7 +29,7 @@ import { runControlTrack } from './runner-control-e2b.mjs'
 import { runMayflyCloudTrack } from './runner-mayfly-cloud.mjs'
 
 const VALID_TRACKS = new Set(['control', 'cloud', 'both'])
-const VALID_SUITES = ['polyglot', 'swebench', 'terminal-bench']
+const VALID_SUITES = ['polyglot', 'swebench', 'terminal-bench', 'multiagent']
 const VALID_SCENARIOS = ['1', '2', '3', '4', '5', '6']
 const DEFAULT_TIMEOUT_MS = 300_000
 
@@ -40,7 +40,7 @@ Usage:
 
 Options:
   --track <control|cloud|both>              Tracks to run (default: both)
-  --suite <polyglot|swebench|terminal-bench|all>
+  --suite <polyglot|swebench|terminal-bench|multiagent|all>
                                             Comma-separated suite filter or "all" (default: all)
   --scenario <1,2,3,4,5,6|all>              Comma-separated scenario filter or "all" (default: all)
   --tasks <id1,id2,...>                     Optional comma-separated task ID subset
@@ -70,7 +70,7 @@ function normalizeSuites(raw) {
   const parts = parseCsvList(token, '--suite')
   for (const part of parts) {
     if (!VALID_SUITES.includes(part)) {
-      throw new Error(`Invalid --suite value "${part}"; expected polyglot, swebench, terminal-bench, or all`)
+      throw new Error(`Invalid --suite value "${part}"; expected polyglot, swebench, terminal-bench, multiagent, or all`)
     }
   }
   return parts
@@ -258,6 +258,16 @@ export function validateManifestTasks(manifest) {
     }
     if (task.suite === 'terminal-bench' && (typeof task.taskDir !== 'string' || task.taskDir.trim() === '')) {
       errors.push(`Terminal-Bench task "${String(task.id)}" requires taskDir`)
+    }
+    if (task.suite === 'multiagent') {
+      for (const field of ['dimension', 'collaborationKind']) {
+        if (typeof task[field] !== 'string' || task[field].trim() === '') {
+          errors.push(`Multi-agent task "${String(task.id)}" requires "${field}"`)
+        }
+      }
+      if (!Array.isArray(task.workerRoles) || task.workerRoles.length < 2) {
+        errors.push(`Multi-agent task "${String(task.id)}" requires at least 2 workerRoles`)
+      }
     }
   }
 
