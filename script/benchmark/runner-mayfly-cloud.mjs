@@ -1735,7 +1735,7 @@ export async function runMayflyCloudTrack({
 
   const driver = await driverFactory({
     ...e2bConfig,
-    requestTimeoutMs: Math.max(300_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
+    requestTimeoutMs: Math.max(900_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
   })
   let host = null
   let verifySandbox = null

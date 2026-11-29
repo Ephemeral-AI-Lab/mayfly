@@ -61,7 +61,7 @@ import {
 } from './runner-mayfly-cloud.mjs'
 
 const CONTROL_PROFILE_NAME = 'mayfly-bench-control'
-const BUNDLE_SCHEMA_VERSION = 'v3'
+const BUNDLE_SCHEMA_VERSION = 'v4'
 const REMOTE_RUNTIME_DIR = '/opt/mayfly-runtime'
 const REMOTE_DSH_HOME = '/opt/mayfly-dsh'
 const REMOTE_BENCH_ROOT = '/workspace/bench'
@@ -406,7 +406,14 @@ export function stageOfflineControlRuntime({
     cpSync(srcEntry, dstEntry, {
       recursive: true,
       verbatimSymlinks: true,
-      filter: src => !src.endsWith('.map'),
+      filter: src => {
+        const norm = src.replaceAll('\\', '/')
+        if (norm.endsWith('.map') || norm.endsWith('.pdb')) return false
+        if (norm.includes('/libreoffice-kit-wasm/assets/')) return false
+        if (/\/prebuilds\/(?:win32|darwin)-/u.test(norm)) return false
+        if (norm.includes('/third_party/conpty/')) return false
+        return true
+      },
     })
     // Prune any symlinks pointing to skipped non-Linux platform packages so no dangling links remain.
     const dstEntryNm = join(dstEntry, 'node_modules')
@@ -956,7 +963,7 @@ export async function runControlTrack({
   const secrets = collectSecrets(undefined, [e2bConfig?.apiKey, ...inputSecrets, ...credentialSecrets])
   const driver = await driverFactory({
     ...e2bConfig,
-    requestTimeoutMs: Math.max(300_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
+    requestTimeoutMs: Math.max(900_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
   })
   const selectedScenarioSet = new Set(scenarios.map(s => String(s)))
   const trackStartedAt = performance.now()
