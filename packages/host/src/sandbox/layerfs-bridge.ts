@@ -31,6 +31,7 @@ import {
 
 export const DEFAULT_LAYERFS_HOME = '/var/lib/mayfly/storage/layerfs-home'
 export const DEFAULT_LAYERFS_CACHE_DIR = '/var/lib/layerfs/cache'
+export const DEFAULT_LAYERFS_UV_THREADPOOL_SIZE = '64'
 export const DEFAULT_LAYERFS_SDK_PATH = '/opt/layerfs/sdk/node/src/index.js'
 export const DEFAULT_LAYERFS_STORE_NAME = 'mayfly'
 export const DEFAULT_LAYERFS_PROJECT_NAME = 'workspace'
@@ -285,6 +286,7 @@ export function buildLayerFsEnv(
   return {
     LAYERFS_HOME: home,
     XDG_CACHE_HOME: cacheDir,
+    UV_THREADPOOL_SIZE: DEFAULT_LAYERFS_UV_THREADPOOL_SIZE,
   }
 }
 

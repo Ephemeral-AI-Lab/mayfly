@@ -1005,4 +1005,166 @@ describe('headless runner', () => {
     })
     await expect(genericFailRun.promise).rejects.toThrow('Agent turn failed')
   })
+
+  it('waits for background subagents and queued inbox follow-up turns before settling multi-agent runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      let childRunning = true
+      const hMulti = createMockHarness({ hasSandbox: false })
+      hMulti.subagentTree.mockImplementation(async () => ({
+        ok: true as const,
+        value: [
+          {
+            kind: 'child' as const,
+            id: SessionId('child-async-1'),
+            parentId: hMulti.sid,
+            depth: 1,
+            label: 'worker-1',
+            mode: 'one-shot' as const,
+            activity: childRunning ? 'running' as const : 'inactive' as const,
+            hasChildren: false,
+          },
+        ],
+      }))
+
+      const run = runWith(hMulti, { outputFormat: 'jsonl' })
+      await vi.waitFor(() => { expect(hMulti.prompt).toHaveBeenCalledOnce() })
+
+      // Turn 1 dispatches async subagent and ends Turn 1 while child-async-1 is still running!
+      hMulti.sessionSnap.set({ ...hMulti.sessionSnap.getSnapshot(), running: true })
+      hMulti.convProj.set({
+        entries: [
+          {
+            kind: 'tool',
+            id: 't-sub',
+            seq: 1,
+            updatedSeq: 1,
+            turn: 1,
+            step: 1,
+            callId: 'c-sub-1',
+            name: 'subagent',
+            arguments: '{"prompt":"do work"}',
+            startedAt: 1,
+            channel: 'transcript',
+            result: { content: [], text: 'spawned', isError: false, endedAt: 2 },
+          },
+          {
+            kind: 'assistant',
+            id: 'a-turn1',
+            seq: 2,
+            updatedSeq: 2,
+            turn: 1,
+            step: 2,
+            text: 'Waiting on workers...',
+            streaming: false,
+          },
+        ],
+        streaming: false,
+        settledSteps: ['1:2'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 3, outcome: 'completed' }],
+      })
+      hMulti.sessionSnap.set({ ...hMulti.sessionSnap.getSnapshot(), running: false })
+
+      // Advance past multiple 250ms subagent polls — runner MUST NOT settle prematurely while childRunning is true!
+      await vi.advanceTimersByTimeAsync(600)
+      expect(run.events().some(e => e.type === 'done')).toBe(false)
+      expect(hMulti.subagentTree).toHaveBeenCalled()
+
+      // Subagent finishes and deposits its message in inbox 'next-turn' right before Turn 2 starts
+      childRunning = false
+      hMulti.inboxProj.set({ 'next-step': [], 'next-turn': [{ source: { kind: 'subagent-result' } }] })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(run.events().some(e => e.type === 'done')).toBe(false)
+
+      // Turn 2 consumes inbox, merges, and completes
+      hMulti.sessionSnap.set({ ...hMulti.sessionSnap.getSnapshot(), running: true })
+      hMulti.inboxProj.set({ 'next-step': [], 'next-turn': [] })
+      const turn1Entries = hMulti.convProj.getSnapshot()!.entries
+      hMulti.convProj.set({
+        entries: [
+          ...turn1Entries,
+          {
+            kind: 'assistant',
+            id: 'a-turn2',
+            seq: 3,
+            updatedSeq: 3,
+            turn: 2,
+            step: 1,
+            text: 'Merged and published!',
+            streaming: false,
+          },
+        ],
+        streaming: false,
+        settledSteps: ['1:2', '2:1'],
+        turns: [
+          { turn: 1, startedAt: 1, endedAt: 3, outcome: 'completed' },
+          { turn: 2, startedAt: 10, endedAt: 15, outcome: 'completed' },
+        ],
+      })
+      hMulti.sessionSnap.set({ ...hMulti.sessionSnap.getSnapshot(), running: false })
+
+      // Advance past quiescence probe + 100ms drain window
+      await vi.advanceTimersByTimeAsync(400)
+      const result = await run.promise
+      expect(result.text).toBe('Merged and published!')
+      expect(result.subagents).toEqual([
+        { sessionId: 'child-async-1', parentId: 'sess-1', depth: 1, label: 'worker-1', mode: 'one-shot', activity: 'inactive' },
+      ])
+
+      // Also cover drain-window interruption when root becomes busy mid-drain, plus abort clearing recheck timer
+      let slowProbe = Promise.withResolvers<{ readonly ok: true; readonly value: never[] }>()
+      const hDrainWake = createMockHarness({ hasSandbox: false })
+      let probeCalls = 0
+      hDrainWake.subagentTree.mockImplementation(() => {
+        probeCalls += 1
+        if (probeCalls === 1) return slowProbe.promise
+        return Promise.resolve({ ok: true as const, value: [] })
+      })
+      const drainRun = runWith(hDrainWake)
+      await vi.waitFor(() => { expect(hDrainWake.prompt).toHaveBeenCalledOnce() })
+      hDrainWake.factsProj.set({
+        phase: 'idle',
+        active: false,
+        turn: 1,
+        flowDownChars: 5,
+        runOutcome: 'completed',
+        agentCalls: [{ id: 'ac-1' } as never],
+      })
+      // Root becomes busy while probe #1 is in-flight -> probe #1 sees isRootBusy() and defers!
+      hDrainWake.factsProj.set({
+        phase: 'composing',
+        active: true,
+        turn: 2,
+        flowDownChars: 10,
+        agentCalls: [{ id: 'ac-1' } as never],
+      })
+      slowProbe.resolve({ ok: true, value: [] })
+      await vi.advanceTimersByTimeAsync(0)
+      // Turn 2 finishes -> enters 100ms drainTimer -> wake root at 50ms via inbox -> then finish cleanly!
+      hDrainWake.convProj.set({
+        entries: [{ kind: 'assistant', id: 'a-d1', seq: 1, updatedSeq: 1, turn: 2, step: 1, text: 'Final drain text', streaming: false }],
+        streaming: false,
+        settledSteps: ['2:1'],
+        turns: [{ turn: 2, startedAt: 1, endedAt: 2, outcome: 'completed' }],
+      })
+      hDrainWake.factsProj.set({
+        phase: 'idle',
+        active: false,
+        turn: 2,
+        flowDownChars: 10,
+        runOutcome: 'completed',
+        agentCalls: [{ id: 'ac-1' } as never],
+      })
+      await vi.advanceTimersByTimeAsync(50)
+      hDrainWake.inboxProj.set({ 'next-step': [{ source: { kind: 'late' } }], 'next-turn': [] })
+      await vi.advanceTimersByTimeAsync(60)
+      expect(probeCalls).toBeGreaterThanOrEqual(2)
+      hDrainWake.inboxProj.set({ 'next-step': [], 'next-turn': [] })
+      await vi.advanceTimersByTimeAsync(200)
+      const drainRes = await drainRun.promise
+      expect(drainRes.text).toBe('Final drain text')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

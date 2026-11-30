@@ -200,7 +200,9 @@ describe('LayerFsResidentClient & real UDS ws-helper integration', () => {
   it('exports worker constants and command builders', () => {
     expect(DEFAULT_WORKER_STARTUP_TIMEOUT_MS).toBe(30_000)
     expect(DEFAULT_WORKER_CLOSE_GRACE_MS).toBe(500)
+    expect(buildOneshotRpcCommand()).toContain('UV_THREADPOOL_SIZE=64')
     expect(buildOneshotRpcCommand()).toContain('await lfs.close()')
+    expect(buildResidentWorkerCommand('/custom/sdk.js')).toContain('UV_THREADPOOL_SIZE=64')
     expect(buildResidentWorkerCommand('/custom/sdk.js')).toContain('MAYFLY_WORKER_MODE=resident')
   })
 
@@ -262,10 +264,16 @@ describe('LayerFsResidentClient & real UDS ws-helper integration', () => {
     const w1Res = w1.envelope?.result as { existed: boolean, stat: { dev: number, ino: number, size: number, mtimeNs: string, ctimeNs: string } }
     expect(w1Res.existed).toBe(false)
 
-    // Verify 0600 socket permissions in shared runDir/tmp
+    // Verify 0600 socket permissions in shared runDir/tmp and scrubbing of UV_THREADPOOL_SIZE inside child execs
     const sockFiles = readdirSync(runTmpDir).filter(f => f.startsWith('.mf-'))
     expect(sockFiles.length).toBe(1)
     expect(statSync(join(runTmpDir, sockFiles[0]!)).mode & 0o777).toBe(0o600)
+    const envCheck = await client.request('workspaceExec', {
+      workspaceKey: 'main:ws-root',
+      shellCommand: 'unused',
+      execSpec: { command: 'printf "%s" "${UV_THREADPOOL_SIZE:-unset}"', cwd: wsRootPath },
+    })
+    expect((envCheck.envelope?.result as { stdout: string }).stdout).toBe('unset')
 
     const ver1 = `v1:${w1Res.stat.dev}:${w1Res.stat.ino}:${w1Res.stat.size}:${w1Res.stat.mtimeNs}:${w1Res.stat.ctimeNs}`
 
@@ -585,5 +593,55 @@ describe('LayerFsResidentClient & real UDS ws-helper integration', () => {
     await cCloseThrows.request('branchList', {})
     await cCloseThrows.close()
     expect(fallbackKilled).toBe(true)
+
+    // Control-plane WorkerTimeoutError kills wedged worker, respawns once for idempotent actions, and returns timedOut for mutating actions
+    let timeoutSpawns = 0
+    let hangControlOnce = true
+    let hangMutating = false
+    const cCtrlTimeout = new LayerFsResidentClient({
+      startSession: async req => {
+        timeoutSpawns += 1
+        let alive = true
+        let resolveClosed!: () => void
+        const closed = new Promise<void>(r => { resolveClosed = r })
+        req.onStdout?.(`${LAYERFS_WORKER_SENTINEL}${JSON.stringify({ ready: true })}\n`)
+        return {
+          pid: 700 + timeoutSpawns,
+          get alive() { return alive },
+          closed,
+          writeStdin: async data => {
+            const p = JSON.parse(String(data)) as { id: number, cancel?: boolean }
+            if (p.cancel) return
+            if (hangControlOnce) {
+              hangControlOnce = false
+              return
+            }
+            if (hangMutating) {
+              return
+            }
+            req.onStdout?.(`${LAYERFS_WORKER_SENTINEL}${JSON.stringify({ id: p.id, ok: true, result: { worker: timeoutSpawns } })}\n`)
+          },
+          closeStdin: async () => {
+            alive = false
+            resolveClosed()
+          },
+          kill: async () => {
+            alive = false
+            resolveClosed()
+          },
+        }
+      },
+      sdkPath: '/ok',
+      env: {},
+    })
+
+    const recovered = await cCtrlTimeout.request('branchList', {}, { timeoutMs: 35 })
+    expect(recovered.envelope?.result).toEqual({ worker: 2 })
+    expect(timeoutSpawns).toBe(2)
+
+    hangMutating = true
+    const mutTimedOut = await cCtrlTimeout.request('workspaceCommit', {}, { timeoutMs: 35 })
+    expect(mutTimedOut).toEqual({ timedOut: true })
+    expect(cCtrlTimeout.isConnected).toBe(false)
   })
 })

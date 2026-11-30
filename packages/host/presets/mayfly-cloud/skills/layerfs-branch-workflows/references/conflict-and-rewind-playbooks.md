@@ -5,7 +5,7 @@
 1. `branch_merge` is atomic: on conflict it creates no branch and returns `{ status: 'conflict', files: [{ path, line, ours, theirs }] }`.
 2. Inspect `ours` and `theirs`, check out or stay on the target working branch, write the reconciled file contents, and run the test suite.
 3. Re-run `branch_merge` (or publish the resolved branch directly once all changes from both branches are verified) using the returned `head` and `mainHead` cursors.
-4. When a clean `branch_merge` creates a new branch (returned in `branch`, e.g. `merge-<src>-<tgt>-<ts>`), `branch_checkout` that branch and run tests before `branch_publish`.
+4. When a clean `branch_merge` merges into your currently checked-out branch without `into`, your active workspace automatically switches onto the resulting `branch` (`checkedOut: true`). Only call `branch_checkout` manually when `checkedOut: false` (for example, when merging into an explicit `into` staging branch), then run tests before `branch_publish`.
 
 ## 3-way `sandbox_import` conflict resolution via rewound sync branch
 

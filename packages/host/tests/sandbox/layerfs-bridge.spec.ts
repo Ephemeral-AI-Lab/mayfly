@@ -14,6 +14,7 @@ import {
   DEFAULT_LAYERFS_CACHE_DIR,
   DEFAULT_LAYERFS_HOME,
   DEFAULT_LAYERFS_TIMEOUT_MS,
+  DEFAULT_LAYERFS_UV_THREADPOOL_SIZE,
   DEFAULT_WORKSPACE_EXEC_TIMEOUT_MS,
   LAYERFS_RESULT_SENTINEL,
   LayerFsBridge,
@@ -58,10 +59,12 @@ describe('LayerFsBridge helpers', () => {
     expect(buildLayerFsEnv()).toEqual({
       LAYERFS_HOME: DEFAULT_LAYERFS_HOME,
       XDG_CACHE_HOME: DEFAULT_LAYERFS_CACHE_DIR,
+      UV_THREADPOOL_SIZE: DEFAULT_LAYERFS_UV_THREADPOOL_SIZE,
     })
     expect(buildLayerFsEnv('/custom/home', '/custom/cache')).toEqual({
       LAYERFS_HOME: '/custom/home',
       XDG_CACHE_HOME: '/custom/cache',
+      UV_THREADPOOL_SIZE: '64',
     })
   })
 

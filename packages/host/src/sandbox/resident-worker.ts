@@ -53,6 +53,7 @@ export const WS_HELPER_SCRIPT = [
   'if (!sockPath) process.exit(2);',
   'delete process.env.MAYFLY_HELPER_SOCK;',
   'delete process.env.LAYERFS_HOME;',
+  'delete process.env.UV_THREADPOOL_SIZE;',
   'try { process.chdir("/"); } catch {}',
   'const activeProcs = new Map();',
   'let cleaned = false;',
@@ -319,7 +320,12 @@ export const WS_HELPER_SCRIPT = [
   '    default: throw codeErr("InvalidInput", `Unknown helper op: ${String(req.op)}`);',
   '  }',
   '};',
+  'let connected = false;',
+  'const connectTimer = setTimeout(() => { if (!connected) cleanupAndExit(1); }, 5000);',
   'const server = net.createServer(conn => {',
+  '  if (connected) { conn.destroy(); return; }',
+  '  connected = true;',
+  '  clearTimeout(connectTimer);',
   '  conn.setEncoding("utf8");',
   '  const send = obj => { if (!conn.destroyed) conn.write(JSON.stringify(obj) + "\\n"); };',
   '  let buf = "";',
@@ -1006,12 +1012,12 @@ export const LAYERFS_WORKER_SCRIPT = [
 
 /** Build the one-shot `node --input-type=module` command string for fallback `exec` RPCs. */
 export function buildOneshotRpcCommand(): string {
-  return `node --input-type=module -e ${posixSingleQuote(LAYERFS_WORKER_SCRIPT)}`
+  return `UV_THREADPOOL_SIZE=64 node --input-type=module -e ${posixSingleQuote(LAYERFS_WORKER_SCRIPT)}`
 }
 
 /** Build the persistent `exec node --input-type=module` command string for `startSession`. */
 export function buildResidentWorkerCommand(sdkPath: string): string {
-  return `MAYFLY_WORKER_MODE=resident MAYFLY_LAYERFS_SDK=${posixSingleQuote(sdkPath)} exec node --input-type=module -e ${posixSingleQuote(LAYERFS_WORKER_SCRIPT)}`
+  return `UV_THREADPOOL_SIZE=64 MAYFLY_WORKER_MODE=resident MAYFLY_LAYERFS_SDK=${posixSingleQuote(sdkPath)} exec node --input-type=module -e ${posixSingleQuote(LAYERFS_WORKER_SCRIPT)}`
 }
 
 /** Structured RPC response envelope emitted by the resident or one-shot LayerFS worker. */
@@ -1250,6 +1256,12 @@ export class LayerFsResidentClient {
         return { aborted: true }
       }
       if (err instanceof WorkerTimeoutError) {
+        if (action !== 'workspaceExec' && action !== 'workspaceFileOp') {
+          await this.close()
+          if (allowRespawn && IDEMPOTENT_WORKER_ACTIONS.has(action)) {
+            return this.#requestWithRetry(action, params, options, false)
+          }
+        }
         return { timedOut: true }
       }
       const canRetry = allowRespawn && (!writeSucceeded || IDEMPOTENT_WORKER_ACTIONS.has(action))

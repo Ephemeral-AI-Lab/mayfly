@@ -90,6 +90,8 @@ function makeFakeDriver(options: {
   const uploads: Array<{ path: string, size: number }> = []
   const mountPathPrefix = options.mountPathPrefix ?? '/var/lib/layerfs/sbx/workspaces'
 
+  const knownBranches = new Set<string>(['main'])
+
   const instance = (id: string): SandboxInstance => ({
     id,
     driver: 'e2b',
@@ -146,8 +148,20 @@ function makeFakeDriver(options: {
           }
           case 'workspaceUnmount': return okRpc({})
           case 'workspaceCommit': return okRpc({ id: 'c-commit', message: parsed.params['message'] })
-          case 'branchFork': return okRpc({ name: parsed.params['name'], head: 'c1', base: 'c1', isMain: false, workspace: null })
-          case 'branchList': return okRpc({ branches: [{ name: 'main', head: 'c1', base: null, isMain: true, workspace: 'main:ws-root' }] })
+          case 'branchFork': {
+            const forkedName = String(parsed.params['name'])
+            knownBranches.add(forkedName)
+            return okRpc({ name: forkedName, head: 'c1', base: 'c1', isMain: false, workspace: null })
+          }
+          case 'branchList': return okRpc({
+            branches: [...knownBranches].map(name => ({
+              name,
+              head: 'c1',
+              base: name === 'main' ? null : 'c1',
+              isMain: name === 'main',
+              workspace: name === 'main' ? 'main:ws-root' : null,
+            })),
+          })
           case 'branchDiff': return okRpc({
             files: [
               { path: 'added.txt', status: 'added' },
@@ -155,7 +169,12 @@ function makeFakeDriver(options: {
             ],
             patch: 'diff --git a/added.txt',
           })
-          case 'branchMerge': return okRpc({ commit: 'c-merge', summary: 'merged ok' })
+          case 'branchMerge': {
+            if (typeof parsed.params['into'] === 'string' && parsed.params['into'] !== '') {
+              knownBranches.add(parsed.params['into'])
+            }
+            return okRpc({ commit: 'c-merge', summary: 'merged ok' })
+          }
           case 'branchRewind': return okRpc({ commit: parsed.params['toCommit'] })
           case 'branchPublish': return okRpc({ layer: 'layer-42', commit: 'c-pub' })
           case 'workspaceFileOp': {
@@ -3605,6 +3624,291 @@ describe('MayflySandboxService', () => {
 
     await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'destroy', confirm: true }, sig)
     expect(bound.bridge.hasResidentSession).toBe(false)
+
+    await ctx.fiber.dispose()
+  })
+
+  it('enforces transactional branch_checkout rollback, auto-advances branch_merge on currentBranch, synthesizes branch_diff patches, and unmounts disposed subagents', async () => {
+    const hostRoot = await makeTempDir()
+    const ctx = new Context()
+    const registeredTools = new Map<string, ToolDefinition>()
+    ctx.provide('tools', {
+      register(def: ToolDefinition) {
+        registeredTools.set(def.name, def)
+        return () => { registeredTools.delete(def.name) }
+      },
+    } as never)
+
+    const branchFiles = new Map<string, Map<string, Uint8Array>>([
+      ['main', new Map([['src/app.py', Buffer.from('x = 1\n', 'utf8')], ['src/old.py', Buffer.from('old = True\n', 'utf8')]])],
+    ])
+    const wsToBranch = new Map<string, string>()
+    let failMountForBranch: string | null = null
+    let throwNotMountedOnCommitOnce = false
+    let throwNotMountedOnUnmountOnce = false
+    let failDiffReadOnce = false
+    const rpcLog: Array<{ action: string, params: Record<string, unknown> }> = []
+
+    const driver: SandboxDriver = {
+      kind: 'e2b',
+      capabilities: {
+        pauseResume: true,
+        preservesMemoryAcrossPause: true,
+        preservesFuseAcrossPause: true,
+        supportsFileTransfer: false,
+      },
+      async create() { return { id: 'sbx-tx', driver: 'e2b', template: 'base', createdAt: 1 } },
+      async connect(id) { return { id, driver: 'e2b', template: 'base', createdAt: 1 } },
+      async pause() {},
+      async kill() {},
+      async uploadBytes() {},
+      async downloadBytes() { return new Uint8Array() },
+      getPortUrl(inst, port) { return `https://${String(port)}-${inst.id}.e2b.app` },
+      async exec(_inst, req) {
+        if (req.command.includes('MAYFLY_STORAGE_TIER')) {
+          return { exitCode: 0, stdout: 'MAYFLY_STORAGE_TIER=loop-ext4\n', stderr: '', timedOut: false, aborted: false }
+        }
+        if (req.stdin === undefined) {
+          return { exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false }
+        }
+        const parsed = JSON.parse(req.stdin) as { action: string, params: Record<string, unknown> }
+        rpcLog.push(parsed)
+        const ok = (result: unknown) => ({
+          exitCode: 0,
+          stdout: `${LAYERFS_RESULT_SENTINEL}${JSON.stringify({ ok: true, result })}\n`,
+          stderr: '',
+          timedOut: false,
+          aborted: false,
+        })
+        const err = (code: string, message: string) => ({
+          exitCode: 0,
+          stdout: `${LAYERFS_RESULT_SENTINEL}${JSON.stringify({ ok: false, error: { code, message } })}\n`,
+          stderr: '',
+          timedOut: false,
+          aborted: false,
+        })
+
+        switch (parsed.action) {
+          case 'ensureInitialized':
+            return ok({ initialized: true })
+          case 'branchFork': {
+            const name = String(parsed.params['name'])
+            const from = String(parsed.params['from'] ?? 'main')
+            branchFiles.set(name, new Map(branchFiles.get(from) ?? []))
+            return ok({ name, head: `c-${name}`, base: `c-${from}`, isMain: false, workspace: null })
+          }
+          case 'branchList':
+            return ok({
+              branches: [...branchFiles.keys()].map(name => ({
+                name,
+                head: `c-${name}`,
+                base: name === 'main' ? null : 'c-main',
+                isMain: name === 'main',
+                workspace: null,
+              })),
+            })
+          case 'workspaceMount': {
+            const br = String(parsed.params['branch'])
+            if (failMountForBranch === br) {
+              failMountForBranch = null
+              return err('MountFailed', `failed to mount ${br}`)
+            }
+            const wsName = String(parsed.params['workspaceName'])
+            wsToBranch.set(`main:${wsName}`, br)
+            return ok({ ws: `main:${wsName}`, path: `/var/lib/layerfs/sbx/workspaces/${wsName}` })
+          }
+          case 'workspaceUnmount': {
+            wsToBranch.delete(String(parsed.params['workspaceKey']))
+            if (throwNotMountedOnUnmountOnce) {
+              throwNotMountedOnUnmountOnce = false
+              return err('NotMounted', 'workspace main:ws-root is not mounted')
+            }
+            return ok({})
+          }
+          case 'workspaceCommit': {
+            if (throwNotMountedOnCommitOnce) {
+              throwNotMountedOnCommitOnce = false
+              return err('NotMounted', 'workspace main:ws-root is not mounted')
+            }
+            return ok({ id: 'c-commit' })
+          }
+          case 'branchMerge': {
+            const into = String(parsed.params['into'])
+            const src = String(parsed.params['source'])
+            const tgt = String(parsed.params['target'])
+            const mergedMap = new Map(branchFiles.get(tgt) ?? [])
+            for (const [k, v] of branchFiles.get(src) ?? []) {
+              mergedMap.set(k, v)
+            }
+            branchFiles.set(into, mergedMap)
+            return ok({ branch: into, head: `c-${into}`, summary: `${src}+${tgt}` })
+          }
+          case 'branchDiff': {
+            const from = String(parsed.params['from'])
+            const to = String(parsed.params['to'])
+            const a = branchFiles.get(from) ?? new Map()
+            const b = branchFiles.get(to) ?? new Map()
+            const all = new Set([...a.keys(), ...b.keys()])
+            const files: Array<{ path: string, status: string }> = []
+            for (const rel of all) {
+              const av = a.get(rel)
+              const bv = b.get(rel)
+              if (av === undefined && bv !== undefined) files.push({ path: rel, status: 'added' })
+              else if (av !== undefined && bv === undefined) files.push({ path: rel, status: 'deleted' })
+              else if (av !== undefined && bv !== undefined && Buffer.compare(av, bv) !== 0) files.push({ path: rel, status: 'modified' })
+            }
+            // Return empty patch: '' just like real @layerfs/node!
+            return ok({ files, patch: '' })
+          }
+          case 'fileStat':
+          case 'workspaceFileOp': {
+            if (failDiffReadOnce) {
+              failDiffReadOnce = false
+              return err('IOError', 'simulated read error')
+            }
+            const opPayload = parsed.params['opPayload'] as { op?: string, filePath?: string } | undefined
+            const rawPath = String(parsed.params['filePath'] ?? opPayload?.filePath ?? '')
+            const rel = rawPath.replace(/^\/var\/lib\/layerfs\/sbx\/workspaces\/[^/]+\//u, '').replace(/^\/+/u, '')
+            const wsKey = typeof parsed.params['workspaceKey'] === 'string' ? parsed.params['workspaceKey'] : undefined
+            const brName = (wsKey === undefined ? undefined : wsToBranch.get(wsKey))
+              ?? String(parsed.params['branch'] ?? 'work')
+            const map = branchFiles.get(brName) ?? branchFiles.get('work') ?? new Map()
+            const buf = map.get(rel)
+            if (parsed.action === 'fileStat' || opPayload?.op === 'stat') {
+              if (buf !== undefined) {
+                return ok({ type: 'file', size: buf.byteLength, dev: 1, ino: 1, mtimeNs: '1', ctimeNs: '1', mode: 0o100644 })
+              }
+              if ([...map.keys()].some(k => k.startsWith(`${rel}/`))) {
+                return ok({ type: 'directory', size: 0, dev: 1, ino: 1, mtimeNs: '1', ctimeNs: '1', mode: 0o040755 })
+              }
+              return ok(null)
+            }
+            if (buf === undefined) return err('NoSuchPath', 'missing')
+            return ok({ content: Buffer.from(buf).toString('base64'), encoding: 'base64', size: buf.byteLength })
+          }
+          case 'fileRead': {
+            if (failDiffReadOnce) {
+              failDiffReadOnce = false
+              return err('IOError', 'simulated read error')
+            }
+            const rel = String(parsed.params['filePath'] ?? '').replace(/^\/+/u, '')
+            const brName = String(parsed.params['branch'] ?? 'work')
+            const buf = branchFiles.get(brName)?.get(rel)
+            if (buf === undefined) return err('NoSuchPath', 'missing')
+            return ok({ content: Buffer.from(buf).toString('base64'), encoding: 'base64', size: buf.byteLength })
+          }
+          default:
+            return ok({})
+        }
+      },
+    }
+
+    const service = new MayflySandboxService(ctx, { driverFactory: () => driver })
+    const mainAgent = { id: 'sess-tx' as SessionId } as Agent
+    const entry = service.bindSession({ sessionId: 'sess-tx', hostRoot, agent: mainAgent, driver })
+    await service.performAction('sess-tx', { sessionId: 'sess-tx' as SessionId, action: 'wake' }, new AbortController().signal)
+    expect(entry.currentBranch).toBe('work')
+
+    // 1. Non-existent branch_checkout (create: false) fails BEFORE unmounting main:ws-root!
+    const unmountsBeforeMissing = rpcLog.filter(r => r.action === 'workspaceUnmount').length
+    await expect(
+      registeredTools.get('branch_checkout')!.execute({ branch: 'non-existent', create: false }, makeToolRunContext(mainAgent)),
+    ).rejects.toThrow(/does not exist/u)
+    expect(rpcLog.filter(r => r.action === 'workspaceUnmount').length).toBe(unmountsBeforeMissing)
+    expect(entry.currentBranch).toBe('work')
+
+    // 2. Mount failure during branch_checkout rolls back and remounts previousBranch ('work')!
+    await registeredTools.get('branch_checkout')!.execute({ branch: 'feat-rb', create: true }, makeToolRunContext(mainAgent))
+    expect(entry.currentBranch).toBe('feat-rb')
+    failMountForBranch = 'work'
+    await expect(
+      registeredTools.get('branch_checkout')!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent)),
+    ).rejects.toThrow(/failed to mount work/u)
+    expect(entry.currentBranch).toBe('feat-rb')
+    expect(rpcLog.at(-1)).toMatchObject({ action: 'workspaceMount', params: { branch: 'feat-rb', workspaceName: 'ws-root' } })
+
+    // 3. Self-healing checkout when workspace was previously unmounted (NotMounted on commit & unmount)
+    throwNotMountedOnCommitOnce = true
+    throwNotMountedOnUnmountOnce = true
+    const healed = await registeredTools.get('branch_checkout')!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
+    expect(healed).toMatchObject({ branch: 'work', previousBranch: 'feat-rb' })
+    expect(entry.currentBranch).toBe('work')
+
+    // 4. Spawn 2 subagents, modify files, synthesize unified diff patch (added + modified + deleted + oversized + ignored), and commit mounted subagent!
+    const sub1 = { id: 'sub-tx-1' as SessionId } as Agent
+    const sub2 = { id: 'sub-tx-2' as SessionId } as Agent
+    const sub1Binding = await entry.subagents.onSubagentSpawn({
+      parentBinding: service.resolveSessionRuntime('sess-tx')!.binding,
+      childAgent: sub1,
+      childLabel: 'w1',
+    })
+    const sub2Binding = await entry.subagents.onSubagentSpawn({
+      parentBinding: service.resolveSessionRuntime('sess-tx')!.binding,
+      childAgent: sub2,
+      childLabel: 'w2',
+    })
+    const sub1Map = branchFiles.get(sub1Binding.branchName)!
+    sub1Map.set('src/app.py', Buffer.from('x = 2\n', 'utf8'))
+    sub1Map.set('src/new.py', Buffer.from('added = True\n', 'utf8'))
+    sub1Map.delete('src/old.py')
+    sub1Map.set('src/huge.txt', Buffer.alloc(MAX_DIFF_INPUT_BYTES + 16, 0x61))
+    sub1Map.set('.pytest_cache/v/cache/nodeids', Buffer.from('[]', 'utf8'))
+    branchFiles.get(sub2Binding.branchName)!.set('src/w2.py', Buffer.from('w2 = 1\n', 'utf8'))
+
+    rpcLog.length = 0
+    const diffOut = await registeredTools.get('branch_diff')!.execute(
+      { from: 'work', to: sub1Binding.branchName },
+      makeToolRunContext(mainAgent),
+    ) as { patch: string, fileCount: number, ignoredCount?: number }
+    // Main Agent diffing sub1Binding.branchName committed BOTH 'work' and mounted sub1Binding.workspaceKey!
+    const committedWsKeys = rpcLog.filter(r => r.action === 'workspaceCommit').map(r => r.params['workspaceKey'])
+    expect(committedWsKeys).toContain('main:ws-root')
+    expect(committedWsKeys).toContain(sub1Binding.workspaceKey)
+    expect(diffOut.fileCount).toBe(4)
+    expect(diffOut.ignoredCount).toBe(1)
+    expect(diffOut.patch).toContain('-x = 1')
+    expect(diffOut.patch).toContain('+x = 2')
+    expect(diffOut.patch).toContain('+added = True')
+    expect(diffOut.patch).toContain('-old = True')
+    expect(diffOut.patch).toContain('large file diff omitted')
+
+    // Read error during synthesis degrades gracefully to returning file list with empty patch
+    failDiffReadOnce = true
+    const degradedDiff = await registeredTools.get('branch_diff')!.execute(
+      { from: 'work', to: sub2Binding.branchName },
+      makeToolRunContext(mainAgent),
+    ) as { patch: string, fileCount: number }
+    expect(degradedDiff.fileCount).toBe(1)
+    expect(degradedDiff.patch).toBe('')
+
+    // 5. Chained branch_merge without target/into auto-advances currentBranch across both subagents!
+    const merge1 = await registeredTools.get('branch_merge')!.execute(
+      { source: sub1Binding.branchName },
+      makeToolRunContext(mainAgent),
+    ) as { status: string, branch: string, checkedOut: boolean, currentBranch: string }
+    expect(merge1.status).toBe('merged')
+    expect(merge1.checkedOut).toBe(true)
+    expect(entry.currentBranch).toBe(merge1.branch)
+    expect(merge1.currentBranch).toBe(merge1.branch)
+
+    const merge2 = await registeredTools.get('branch_merge')!.execute(
+      { source: sub2Binding.branchName },
+      makeToolRunContext(mainAgent),
+    ) as { status: string, branch: string, checkedOut: boolean, currentBranch: string }
+    expect(merge2.checkedOut).toBe(true)
+    expect(entry.currentBranch).toBe(merge2.branch)
+    expect(branchFiles.get(merge2.branch)?.has('src/new.py')).toBe(true)
+    expect(branchFiles.get(merge2.branch)?.has('src/w2.py')).toBe(true)
+
+    // 6. handleAgentDisposed unmounts subagent workspace when running, and skips remote unmount when paused!
+    rpcLog.length = 0
+    await service.handleAgentDisposed({ agent: sub1 })
+    expect(rpcLog.some(r => r.action === 'workspaceUnmount' && r.params['workspaceKey'] === sub1Binding.workspaceKey)).toBe(true)
+
+    await service.performAction('sess-tx', { sessionId: 'sess-tx' as SessionId, action: 'pause' }, new AbortController().signal)
+    rpcLog.length = 0
+    await service.handleAgentDisposed({ agent: sub2 })
+    expect(rpcLog.some(r => r.action === 'workspaceUnmount')).toBe(false)
 
     await ctx.fiber.dispose()
   })

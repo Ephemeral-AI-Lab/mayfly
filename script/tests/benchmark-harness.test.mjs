@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import * as http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -839,36 +839,99 @@ test('extractAuditSignals handles real auditSessionTraces numeric *Calls and arr
 // 9. Regression: Track A read-only offline bundle smoke check & devDep safety
 // ---------------------------------------------------------------------------
 
-test('stageOfflineControlRuntime builds self-contained closure without mutating ROOT/node_modules', t => {
-  const tmpStage = mkdtempSync(join(tmpdir(), 'mayfly-ctrl-stage-test-'))
-  t.after(() => rmSync(tmpStage, { recursive: true, force: true }))
+test('stageOfflineControlRuntime builds self-contained closure without mutating workspaceRoot/node_modules', t => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'mayfly-ctrl-stage-test-'))
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }))
 
-  const tsdownBefore = existsSync(join(ROOT, 'node_modules', '.bin', 'tsdown'))
+  const fakeWs = join(tmpRoot, 'src-ws')
+  const tmpStage = join(tmpRoot, 'staged')
+  const pnpmDir = join(fakeWs, 'node_modules', '.pnpm')
+  mkdirSync(join(fakeWs, 'node_modules', '.bin'), { recursive: true })
+  writeFileSync(join(fakeWs, 'node_modules', '.bin', 'tsdown'), '#!/bin/sh\n', 'utf8')
+  writeFileSync(join(fakeWs, 'package.json'), JSON.stringify({ name: 'mayfly-monorepo', private: true }), 'utf8')
+
+  // Transitive .pnpm entries: runtime (@deepseek-ai/cordis -> leaf-dep), wasm bloat, and skipped darwin pkg
+  const cordisPkg = join(pnpmDir, '@deepseek-ai+cordis@1.0.0', 'node_modules', '@deepseek-ai', 'cordis')
+  const leafPkg = join(pnpmDir, 'leaf-dep@1.0.0', 'node_modules', 'leaf-dep')
+  const darwinPkg = join(pnpmDir, 'addon-darwin-arm64@1.0.0', 'node_modules', 'addon-darwin-arm64')
+  const wasmAssets = join(pnpmDir, 'leaf-dep@1.0.0', 'node_modules', 'libreoffice-kit-wasm', 'assets')
+  mkdirSync(cordisPkg, { recursive: true })
+  mkdirSync(leafPkg, { recursive: true })
+  mkdirSync(darwinPkg, { recursive: true })
+  mkdirSync(wasmAssets, { recursive: true })
+  writeFileSync(join(cordisPkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/cordis', type: 'module', main: 'index.js' }), 'utf8')
+  writeFileSync(join(cordisPkg, 'index.js'), 'import { leaf } from "leaf-dep"; export const ok = leaf;\n', 'utf8')
+  writeFileSync(join(cordisPkg, 'index.js.map'), '{}', 'utf8')
+  writeFileSync(join(leafPkg, 'package.json'), JSON.stringify({ name: 'leaf-dep', type: 'module', main: 'index.js' }), 'utf8')
+  writeFileSync(join(leafPkg, 'index.js'), 'export const leaf = "CORDIS_OK";\n', 'utf8')
+  writeFileSync(join(wasmAssets, 'dsoffice.wasm'), 'huge-wasm', 'utf8')
+  writeFileSync(join(darwinPkg, 'index.js'), 'export default 1;\n', 'utf8')
+
+  // Relative symlinks inside .pnpm/<entry>/node_modules (including optional link to skipped darwin pkg)
+  symlinkSync('../../leaf-dep@1.0.0/node_modules/leaf-dep', join(pnpmDir, '@deepseek-ai+cordis@1.0.0', 'node_modules', 'leaf-dep'))
+  symlinkSync('../../addon-darwin-arm64@1.0.0/node_modules/addon-darwin-arm64', join(pnpmDir, '@deepseek-ai+cordis@1.0.0', 'node_modules', 'addon-darwin-arm64'))
+  mkdirSync(join(pnpmDir, 'node_modules'), { recursive: true })
+  symlinkSync('../leaf-dep@1.0.0/node_modules/leaf-dep', join(pnpmDir, 'node_modules', 'leaf-dep'))
+
+  for (const pkg of ['ui', 'host', 'mayfly', 'cli']) {
+    const pkgDir = join(fakeWs, 'packages', pkg)
+    mkdirSync(join(pkgDir, 'lib'), { recursive: true })
+    const deps = pkg === 'mayfly' ? { '@deepseek-ai/cordis': '1.0.0' } : {}
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      JSON.stringify({ name: `@ephemeral-ai/${pkg}`, type: 'module', dependencies: deps, devDependencies: { tsdown: '1.0.0' } }),
+      'utf8',
+    )
+    writeFileSync(join(pkgDir, 'lib', 'index.js'), 'export const ready = true;\n', 'utf8')
+    if (pkg === 'host') {
+      writeFileSync(join(pkgDir, 'cordis.patch.yml'), '[]\n', 'utf8')
+      mkdirSync(join(pkgDir, 'presets'), { recursive: true })
+    }
+    if (pkg === 'mayfly') {
+      writeFileSync(join(pkgDir, 'lib', 'bin.js'), 'if (process.argv.includes("--help")) process.exit(0);\n', 'utf8')
+      writeFileSync(join(pkgDir, 'lib', 'client.js'), 'import { ok } from "@deepseek-ai/cordis"; export { ok };\n', 'utf8')
+      writeFileSync(join(pkgDir, 'lib', 'runner-abc.js'), 'import { ok } from "@deepseek-ai/cordis"; export const r = ok;\n', 'utf8')
+      mkdirSync(join(pkgDir, 'node_modules', '@deepseek-ai'), { recursive: true })
+      symlinkSync(
+        '../../../../node_modules/.pnpm/@deepseek-ai+cordis@1.0.0/node_modules/@deepseek-ai/cordis',
+        join(pkgDir, 'node_modules', '@deepseek-ai', 'cordis'),
+      )
+    }
+  }
+
   const staged = stageOfflineControlRuntime({
     stageRoot: tmpStage,
-    workspaceRoot: ROOT,
+    workspaceRoot: fakeWs,
     localPatchText: '- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    model: deepseek-flash\n',
   })
 
-  // Verify ROOT/node_modules devDependencies were NOT touched/pruned.
-  assert.equal(existsSync(join(ROOT, 'node_modules', '.bin', 'tsdown')), tsdownBefore)
-  assert.ok(staged.pnpmEntryCount > 20, `expected full transitive runtime closure, got ${String(staged.pnpmEntryCount)} entries`)
+  // Verify workspaceRoot/node_modules devDependencies were NOT touched/pruned, and bloat was excluded.
+  assert.equal(existsSync(join(fakeWs, 'node_modules', '.bin', 'tsdown')), true)
+  assert.equal(staged.pnpmEntryCount, 2)
+  assert.equal(
+    existsSync(join(staged.workspaceDir, 'node_modules/.pnpm/leaf-dep@1.0.0/node_modules/libreoffice-kit-wasm/assets/dsoffice.wasm')),
+    false,
+  )
+  assert.equal(
+    existsSync(join(staged.workspaceDir, 'node_modules/.pnpm/@deepseek-ai+cordis@1.0.0/node_modules/@deepseek-ai/cordis/index.js.map')),
+    false,
+  )
 
-  // Verify zero symlinks escape tmpStage.
+  // Verify zero symlinks escape tmpStage and dangling darwin symlink was pruned.
   const escaping = []
   const scanSymlinks = dir => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name)
       if (entry.isSymbolicLink()) {
         const abs = resolve(dirname(full), readlinkSync(full))
-        if (!abs.startsWith(tmpStage)) escaping.push(`${full} -> ${abs}`)
+        if (!abs.startsWith(tmpStage) || !existsSync(abs)) escaping.push(`${full} -> ${abs}`)
       } else if (entry.isDirectory()) {
         scanSymlinks(full)
       }
     }
   }
   scanSymlinks(staged.workspaceDir)
-  assert.deepEqual(escaping, [], `found symlinks escaping staged control bundle: ${escaping.join(', ')}`)
+  assert.deepEqual(escaping, [], `found escaping or broken symlinks in staged control bundle: ${escaping.join(', ')}`)
 
   // Smoke check: mayfly --help, client.js + runner-*.js imports (including @deepseek-ai/cordis!).
   execFileSync(process.execPath, [staged.mayflyBin, '--help'], { stdio: ['ignore', 'pipe', 'pipe'] })

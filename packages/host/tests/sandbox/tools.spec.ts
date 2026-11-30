@@ -298,14 +298,44 @@ describe('registerSandboxBranchTools', () => {
       commitId: 'm2',
       summary: 'merged with mainHead',
       mainHead: 'layer-1',
+      checkedOut: false,
+      currentBranch: 'work',
     })
     expect(await mergeTool.execute({ source: 'subagent/worker-1', target: 'work', into: 'work' }, makeRunContext(mainAgent))).toEqual({
       status: 'merged',
       commitId: 'm2',
       head: 'm2',
       mainHead: 'layer-1',
+      checkedOut: false,
+      currentBranch: 'work',
       summary: 'merged with mainHead',
     })
+    vi.mocked(controller.branchMerge).mockResolvedValueOnce({
+      status: 'merged',
+      commitId: 'm3',
+      summary: 'auto-checked-out merge',
+      branch: 'merge-sub-work-1',
+      mainHead: 'layer-1',
+      checkedOut: true,
+      currentBranch: 'merge-sub-work-1',
+    })
+    expect(await mergeTool.execute({ source: 'subagent/worker-2' }, makeRunContext(mainAgent))).toEqual({
+      status: 'merged',
+      commitId: 'm3',
+      head: 'm3',
+      branch: 'merge-sub-work-1',
+      mainHead: 'layer-1',
+      checkedOut: true,
+      currentBranch: 'merge-sub-work-1',
+      summary: 'auto-checked-out merge',
+    })
+    expect(controller.branchMerge).toHaveBeenLastCalledWith(
+      expect.objectContaining({ branchName: 'main' }),
+      'subagent/worker-2',
+      'main',
+      undefined,
+      expect.any(AbortSignal),
+    )
     const mergeConflict = await mergeTool.execute({ source: 'conflict-src', target: 'main' }, makeRunContext(mainAgent))
     expect(mergeConflict).toMatchObject({
       status: 'conflict',
@@ -515,8 +545,34 @@ describe('SubagentBranchCoordinator', () => {
     const child2 = fakeAgent('Child_02')
     const noLabelBinding = await coordinator.onSubagentSpawn({ parentBinding, childAgent: child2 })
     expect(noLabelBinding.branchName).toBe('subagent-child-02')
-    await coordinator.releaseSubagent('Child_02')
+    // Re-entrant spawn while active refreshes binding without re-forking
+    const forksBeforeRefresh = vi.mocked(bridge.branchFork).mock.calls.length
+    const refreshedBinding = await coordinator.onSubagentSpawn({ parentBinding, childAgent: child2 })
+    expect(refreshedBinding.branchName).toBe('subagent-child-02')
+    expect(vi.mocked(bridge.branchFork).mock.calls.length).toBe(forksBeforeRefresh)
+    // Releasing with unmount BEFORE turn-end performs final safety commit (tolerating commit errors) then unmounts
+    vi.mocked(bridge.workspaceCommit).mockRejectedValueOnce(new Error('transient commit err'))
+    const commitsBeforeFinal = vi.mocked(bridge.workspaceCommit).mock.calls.length
+    await coordinator.releaseSubagent('Child_02', { unmount: true })
+    expect(vi.mocked(bridge.workspaceCommit).mock.calls.length).toBe(commitsBeforeFinal + 1)
     expect(bindings.has('Child_02')).toBe(false)
+    // Continuable subagent waking for Turn 2 remounts its existing branch without calling branchFork again!
+    const remountedBinding = await coordinator.onSubagentSpawn({ parentBinding, childAgent: child2 })
+    expect(remountedBinding.branchName).toBe('subagent-child-02')
+    expect(vi.mocked(bridge.branchFork).mock.calls.length).toBe(forksBeforeRefresh)
+    await coordinator.releaseSubagent('Child_02')
+
+    // Tolerates AlreadyExists on branchFork and rethrows non-AlreadyExists / non-Error fork failures
+    const existsErr = Object.assign(new Error('branch already exists'), { code: 'AlreadyExists' })
+    vi.mocked(bridge.branchFork).mockRejectedValueOnce(existsErr)
+    const resumedChild = await coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('Child_Resume') })
+    expect(resumedChild.branchName).toBe('subagent-child-resume')
+    await coordinator.releaseSubagent('Child_Resume')
+
+    vi.mocked(bridge.branchFork).mockRejectedValueOnce(new Error('disk full'))
+    await expect(coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('Child_DiskFull') })).rejects.toThrow('disk full')
+    vi.mocked(bridge.branchFork).mockRejectedValueOnce('raw-fork-err')
+    await expect(coordinator.onSubagentSpawn({ parentBinding, childAgent: fakeAgent('Child_RawErr') })).rejects.toBe('raw-fork-err')
 
     // Unknown child returns null / no-ops safely
     expect(await coordinator.onSubagentTurnEnd('unknown')).toBeNull()

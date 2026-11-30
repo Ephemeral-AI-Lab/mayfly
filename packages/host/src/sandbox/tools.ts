@@ -313,7 +313,7 @@ export function registerSandboxBranchTools(
 
   const branchMergeTool = defineTool({
     name: 'branch_merge',
-    description: 'Merge two LayerFS branches and return either the merged commit ({ branch, commitId, head, mainHead }) or structured conflict details. Note: "into" cannot target immutable "main" or "host-base". Main Agent only.',
+    description: 'Merge two LayerFS branches and return either the merged commit ({ branch, commitId, head, mainHead, checkedOut, currentBranch }) or structured conflict details. Omit "target" (or pass your currentBranch) without "into" to automatically advance your active workspace onto the merged branch. Note: "into" cannot target immutable "main" or "host-base". Main Agent only.',
     parameters: {
       source: {
         type: 'string',
@@ -322,8 +322,7 @@ export function registerSandboxBranchTools(
       },
       target: {
         type: 'string',
-        required: true,
-        description: 'Target branch to merge with source.',
+        description: 'Target branch to merge with source (defaults to your currently checked-out branch).',
       },
       into: {
         type: 'string',
@@ -341,7 +340,8 @@ export function registerSandboxBranchTools(
       const binding = requireBinding(controller, exec.agent, 'branch_merge')
       assertMainAgent(binding, 'branch_merge')
       const source = args.source.trim()
-      const target = args.target.trim()
+      const rawTarget = args.target === undefined ? '' : args.target.trim()
+      const target = rawTarget === '' ? binding.branchName : rawTarget
       const rawInto = args.into === undefined ? undefined : args.into.trim()
       const into = rawInto === undefined || rawInto === ''
         ? undefined
@@ -367,6 +367,8 @@ export function registerSandboxBranchTools(
         summary: outcome.summary,
         ...(outcome.branch === undefined ? {} : { branch: outcome.branch }),
         ...(outcome.mainHead === undefined ? {} : { mainHead: outcome.mainHead }),
+        ...(outcome.checkedOut === undefined ? {} : { checkedOut: outcome.checkedOut }),
+        ...(outcome.currentBranch === undefined ? {} : { currentBranch: outcome.currentBranch }),
       } as unknown as Record<string, never>
     },
   })
@@ -533,6 +535,23 @@ export interface SubagentBranchSummary {
 interface TrackedSubagentEntry {
   readonly binding: SandboxAgentBinding
   readonly parentBranchName: string
+  turnCommitted: boolean
+}
+
+interface SubagentBranchHistoryEntry {
+  readonly branchName: string
+  readonly parentBranchName: string
+}
+
+function isBranchAlreadyExistsError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = (error as { readonly code?: unknown }).code
+  return (
+    code === 'Exists'
+    || code === 'NameTaken'
+    || code === 'AlreadyExists'
+    || /already exists|name taken/iu.test(error.message)
+  )
 }
 
 function sanitizeSlug(raw: string): string {
@@ -555,6 +574,8 @@ export class SubagentBranchCoordinator {
   private readonly unregisterBinding: (sessionId: string) => void
   private readonly branchPrefix: string
   private readonly tracked = new Map<string, TrackedSubagentEntry>()
+  private readonly childBranches = new Map<string, SubagentBranchHistoryEntry>()
+  private readonly childQueues = new Map<string, Promise<void>>()
   private generation = 0
   private disposed = false
 
@@ -565,7 +586,7 @@ export class SubagentBranchCoordinator {
     this.branchPrefix = options.branchPrefix ?? 'subagent'
   }
 
-  /** Fork a child branch from the parent binding and mount a dedicated workspace. */
+  /** Fork a child branch from the parent binding (or remount a continuable child's existing branch) and mount a dedicated workspace. */
   async onSubagentSpawn(params: SubagentSpawnParams): Promise<SandboxAgentBinding> {
     if (this.disposed) {
       throw new Error('SubagentBranchCoordinator has been disposed')
@@ -573,52 +594,82 @@ export class SubagentBranchCoordinator {
     params.signal?.throwIfAborted()
     const capturedGeneration = this.generation
     const childId = String(params.childAgent.id)
-    const shortId = sanitizeSlug(childId).slice(0, 12)
-    const labelSlug = params.childLabel === undefined ? undefined : sanitizeSlug(params.childLabel)
-    const slug = labelSlug === undefined || labelSlug === shortId ? shortId : `${labelSlug}-${shortId}`
-    const branchName = `${this.branchPrefix}-${slug}`
-    const workspaceName = `ws-sub-${shortId}`
 
-    try {
-      await this.bridge.workspaceCommit(
-        params.parentBinding.workspaceKey,
-        `mayfly: pre-subagent checkpoint (${slug})`,
-        params.signal,
-      )
-    } catch (error) {
-      if (params.signal?.aborted) {
-        throw error
+    return this.withChildLock(childId, async () => {
+      if (this.disposed || this.generation !== capturedGeneration || params.signal?.aborted) {
+        throw new Error(`Subagent branch spawn cancelled for "${childId}"`)
       }
-    }
-    if (this.disposed || this.generation !== capturedGeneration || params.signal?.aborted) {
-      throw new Error(`Subagent branch spawn cancelled for "${childId}"`)
-    }
 
-    await this.bridge.branchFork(branchName, params.parentBinding.branchName, params.signal)
-    if (this.disposed || this.generation !== capturedGeneration || params.signal?.aborted) {
-      throw new Error(`Subagent branch spawn cancelled for "${childId}"`)
-    }
+      const active = this.tracked.get(childId)
+      if (active !== undefined) {
+        const refreshed: SandboxAgentBinding = { ...active.binding, agent: params.childAgent }
+        this.tracked.set(childId, {
+          binding: refreshed,
+          parentBranchName: active.parentBranchName,
+          turnCommitted: false,
+        })
+        this.registerBinding(refreshed, params.parentBinding.sessionId)
+        return refreshed
+      }
 
-    const mount = await this.bridge.workspaceMount(branchName, workspaceName, params.signal)
-    if (this.disposed || this.generation !== capturedGeneration || params.signal?.aborted) {
-      await this.bridge.workspaceUnmount(mount.workspaceKey).catch(() => undefined)
-      throw new Error(`Subagent workspace mount cancelled for "${childId}"`)
-    }
+      const shortId = sanitizeSlug(childId).slice(0, 12)
+      const labelSlug = params.childLabel === undefined ? undefined : sanitizeSlug(params.childLabel)
+      const slug = labelSlug === undefined || labelSlug === shortId ? shortId : `${labelSlug}-${shortId}`
+      const priorBranch = this.childBranches.get(childId)
+      const branchName = priorBranch?.branchName ?? `${this.branchPrefix}-${slug}`
+      const parentBranchName = priorBranch?.parentBranchName ?? params.parentBinding.branchName
+      const workspaceName = `ws-sub-${shortId}`
 
-    const binding: SandboxAgentBinding = {
-      sessionId: childId,
-      agent: params.childAgent,
-      isMainAgent: false,
-      hostRoot: params.parentBinding.hostRoot,
-      sandboxName: mount.sandboxName,
-      branchName,
-      workspaceName: mount.workspaceName,
-      workspaceKey: mount.workspaceKey,
-      workspaceMountPath: mount.mountPath,
-    }
-    this.tracked.set(childId, { binding, parentBranchName: params.parentBinding.branchName })
-    this.registerBinding(binding, params.parentBinding.sessionId)
-    return binding
+      if (priorBranch === undefined) {
+        try {
+          await this.bridge.workspaceCommit(
+            params.parentBinding.workspaceKey,
+            `mayfly: pre-subagent checkpoint (${slug})`,
+            params.signal,
+          )
+        } catch (error) {
+          if (params.signal?.aborted) {
+            throw error
+          }
+        }
+        if (this.disposed || this.generation !== capturedGeneration || params.signal?.aborted) {
+          throw new Error(`Subagent branch spawn cancelled for "${childId}"`)
+        }
+
+        try {
+          await this.bridge.branchFork(branchName, parentBranchName, params.signal)
+        } catch (error) {
+          if (!isBranchAlreadyExistsError(error)) {
+            throw error
+          }
+        }
+        if (this.disposed || this.generation !== capturedGeneration || params.signal?.aborted) {
+          throw new Error(`Subagent branch spawn cancelled for "${childId}"`)
+        }
+        this.childBranches.set(childId, { branchName, parentBranchName })
+      }
+
+      const mount = await this.bridge.workspaceMount(branchName, workspaceName, params.signal)
+      if (this.disposed || this.generation !== capturedGeneration || params.signal?.aborted) {
+        await this.bridge.workspaceUnmount(mount.workspaceKey).catch(() => undefined)
+        throw new Error(`Subagent workspace mount cancelled for "${childId}"`)
+      }
+
+      const binding: SandboxAgentBinding = {
+        sessionId: childId,
+        agent: params.childAgent,
+        isMainAgent: false,
+        hostRoot: params.parentBinding.hostRoot,
+        sandboxName: mount.sandboxName,
+        branchName,
+        workspaceName: mount.workspaceName,
+        workspaceKey: mount.workspaceKey,
+        workspaceMountPath: mount.mountPath,
+      }
+      this.tracked.set(childId, { binding, parentBranchName, turnCommitted: false })
+      this.registerBinding(binding, params.parentBinding.sessionId)
+      return binding
+    })
   }
 
   /** Commit a subagent's workspace at turn end and generate a summary for the main Agent. */
@@ -628,56 +679,95 @@ export class SubagentBranchCoordinator {
   ): Promise<SubagentBranchSummary | null> {
     if (this.disposed) return null
     options.signal?.throwIfAborted()
-    const entry = this.tracked.get(childSessionId)
-    if (entry === undefined) return null
+    return this.withChildLock(childSessionId, async () => {
+      if (this.disposed) return null
+      options.signal?.throwIfAborted()
+      const entry = this.tracked.get(childSessionId)
+      if (entry === undefined) return null
 
-    const message = options.message ?? `subagent(${childSessionId}): turn checkpoint`
-    const commit = await this.bridge.workspaceCommit(entry.binding.workspaceKey, message, options.signal)
+      const message = options.message ?? `subagent(${childSessionId}): turn checkpoint`
+      const commit = await this.bridge.workspaceCommit(entry.binding.workspaceKey, message, options.signal)
+      entry.turnCommitted = true
 
-    let changedFiles: readonly { readonly path: string, readonly status: string }[] = []
-    if (options.includeDiff !== false) {
-      const diff = await this.bridge.branchDiff(
-        entry.parentBranchName,
-        entry.binding.branchName,
-        undefined,
-        options.signal,
-      )
-      changedFiles = diff.files
-    }
+      let changedFiles: readonly { readonly path: string, readonly status: string }[] = []
+      if (options.includeDiff !== false) {
+        const diff = await this.bridge.branchDiff(
+          entry.parentBranchName,
+          entry.binding.branchName,
+          undefined,
+          options.signal,
+        )
+        changedFiles = diff.files
+      }
 
-    if (options.unmount === true) {
-      await this.releaseSubagent(childSessionId, { unmount: true, ...(options.signal === undefined ? {} : { signal: options.signal }) })
-    }
+      if (options.unmount === true) {
+        await this.releaseSubagentUnlocked(childSessionId, {
+          unmount: true,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        })
+      }
 
-    const commitLine = commit === null ? 'no new commit' : `commit ${commit.id}`
-    const filesLine = changedFiles.length === 0
-      ? 'no changed files'
-      : changedFiles.map(f => `${f.status}: ${f.path}`).join(', ')
-    const summaryText = `Subagent branch "${entry.binding.branchName}" (from "${entry.parentBranchName}"): ${commitLine}; ${filesLine}.`
+      const commitLine = commit === null ? 'no new commit' : `commit ${commit.id}`
+      const filesLine = changedFiles.length === 0
+        ? 'no changed files'
+        : changedFiles.map(f => `${f.status}: ${f.path}`).join(', ')
+      const summaryText = `Subagent branch "${entry.binding.branchName}" (from "${entry.parentBranchName}"): ${commitLine}; ${filesLine}.`
 
-    return {
-      childSessionId,
-      branchName: entry.binding.branchName,
-      parentBranchName: entry.parentBranchName,
-      workspaceKey: entry.binding.workspaceKey,
-      commit,
-      changedFiles,
-      summaryText,
-    }
+      return {
+        childSessionId,
+        branchName: entry.binding.branchName,
+        parentBranchName: entry.parentBranchName,
+        workspaceKey: entry.binding.workspaceKey,
+        commit,
+        changedFiles,
+        summaryText,
+      }
+    })
   }
 
-  /** Release a subagent binding and optionally unmount its workspace. */
+  /** Release a subagent binding and optionally commit + unmount its workspace. */
   async releaseSubagent(
     childSessionId: string,
     options: { readonly unmount?: boolean, readonly signal?: AbortSignal } = {},
+  ): Promise<void> {
+    return this.withChildLock(childSessionId, () => this.releaseSubagentUnlocked(childSessionId, options))
+  }
+
+  private async releaseSubagentUnlocked(
+    childSessionId: string,
+    options: { readonly unmount?: boolean, readonly signal?: AbortSignal },
   ): Promise<void> {
     const entry = this.tracked.get(childSessionId)
     if (entry === undefined) return
     this.tracked.delete(childSessionId)
     this.unregisterBinding(childSessionId)
     if (options.unmount === true) {
+      if (!entry.turnCommitted) {
+        try {
+          await this.bridge.workspaceCommit(
+            entry.binding.workspaceKey,
+            `subagent(${childSessionId}): final checkpoint`,
+            options.signal,
+          )
+        } catch {
+          // Best-effort safety commit before unmount.
+        }
+      }
       await this.bridge.workspaceUnmount(entry.binding.workspaceKey, options.signal)
     }
+  }
+
+  private withChildLock<T>(childSessionId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.childQueues.get(childSessionId) ?? Promise.resolve()
+    const run = prev.then(fn, fn)
+    const cleanup = (): void => {
+      if (this.childQueues.get(childSessionId) === tail) {
+        this.childQueues.delete(childSessionId)
+      }
+    }
+    const tail = run.then(cleanup, cleanup)
+    this.childQueues.set(childSessionId, tail)
+    return run
   }
 
   /** Look up one active subagent binding by session id. */
@@ -697,6 +787,8 @@ export class SubagentBranchCoordinator {
     this.generation += 1
     const entries = [...this.tracked.entries()]
     this.tracked.clear()
+    this.childBranches.clear()
+    this.childQueues.clear()
     for (const [sessionId, entry] of entries) {
       this.unregisterBinding(sessionId)
       if (options.unmount === true) {

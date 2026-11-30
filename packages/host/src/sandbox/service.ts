@@ -449,6 +449,12 @@ function formatOversizedImportDiff(
   return `--- ${oldLabel}\n+++ ${newLabel}\n@@ large text diff omitted (${oldDesc} -> ${newDesc}) @@`
 }
 
+function isWorkspaceNotMountedError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = (error as { readonly code?: unknown }).code
+  return code === 'NotMounted' || /is not mounted|not mounted/iu.test(error.message)
+}
+
 function assertWorkspaceExecSucceeded(res: SandboxExecResult, description: string): void {
   if (res.aborted) {
     throw new SandboxImportExportError('ABORTED', `${description} aborted`)
@@ -1204,7 +1210,13 @@ export class MayflySandboxService extends Service {
     if (parentId !== undefined) {
       const parent = this.resolveWorkspaceForSession(parentId)
       if (parent !== undefined) {
-        await parent.subagents.releaseSubagent(agentId)
+        const isRunning = parent.leaseManager.snapshot().state === 'running'
+        const lease = isRunning ? parent.leaseManager.acquireLease('tool') : null
+        try {
+          await parent.subagents.releaseSubagent(agentId, { unmount: isRunning }).catch(ignoreRejection)
+        } finally {
+          lease?.release()
+        }
       }
       return
     }
@@ -3452,7 +3464,7 @@ export class MayflySandboxService extends Service {
           lease.release()
         }
       },
-      branchDiff: async (binding, from, to, pathFilter, signal, _options) => {
+      branchDiff: async (binding, from, to, pathFilter, signal, options) => {
         const entry = this.requireManagedSession(binding.sessionId)
         await this.drainPendingTurnEnds(entry)
         const trimmedFrom = from.trim()
@@ -3460,7 +3472,19 @@ export class MayflySandboxService extends Service {
         const lease = entry.leaseManager.acquireLease('tool')
         try {
           await this.commitReferencedWorkspaces(entry, binding, [trimmedFrom, trimmedTo], 'mayfly: pre-diff checkpoint', signal)
-          return await entry.bridge.branchDiff(trimmedFrom, trimmedTo, pathFilter, signal)
+          const res = await entry.bridge.branchDiff(trimmedFrom, trimmedTo, pathFilter, signal)
+          if (res.patch !== '' || res.files.length === 0) {
+            return res
+          }
+          const patch = await this.synthesizeBranchDiffPatch(
+            entry,
+            trimmedFrom,
+            trimmedTo,
+            res,
+            options?.includeIgnored === true,
+            signal,
+          )
+          return patch === '' ? res : { ...res, patch }
         } finally {
           lease.release()
         }
@@ -3472,23 +3496,31 @@ export class MayflySandboxService extends Service {
         const lease = entry.leaseManager.acquireLease('tool')
         try {
           const previousBranch = entry.currentBranch
-          await entry.bridge.workspaceCommit(entry.workspaceKey, `mayfly: checkout from ${previousBranch}`, signal)
+          await entry.bridge.workspaceCommit(
+            entry.workspaceKey,
+            `mayfly: checkout from ${previousBranch}`,
+            signal,
+          ).catch(error => {
+            if (isWorkspaceNotMountedError(error)) return
+            throw error
+          })
           let head: string | null = null
           if (create) {
             const forked = await entry.bridge.branchFork(targetBranch, previousBranch, signal)
             head = forked.head
-          }
-          await entry.bridge.workspaceUnmount(entry.workspaceKey, signal)
-          const mounted = await entry.bridge.workspaceMount(targetBranch, entry.workspaceName, signal)
-          if (!create) {
+          } else {
             const listed = await entry.bridge.branchList(false, signal)
             entry.knownMainHead = listed.mainHead ?? null
-            head = listed.branches.find(b => b.name === targetBranch)?.head ?? null
+            const existing = listed.branches.find(b => b.name === targetBranch)
+            if (existing === undefined) {
+              throw new LayerFsBridgeError(
+                'NOT_FOUND',
+                `LayerFS branch "${targetBranch}" does not exist; pass create: true to fork it or inspect branch_list first`,
+              )
+            }
+            head = existing.head ?? null
           }
-          entry.currentBranch = targetBranch
-          entry.workspaceMountPath = mounted.mountPath || DEFAULT_SANDBOX_ROOT
-          entry.mapper.setSandboxRoot(entry.workspaceMountPath)
-          this.persistWorkspaceState(entry)
+          const mounted = await this.switchMainWorkspaceBranch(entry, targetBranch, signal)
           return {
             branch: targetBranch,
             previousBranch,
@@ -3518,11 +3550,24 @@ export class MayflySandboxService extends Service {
             signal,
           })
           if (outcome.status === 'merged') {
+            const nextMainHead = outcome.mainHead !== undefined ? outcome.mainHead : entry.knownMainHead
             if (outcome.mainHead !== undefined) {
               entry.knownMainHead = outcome.mainHead
-              return outcome
             }
-            return { ...outcome, mainHead: entry.knownMainHead }
+            const shouldAutoCheckout = trimmedInto === undefined
+              && trimmedTarget === entry.currentBranch
+              && typeof outcome.branch === 'string'
+              && outcome.branch !== ''
+              && outcome.branch !== entry.currentBranch
+            if (shouldAutoCheckout) {
+              await this.switchMainWorkspaceBranch(entry, outcome.branch!, signal)
+            }
+            return {
+              ...outcome,
+              mainHead: nextMainHead,
+              checkedOut: shouldAutoCheckout,
+              currentBranch: entry.currentBranch,
+            }
           }
           return outcome
         } finally {
@@ -3569,6 +3614,105 @@ export class MayflySandboxService extends Service {
     }
   }
 
+  private async switchMainWorkspaceBranch(
+    entry: ManagedSandboxSession,
+    targetBranch: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly workspaceKey: string, readonly mountPath: string }> {
+    const previousBranch = entry.currentBranch
+    await entry.bridge.workspaceUnmount(entry.workspaceKey, signal).catch(error => {
+      if (isWorkspaceNotMountedError(error)) return
+      throw error
+    })
+    try {
+      const mounted = await entry.bridge.workspaceMount(targetBranch, entry.workspaceName, signal)
+      entry.currentBranch = targetBranch
+      entry.workspaceMountPath = mounted.mountPath || DEFAULT_SANDBOX_ROOT
+      entry.mapper.setSandboxRoot(entry.workspaceMountPath)
+      this.persistWorkspaceState(entry)
+      return mounted
+    } catch (mountError) {
+      await entry.bridge.workspaceMount(previousBranch, entry.workspaceName).then(restored => {
+        entry.currentBranch = previousBranch
+        entry.workspaceMountPath = restored.mountPath || DEFAULT_SANDBOX_ROOT
+        entry.mapper.setSandboxRoot(entry.workspaceMountPath)
+        this.persistWorkspaceState(entry)
+      }, ignoreRejection)
+      throw mountError
+    }
+  }
+
+  private async synthesizeBranchDiffPatch(
+    entry: ManagedSandboxSession,
+    fromBranch: string,
+    toBranch: string,
+    diffRes: LayerFsDiffResult,
+    includeIgnored: boolean,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const filterIgnored = diffRes.path === undefined && !includeIgnored
+    const candidateFiles: Array<{ readonly rel: string, readonly status: 'added' | 'modified' | 'deleted' }> = []
+    for (const file of diffRes.files) {
+      const rel = file.path.replace(/^\/+/u, '')
+      if (rel === '') continue
+      if (filterIgnored && shouldExcludeExportPath(rel, false)) continue
+      const status: 'added' | 'modified' | 'deleted' = file.status === 'added' || file.status === 'deleted'
+        ? file.status
+        : 'modified'
+      candidateFiles.push({ rel, status })
+      if (candidateFiles.length >= 60) break
+    }
+    if (candidateFiles.length === 0) return ''
+
+    const fromPaths = candidateFiles.filter(f => f.status !== 'added').map(f => f.rel)
+    const toPaths = candidateFiles.filter(f => f.status !== 'deleted').map(f => f.rel)
+
+    try {
+      const instance = await entry.leaseManager.ensureAwake(signal)
+      const [fromRead, toRead] = await Promise.all([
+        fromPaths.length > 0
+          ? this.readSandboxFiles(entry, instance, fromBranch, fromPaths, signal, {
+            allowMissing: true,
+            maxFileBytes: MAX_DIFF_INPUT_BYTES,
+          })
+          : Promise.resolve({ files: new Map(), oversized: new Map<string, number>() }),
+        toPaths.length > 0
+          ? this.readSandboxFiles(entry, instance, toBranch, toPaths, signal, {
+            allowMissing: true,
+            maxFileBytes: MAX_DIFF_INPUT_BYTES,
+          })
+          : Promise.resolve({ files: new Map(), oversized: new Map<string, number>() }),
+      ])
+
+      const entries: Array<{ readonly path: string, readonly diff: string }> = []
+      for (const item of candidateFiles) {
+        const oldOversize = fromRead.oversized.get(item.rel)
+        const newOversize = toRead.oversized.get(item.rel)
+        if (oldOversize !== undefined || newOversize !== undefined) {
+          const oldLabel = item.status === 'added' ? '/dev/null' : `a/${item.rel}`
+          const newLabel = item.status === 'deleted' ? '/dev/null' : `b/${item.rel}`
+          const oldDesc = item.status === 'added' ? 'absent' : `${String(oldOversize ?? fromRead.files.get(item.rel)?.content.byteLength ?? 0)} bytes`
+          const newDesc = item.status === 'deleted' ? 'absent' : `${String(newOversize ?? toRead.files.get(item.rel)?.content.byteLength ?? 0)} bytes`
+          entries.push({
+            path: item.rel,
+            diff: `--- ${oldLabel}\n+++ ${newLabel}\n@@ large file diff omitted (${oldDesc} -> ${newDesc}) @@`,
+          })
+          continue
+        }
+        const oldBytes = item.status === 'added' ? null : (fromRead.files.get(item.rel)?.content ?? null)
+        const newBytes = item.status === 'deleted' ? null : (toRead.files.get(item.rel)?.content ?? null)
+        const computed = computeUnifiedDiff(item.rel, oldBytes, newBytes)
+        if (computed.diff !== '') {
+          entries.push({ path: item.rel, diff: computed.diff })
+        }
+      }
+      return formatCombinedPatch(entries)
+    } catch (error) {
+      if (signal.aborted) throw error
+      return ''
+    }
+  }
+
   private async commitReferencedWorkspaces(
     entry: ManagedSandboxSession,
     binding: SandboxAgentBinding,
@@ -3576,11 +3720,22 @@ export class MayflySandboxService extends Service {
     message: string,
     signal?: AbortSignal,
   ): Promise<void> {
+    const committedKeys = new Set<string>()
+    const commitOnce = async (workspaceKey: string): Promise<void> => {
+      if (committedKeys.has(workspaceKey)) return
+      committedKeys.add(workspaceKey)
+      await entry.bridge.workspaceCommit(workspaceKey, message, signal)
+    }
     if (branches.includes(entry.currentBranch)) {
-      await entry.bridge.workspaceCommit(entry.workspaceKey, message, signal)
+      await commitOnce(entry.workspaceKey)
     }
     if (!binding.isMainAgent && branches.includes(binding.branchName)) {
-      await entry.bridge.workspaceCommit(binding.workspaceKey, message, signal)
+      await commitOnce(binding.workspaceKey)
+    }
+    for (const sub of entry.subagents.listBindings()) {
+      if (branches.includes(sub.branchName)) {
+        await commitOnce(sub.workspaceKey)
+      }
     }
   }
 

@@ -182,6 +182,8 @@ export type LayerFsMergeOutcome =
     readonly summary: string
     readonly branch?: string
     readonly mainHead?: string | null
+    readonly checkedOut?: boolean
+    readonly currentBranch?: string
   }
   | { readonly status: 'conflict', readonly files: readonly LayerFsConflictFile[], readonly message: string }
 

@@ -33,6 +33,8 @@ import {
 export const DEFAULT_HEADLESS_TIMEOUT_MS = 300_000
 
 const SANDBOX_POLL_INTERVAL_MS = 2_000
+const SUBAGENT_POLL_INTERVAL_MS = 250
+const SUBAGENT_SETTLE_DRAIN_MS = 100
 const CANCEL_GRACE_MS = 1_500
 const PROBE_GRACE_MS = 2_000
 
@@ -250,6 +252,14 @@ function queuedReplies(snapshot: unknown): Set<string> {
     }
   }
   return queued
+}
+
+function hasPendingInboxMessages(snapshot: unknown): boolean {
+  const inbox = isRecord(snapshot) ? snapshot : undefined
+  for (const lane of [inbox?.['next-step'], inbox?.['next-turn']]) {
+    if (Array.isArray(lane) && lane.some(item => isRecord(item))) return true
+  }
+  return false
 }
 
 function buildRecommendedAnswer(questions: readonly QuestionItem[]): QuestionAnswer {
@@ -559,13 +569,30 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
     const pendingQuestionWrites = new Set<Promise<void>>()
 
     let sawTurnStart = false
+    let sawSubagentDispatch = false
+    let subagentCheckInFlight = false
+    let subagentRecheckTimer: ReturnType<typeof setTimeout> | undefined
+    let subagentDrainTimer: ReturnType<typeof setTimeout> | undefined
     let latestTurnError: string | undefined
     const turnDeferred = Promise.withResolvers<void>()
+
+    const clearSubagentTimers = (): void => {
+      if (subagentRecheckTimer !== undefined) {
+        clearTimeout(subagentRecheckTimer)
+        subagentRecheckTimer = undefined
+      }
+      if (subagentDrainTimer !== undefined) {
+        clearTimeout(subagentDrainTimer)
+        subagentDrainTimer = undefined
+      }
+    }
+    cleanups.push(clearSubagentTimers)
 
     const settleSuccess = (): void => {
       if (turnSettled) return
       turnSettled = true
       turnCompletedOnHost = true
+      clearSubagentTimers()
       const conv = readConversationProjection(convFace.getSnapshot())
       if (conv !== undefined) {
         for (const entry of conv.entries) {
@@ -583,6 +610,7 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
     const failTurn = (error: unknown): void => {
       if (turnSettled) return
       turnSettled = true
+      clearSubagentTimers()
       const normalized = error instanceof Error ? error : new Error(String(error))
       turnDeferred.reject(normalized)
     }
@@ -634,6 +662,60 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
       }
     }
 
+    const isRootBusy = (): boolean => {
+      const snap = activeBinding.session.getSnapshot()
+      if (snap.running) return true
+      const curFacts = readConversationFacts(factsFace.getSnapshot())
+      if (curFacts?.active === true) return true
+      const curConv = readConversationProjection(convFace.getSnapshot())
+      if (curConv?.streaming === true) return true
+      if (curConv?.turns.some(turn => turn.turn > baselineTurn && turn.endedAt === undefined) === true) return true
+      if (hasPendingInboxMessages(inboxFace.getSnapshot())) return true
+      const curQuestions = questionsFace.getSnapshot() as RemoteQuestionProjection | undefined
+      return (curQuestions?.active?.length ?? 0) > 0 || pendingQuestionWrites.size > 0
+    }
+
+    const scheduleSubagentQuiescenceCheck = (): void => {
+      if (subagentCheckInFlight || subagentDrainTimer !== undefined || turnSettled || runController.signal.aborted) {
+        return
+      }
+      if (subagentRecheckTimer !== undefined) {
+        clearTimeout(subagentRecheckTimer)
+        subagentRecheckTimer = undefined
+      }
+      subagentCheckInFlight = true
+      void (async () => {
+        try {
+          const children = await readSubagents(activeClient, activeSessionId, runController.signal)
+          if (turnSettled || runController.signal.aborted) return
+          if (isRootBusy()) {
+            evaluateTurn()
+            return
+          }
+          if (children.some(child => child.activity === 'running')) {
+            subagentRecheckTimer = setTimeout(() => {
+              subagentRecheckTimer = undefined
+              evaluateTurn()
+            }, SUBAGENT_POLL_INTERVAL_MS)
+            subagentRecheckTimer.unref()
+            return
+          }
+          subagentDrainTimer = setTimeout(() => {
+            subagentDrainTimer = undefined
+            if (turnSettled || runController.signal.aborted) return
+            if (isRootBusy()) {
+              evaluateTurn()
+              return
+            }
+            settleSuccess()
+          }, SUBAGENT_SETTLE_DRAIN_MS)
+          subagentDrainTimer.unref()
+        } finally {
+          subagentCheckInFlight = false
+        }
+      })()
+    }
+
     const evaluateTurn = (): void => {
       if (turnSettled || runController.signal.aborted) return
       const sessionSnap = activeBinding.session.getSnapshot()
@@ -650,10 +732,17 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
       const conv = readConversationProjection(convFace.getSnapshot())
       const facts = readConversationFacts(factsFace.getSnapshot())
 
+      if ((facts?.agentCalls?.length ?? 0) > 0) {
+        sawSubagentDispatch = true
+      }
+
       if (conv !== undefined) {
         for (const entry of conv.entries) {
           if (!isNewEntry(entry, baselineTurn, baselineIds)) continue
           if (entry.kind === 'tool') {
+            if (entry.name === 'subagent' || entry.name === 'send_message') {
+              sawSubagentDispatch = true
+            }
             if (!emittedCalls.has(entry.callId)) {
               emittedCalls.add(entry.callId)
               emitJsonl({ type: 'tool_call', callId: entry.callId, name: entry.name, status: 'running' })
@@ -679,14 +768,20 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
       if (!sawTurnStart) return
 
       const questionsSnap = questionsFace.getSnapshot() as RemoteQuestionProjection | undefined
-      if ((questionsSnap?.active?.length ?? 0) > 0 || pendingQuestionWrites.size > 0) return
+      if ((questionsSnap?.active?.length ?? 0) > 0 || pendingQuestionWrites.size > 0) {
+        clearSubagentTimers()
+        return
+      }
 
-      const turnEndedByConv = newTurn !== undefined && newTurn.endedAt !== undefined
-      const turnEndedByFacts = factsNewTurn && !facts.active && facts.runOutcome !== undefined
+      const hasOpenTurn = conv?.turns.some(turn => turn.turn > baselineTurn && turn.endedAt === undefined) === true
+      const turnEndedByConv = newTurn !== undefined && newTurn.endedAt !== undefined && !hasOpenTurn
+      const turnEndedByFacts = factsNewTurn && !facts.active && facts.runOutcome !== undefined && !hasOpenTurn
       const turnEndedFallback = conv === undefined && facts === undefined && !sessionSnap.running
 
-      if (!turnEndedByConv && !turnEndedByFacts && !turnEndedFallback) return
-      if (sessionSnap.running && !turnEndedByConv && !turnEndedByFacts) return
+      if (!turnEndedByConv && !turnEndedByFacts && !turnEndedFallback) {
+        clearSubagentTimers()
+        return
+      }
 
       const failedOutcome = (turnEndedByConv && newTurn.outcome !== undefined && newTurn.outcome !== 'completed')
         || (turnEndedByFacts && facts.runOutcome === 'failed')
@@ -703,6 +798,17 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
         failTurn(new Error(message))
         return
       }
+
+      if (sessionSnap.running || facts?.active === true || conv?.streaming === true || hasPendingInboxMessages(inboxFace.getSnapshot())) {
+        clearSubagentTimers()
+        return
+      }
+
+      if (sawSubagentDispatch) {
+        scheduleSubagentQuiescenceCheck()
+        return
+      }
+
       settleSuccess()
     }
 
