@@ -464,14 +464,18 @@ export async function main(argv = process.argv.slice(2)) {
       process.stdout.write(
         `\n=== Running Track A + Track B in parallel${repLabel} — ${String(selectedTasks.length)} task(s) per track ===\n`,
       )
-      const preExisting = await listCubeSandboxes({
+      const preExistingSnapshot = await listCubeSandboxes({
         apiUrl: e2bConfig.apiUrl,
         apiKey: e2bConfig.apiKey,
         secrets,
-      }).catch(() => [])
-      const preExistingIds = preExisting
-        .map(item => item.sandboxID ?? item.sandboxId ?? item.id)
-        .filter(Boolean)
+      }).catch(() => ({ sandboxes: [] }))
+      const preExistingIds = [
+        ...new Set([
+          PROTECTED_SANDBOX_ID,
+          ...(preExistingSnapshot.sandboxes ?? []).map(item => item.id ?? item.sandboxID ?? item.sandboxId).filter(Boolean),
+        ]),
+      ]
+      const observedSet = new Set()
 
       try {
         const [ctrlRes, cloudRes] = await Promise.all([
@@ -506,22 +510,27 @@ export async function main(argv = process.argv.slice(2)) {
         ])
         results.control = ctrlRes
         results.cloud = cloudRes
+        if (ctrlRes?.sandboxId) observedSet.add(ctrlRes.sandboxId)
+        for (const t of cloudRes?.tasks ?? []) {
+          if (t?.sandboxId) observedSet.add(t.sandboxId)
+        }
         controlAllTasks.push(...(ctrlRes?.tasks ?? []))
         cloudAllTasks.push(...(cloudRes?.tasks ?? []))
       } finally {
-        const afterList = await listCubeSandboxes({
+        const afterSnapshot = await listCubeSandboxes({
           apiUrl: e2bConfig.apiUrl,
           apiKey: e2bConfig.apiKey,
           secrets,
-        }).catch(() => [])
-        const observedIds = afterList
-          .map(item => item.sandboxID ?? item.sandboxId ?? item.id)
-          .filter(Boolean)
+        }).catch(() => ({ sandboxes: [] }))
+        for (const item of afterSnapshot.sandboxes ?? []) {
+          const id = item.id ?? item.sandboxID ?? item.sandboxId
+          if (id) observedSet.add(id)
+        }
         lastCleanup = await cleanupNewCubeSandboxes({
           apiUrl: e2bConfig.apiUrl,
           apiKey: e2bConfig.apiKey,
           preExistingIds,
-          observedIds,
+          observedIds: [...observedSet],
           keepSandboxes: options.keepSandboxes,
           secrets,
         }).catch(err => ({
