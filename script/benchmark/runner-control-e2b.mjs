@@ -17,6 +17,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import {
   cpSync,
   existsSync,
@@ -614,7 +615,7 @@ async function setupControlSandbox({
   await execChecked(
     driver,
     instance,
-    `mkdir -p ${REMOTE_RUNTIME_DIR} ${REMOTE_DSH_HOME}/profiles/${CONTROL_PROFILE_NAME} ${REMOTE_BENCH_ROOT} && chmod 0700 ${REMOTE_DSH_HOME} && git config --global --add safe.directory '*' && if ! getent hosts api.deepseek.com >/dev/null 2>&1; then printf "nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n" > /etc/resolv.conf 2>/dev/null || true; fi`,
+    `mkdir -p ${REMOTE_RUNTIME_DIR} ${REMOTE_DSH_HOME}/profiles/${CONTROL_PROFILE_NAME} ${REMOTE_BENCH_ROOT} && chmod 0700 ${REMOTE_DSH_HOME} && git config --global --add safe.directory '*'`,
     {},
     secrets,
   )
@@ -688,13 +689,48 @@ async function setupControlSandbox({
     await execChecked(driver, instance, `chmod 0600 ${REMOTE_DSH_HOME}/.llm.env`, {}, secrets)
   }
 
+  // Firecracker VMs have a read-only /etc and block UDP/53 DNS while allowing TCP/443 egress.
+  // Pre-resolve LLM provider hostnames on the runner host and inject a dsh-only dns.lookup preload.
+  const candidateHosts = new Set(['api.deepseek.com'])
+  for (const match of localPatchText.matchAll(/\bbaseURL:\s*["']?https?:\/\/([^/"':\s]+)/gu)) {
+    const h = match[1]?.trim()
+    if (h && h !== '127.0.0.1' && h !== 'localhost' && !/^\d+\.\d+\.\d+\.\d+$/u.test(h)) {
+      candidateHosts.add(h)
+    }
+  }
+  const resolvedHostEntries = []
+  for (const hostName of candidateHosts) {
+    const addrs = await dnsLookup(hostName, { family: 4, all: true }).catch(() => [])
+    if (addrs.length > 0 && addrs[0]?.address) {
+      resolvedHostEntries.push([hostName, addrs[0].address])
+    }
+  }
+  const dnsPreloadScript = [
+    "import dns from 'node:dns';",
+    `const MAP = new Map(${JSON.stringify(resolvedHostEntries)});`,
+    'const origLookup = dns.lookup.bind(dns);',
+    'dns.lookup = function patchedLookup(hostname, options, callback) {',
+    '  let opts = options, cb = callback;',
+    "  if (typeof options === 'function') { cb = options; opts = {}; }",
+    '  const mapped = MAP.get(hostname);',
+    '  if (mapped && typeof cb === "function") {',
+    "    const all = typeof opts === 'object' && opts !== null && opts.all === true;",
+    '    queueMicrotask(() => all ? cb(null, [{ address: mapped, family: 4 }]) : cb(null, mapped, 4));',
+    '    return;',
+    '  }',
+    '  return origLookup(hostname, options, callback);',
+    '};',
+  ].join('\n')
+  await driver.uploadBytes(instance, `${REMOTE_DSH_HOME}/dns-preload.mjs`, Buffer.from(`${dnsPreloadScript}\n`, 'utf8'))
+  await execChecked(driver, instance, `chmod 0600 ${REMOTE_DSH_HOME}/dns-preload.mjs`, {}, secrets)
+
   // Start dsh inside the sandbox and capture startup URL into a 0600 file without ever printing its token!
   const startHostCmd = [
     `export PATH="${dirname(nodeBin)}:$PATH"`,
     `export DSH_HOME="${REMOTE_DSH_HOME}"`,
     `if [ -f "${REMOTE_DSH_HOME}/.llm.env" ]; then . "${REMOTE_DSH_HOME}/.llm.env"; rm -f "${REMOTE_DSH_HOME}/.llm.env"; fi`,
     `rm -f ${REMOTE_DSH_HOME}/host.log ${REMOTE_DSH_HOME}/startup.url ${REMOTE_DSH_HOME}/host.pid`,
-    `nohup "${nodeBin}" "${dshBin}" --profile "${CONTROL_PROFILE_NAME}" --host 127.0.0.1 --port 0 --no-open > ${REMOTE_DSH_HOME}/host.log 2>&1 </dev/null &`,
+    `nohup "${nodeBin}" --import "${REMOTE_DSH_HOME}/dns-preload.mjs" "${dshBin}" --profile "${CONTROL_PROFILE_NAME}" --host 127.0.0.1 --port 0 --no-open > ${REMOTE_DSH_HOME}/host.log 2>&1 </dev/null &`,
     `echo $! > ${REMOTE_DSH_HOME}/host.pid`,
     'for i in $(seq 1 180); do',
     `  if grep -Eq 'mayfly host:[[:space:]]*https?://' ${REMOTE_DSH_HOME}/host.log; then`,
