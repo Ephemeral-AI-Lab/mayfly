@@ -265,8 +265,8 @@ export function validateManifestTasks(manifest) {
           errors.push(`Multi-agent task "${String(task.id)}" requires "${field}"`)
         }
       }
-      if (!Array.isArray(task.workerRoles) || task.workerRoles.length < 2) {
-        errors.push(`Multi-agent task "${String(task.id)}" requires at least 2 workerRoles`)
+      if (task.workerRoles !== undefined && (!Array.isArray(task.workerRoles) || task.workerRoles.length < 2)) {
+        errors.push(`Multi-agent task "${String(task.id)}" workerRoles must contain at least 2 entries when provided`)
       }
     }
   }

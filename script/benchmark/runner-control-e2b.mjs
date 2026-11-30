@@ -46,6 +46,7 @@ import {
   computeSandboxTimeoutSec,
   createE2bDriver,
   installPolyglotJsDepsInSandbox,
+  installTaskToolchainsInSandbox,
   installTerminalBenchVerifierInSandbox,
   redactObject,
   redactText,
@@ -66,7 +67,7 @@ const REMOTE_RUNTIME_DIR = '/opt/mayfly-runtime'
 const REMOTE_DSH_HOME = '/opt/mayfly-dsh'
 const REMOTE_BENCH_ROOT = '/workspace/bench'
 const DEFAULT_TASK_TIMEOUT_MS = 300_000
-const DEFAULT_VERIFY_TIMEOUT_MS = 180_000
+const DEFAULT_VERIFY_TIMEOUT_MS = 900_000
 const MIN_NODE_MAJOR = 24
 const MIN_NODE_MINOR = 9
 const MAX_DIFF_CHARS = 32_000
@@ -963,7 +964,7 @@ export async function runControlTrack({
   const secrets = collectSecrets(undefined, [e2bConfig?.apiKey, ...inputSecrets, ...credentialSecrets])
   const driver = await driverFactory({
     ...e2bConfig,
-    requestTimeoutMs: Math.max(900_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
+    requestTimeoutMs: Math.max(3_000_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
   })
   const selectedScenarioSet = new Set(scenarios.map(s => String(s)))
   const trackStartedAt = performance.now()
@@ -1021,7 +1022,16 @@ export async function runControlTrack({
     const tbenchDepsSetupMs = needsTbenchVerifier
       ? Math.round(performance.now() - tbenchDepsStart)
       : 0
-    const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs + jsDepsSetupMs + tbenchDepsSetupMs
+    const toolchainStart = performance.now()
+    await installTaskToolchainsInSandbox({
+      driver,
+      instance: controlSandbox,
+      tasks,
+      cacheDir,
+      secrets,
+    })
+    const toolchainSetupMs = Math.round(performance.now() - toolchainStart)
+    const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs + jsDepsSetupMs + tbenchDepsSetupMs + toolchainSetupMs
 
     for (const task of tasks) {
       const { slug, parentRel, workRel } = resolveTaskWorkspaceSubpath(task)

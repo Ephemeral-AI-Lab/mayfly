@@ -43,6 +43,7 @@ import {
   computeSandboxTimeoutSec,
   createE2bDriver,
   installPolyglotJsDepsInSandbox,
+  installTaskToolchainsInSandbox,
   installTerminalBenchVerifierInSandbox,
   listCubeSandboxes,
   prewarmWorkspaceSandboxViaHost,
@@ -57,7 +58,7 @@ import { materializeTaskWorkspace } from './fetch-datasets.mjs'
 import { classifyTaskFailure, computePatchStats, parseVerifySubtestStats } from './metrics.mjs'
 
 const DEFAULT_TASK_TIMEOUT_MS = 300_000
-const DEFAULT_VERIFY_TIMEOUT_MS = 180_000
+const DEFAULT_VERIFY_TIMEOUT_MS = 900_000
 const MAX_DIFF_CHARS = 32_000
 const MAX_LOG_CHARS = 16_000
 
@@ -101,6 +102,31 @@ export function buildScenario4Prompt({ task, basePrompt, mode = 'cloud' }) {
         ]
         : [
           '4. Review the workspace `git diff` / `git status` and all subagents\' reports, reconcile any concurrent/overwritten edits so every worker\'s feature/module/hypothesis works together cleanly, remove any temporary scratch files inside the workspace, and run the full verification test suite until all requirements pass together before finishing.',
+        ]),
+    ]
+    if (task?.title) {
+      lines.unshift(`Task: ${task.title}`)
+    }
+    return lines.join('\n')
+  }
+
+  if (task?.suite === 'multiagent') {
+    const lines = [
+      basePrompt,
+      '',
+      'Multi-Agent Collaboration Environment:',
+      '- Do NOT call `web_search` or `web_fetch`; work strictly offline from the local workspace.',
+      ...(isCloud
+        ? [
+          '1. First call `sandbox_import` ONCE so your `work` branch has the complete baseline workspace before spawning subagents.',
+          '2. Decompose the problem into parallel workstreams (e.g., independent features, modules, subsystems, or competing hypotheses) and spawn parallel `subagent` workers using the `subagent` tool (OMIT the optional `cwd` parameter when calling `subagent` so each worker inherits its isolated CoW workspace automatically; instruct each worker to directly implement and unit-verify its assigned scope without calling `web_search`).',
+          '3. Wait for your subagents to finish, then use `branch_list`, `branch_diff`, and `branch_merge` to review and integrate subagent branches onto `work` (if `branch_merge` reports `status: "conflict"` on overlapping files, inspect `branch_diff` and integrate both sets of changes cleanly onto `work`).',
+          '4. Remove any temporary scratch files inside the workspace, run full verification inside the cloud sandbox until all requirements pass together, call `branch_publish` to publish `work` to `main`, and finally call `sandbox_export({ branch: "main" })` to export your integrated solution to the Host workspace.',
+        ]
+        : [
+          '1. Inspect the current workspace directory directly so you understand the baseline layout before spawning subagents.',
+          '2. Decompose the problem into parallel workstreams (e.g., independent features, modules, subsystems, or competing hypotheses) and spawn parallel `subagent` workers using the `subagent` tool (OMIT the optional `cwd` parameter when calling `subagent`; instruct each worker to implement and unit-verify its assigned scope without calling `web_search`).',
+          '3. Wait for your subagents to finish, review the workspace state and subagent reports, reconcile any concurrent or overlapping edits cleanly, remove any temporary scratch files inside the workspace, and run full verification until all requirements pass together before finishing.',
         ]),
     ]
     if (task?.title) {
@@ -1735,7 +1761,7 @@ export async function runMayflyCloudTrack({
 
   const driver = await driverFactory({
     ...e2bConfig,
-    requestTimeoutMs: Math.max(900_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
+    requestTimeoutMs: Math.max(3_000_000, Number(e2bConfig?.requestTimeoutMs ?? 0) || 0),
   })
   let host = null
   let verifySandbox = null
@@ -1780,6 +1806,13 @@ export async function runMayflyCloudTrack({
         secrets: secretsRef.secrets,
       })
     }
+    await installTaskToolchainsInSandbox({
+      driver,
+      instance: verifySandbox,
+      tasks,
+      cacheDir,
+      secrets: secretsRef.secrets,
+    })
     const setupDurationMs = Math.round(performance.now() - setupStart)
 
     for (const task of tasks) {
@@ -1835,7 +1868,21 @@ export async function runMayflyCloudTrack({
           secrets: secretsRef.secrets,
         })
         prewarmDurationMs = prewarmed.prewarmDurationMs
-        if (prewarmed.sandboxId) observedSandboxIds.add(prewarmed.sandboxId)
+        if (prewarmed.sandboxId) {
+          observedSandboxIds.add(prewarmed.sandboxId)
+          if (typeof driver.connect === 'function') {
+            const wsToolchainStart = performance.now()
+            const wsInstance = await driver.connect(prewarmed.sandboxId, { timeoutSec: 3_600 })
+            await installTaskToolchainsInSandbox({
+              driver,
+              instance: wsInstance,
+              tasks: [task],
+              cacheDir,
+              secrets: secretsRef.secrets,
+            })
+            prewarmDurationMs = (prewarmDurationMs ?? 0) + Math.round(performance.now() - wsToolchainStart)
+          }
+        }
         const taskSetupDurationMs = setupDurationMs + (prewarmDurationMs ?? 0)
 
         let mainSessionId = null

@@ -12,6 +12,7 @@
 
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -187,6 +188,7 @@ function ensureSweBenchRepoCached({ repo, baseCommit, cacheDir }) {
     runExec('git', ['--git-dir', repoCachePath, 'remote', 'add', 'origin', repoUrl])
   }
 
+  const benchRef = `refs/bench/${baseCommit}`
   let hasCommit = false
   try {
     runExec('git', ['--git-dir', repoCachePath, 'cat-file', '-e', `${baseCommit}^{commit}`])
@@ -197,10 +199,13 @@ function ensureSweBenchRepoCached({ repo, baseCommit, cacheDir }) {
 
   if (!hasCommit) {
     try {
-      runExec('git', ['--git-dir', repoCachePath, 'fetch', '--depth', '1', 'origin', baseCommit])
+      runExec('git', ['--git-dir', repoCachePath, 'fetch', '--depth', '1', 'origin', `${baseCommit}:${benchRef}`])
     } catch {
       runExec('git', ['--git-dir', repoCachePath, 'fetch', 'origin'])
+      runExec('git', ['--git-dir', repoCachePath, 'update-ref', benchRef, baseCommit])
     }
+  } else {
+    runExec('git', ['--git-dir', repoCachePath, 'update-ref', benchRef, baseCommit])
   }
   return repoCachePath
 }
@@ -282,6 +287,7 @@ export async function ensureDatasetsCached({
 
   if (selectedSuites.includes('multiagent')) {
     const parquetSpecs = [
+      ['swebench', 'swe-bench-verified.parquet', manifest.sources?.swebench?.parquetUrl],
       ['cooperbench', 'cooperbench.parquet', manifest.sources?.cooperbench?.parquetUrl],
       ['commit0', 'commit0.parquet', manifest.sources?.commit0?.parquetUrl],
       ['swe-evo', 'swe-evo.parquet', manifest.sources?.['swe-evo']?.parquetUrl],
@@ -297,6 +303,7 @@ export async function ensureDatasetsCached({
       }
     }
     summary.suites.multiagent = {
+      sweBenchParquet: join(cacheDir, 'swe-bench-verified.parquet'),
       cooperbenchParquet: join(cacheDir, 'cooperbench.parquet'),
       commit0Parquet: join(cacheDir, 'commit0.parquet'),
       sweEvoParquet: join(cacheDir, 'swe-evo.parquet'),
@@ -370,7 +377,7 @@ function materializeSweBenchTask({ task, cacheDir, destDir }) {
 
   runExec('git', ['init', '-q', destDir])
   runExec('git', ['-C', destDir, 'remote', 'add', 'origin', repoCachePath])
-  runExec('git', ['-C', destDir, 'fetch', '--depth', '1', 'origin', task.baseCommit])
+  runExec('git', ['-C', destDir, 'fetch', '--depth', '1', 'origin', `refs/bench/${task.baseCommit}`])
   runExec('git', ['-C', destDir, 'checkout', '-q', '-b', 'bench-base', 'FETCH_HEAD'])
   runExec('git', ['-C', destDir, 'config', 'user.email', 'benchmark@mayfly.local'])
   runExec('git', ['-C', destDir, 'config', 'user.name', 'Mayfly Benchmark'])
@@ -414,17 +421,48 @@ function materializeTerminalBenchTask({ task, cacheDir, destDir }) {
   const dockerfilePath = join(envDir, 'Dockerfile')
   const dockerfileText = existsSync(dockerfilePath) ? readFileSync(dockerfilePath, 'utf8') : ''
   const stripsAgentDeps = /rm\s+-rf\s+[^\n]*agent-deps/iu.test(dockerfileText)
+  const copiesDataArtifactsToApp = /COPY\s+data\/artifacts\s+\/app\/artifacts\b/u.test(dockerfileText)
+  const flattensAppSubdir = /^\s*COPY\s+app\/\s+\/app\/?\s*$/mu.test(dockerfileText) && existsSync(join(envDir, 'app'))
 
-  for (const entry of readdirSync(envDir, { withFileTypes: true })) {
-    // Copy only task environment inputs; hold hidden tests/ and ephemeral Docker build manifests out of /app.
-    if (entry.name === 'Dockerfile' || entry.name === '.git') continue
-    if (stripsAgentDeps && (entry.name === 'pyproject.toml' || entry.name === 'uv.lock')) continue
-    cpSync(join(envDir, entry.name), join(destDir, entry.name), { recursive: true })
+  if (copiesDataArtifactsToApp && existsSync(join(envDir, 'data'))) {
+    const dataArtifacts = join(envDir, 'data', 'artifacts')
+    const dataExamples = join(envDir, 'data', 'examples')
+    if (existsSync(dataArtifacts)) {
+      cpSync(dataArtifacts, join(destDir, 'artifacts'), { recursive: true })
+      const x86Bin = join(destDir, 'artifacts', 'archive-tool-linux-x86_64')
+      const targetBin = join(destDir, 'artifacts', 'archive-tool')
+      if (existsSync(x86Bin)) {
+        cpSync(x86Bin, targetBin)
+        chmodSync(targetBin, 0o755)
+        for (const f of readdirSync(join(destDir, 'artifacts'))) {
+          if (f.startsWith('archive-tool-linux-')) {
+            rmSync(join(destDir, 'artifacts', f), { force: true })
+          }
+        }
+      }
+    }
+    if (existsSync(dataExamples)) {
+      cpSync(dataExamples, join(destDir, 'examples'), { recursive: true })
+    }
+  } else if (flattensAppSubdir) {
+    for (const entry of readdirSync(join(envDir, 'app'), { withFileTypes: true })) {
+      if (entry.name === '.git') continue
+      cpSync(join(envDir, 'app', entry.name), join(destDir, entry.name), { recursive: true })
+    }
+  } else {
+    for (const entry of readdirSync(envDir, { withFileTypes: true })) {
+      // Copy only task environment inputs; hold hidden tests/ and ephemeral Docker build manifests out of /app.
+      if (entry.name === 'Dockerfile' || entry.name === '.git') continue
+      if (stripsAgentDeps && (entry.name === 'pyproject.toml' || entry.name === 'uv.lock')) continue
+      cpSync(join(envDir, entry.name), join(destDir, entry.name), { recursive: true })
+    }
   }
 
   initCleanGitRepo(destDir, `Terminal-Bench baseline: ${task.id}`)
 
-  const instruction = readFileSync(instructionPath, 'utf8').trim()
+  const instruction = readFileSync(instructionPath, 'utf8')
+    .replace(/^\s*<!--\s*harbor-canary[^\n]*-->\s*/iu, '')
+    .trim()
   const prompt = task.promptTemplate.replace('{{INSTRUCTIONS}}', instruction)
 
   return {
@@ -478,7 +516,7 @@ function checkoutCleanCachedRepo({ repo, baseCommit, cacheDir, destDir }) {
   mkdirSync(destDir, { recursive: true })
   runExec('git', ['init', '-q', destDir])
   runExec('git', ['-C', destDir, 'remote', 'add', 'origin', repoCachePath])
-  runExec('git', ['-C', destDir, 'fetch', '--depth', '1', 'origin', baseCommit])
+  runExec('git', ['-C', destDir, 'fetch', '--depth', '1', 'origin', `refs/bench/${baseCommit}`])
   runExec('git', ['-C', destDir, 'checkout', '-q', '-b', 'bench-base', 'FETCH_HEAD'])
   runExec('git', ['-C', destDir, 'config', 'user.email', 'benchmark@mayfly.local'])
   runExec('git', ['-C', destDir, 'config', 'user.name', 'Mayfly Benchmark'])
@@ -496,6 +534,36 @@ function materializeMultiAgentTask({ task, cacheDir, destDir }) {
         suite: 'multiagent',
         dimension: task.dimension,
         collaborationKind: kind,
+      },
+    }
+  }
+
+  if (kind === 'swebench') {
+    const row = getCachedSweBenchRow({ instanceId: task.instanceId, cacheDir })
+    checkoutCleanCachedRepo({ repo: task.repo, baseCommit: task.baseCommit, cacheDir, destDir })
+    const prompt = task.promptTemplate.replace('{{PROBLEM_STATEMENT}}', String(row.problem_statement ?? '').trim())
+    const verifySteps = [{
+      label: row.instance_id,
+      testPatch: String(row.test_patch ?? ''),
+      testFiles: extractPatchTargetPaths(row.test_patch),
+      command: task.verifyCommand,
+    }]
+    return {
+      task,
+      workDir: destDir,
+      prompt,
+      testPatch: null,
+      verifySteps,
+      verifyCommand: task.verifyCommand,
+      metadata: {
+        suite: 'multiagent',
+        dimension: task.dimension,
+        collaborationKind: kind,
+        instanceId: row.instance_id,
+        repo: task.repo,
+        baseCommit: task.baseCommit,
+        difficulty: row.difficulty,
+        failToPass: Array.isArray(row.FAIL_TO_PASS) ? row.FAIL_TO_PASS : [],
       },
     }
   }
@@ -577,11 +645,20 @@ function materializeMultiAgentTask({ task, cacheDir, destDir }) {
     })
     checkoutCleanCachedRepo({ repo: task.repo, baseCommit: task.baseCommit, cacheDir, destDir })
     const prompt = task.promptTemplate.replace('{{PROBLEM_STATEMENT}}', String(row.problem_statement ?? '').trim())
+    const failToPass = Array.isArray(row.FAIL_TO_PASS) ? row.FAIL_TO_PASS : []
+    const normalizedF2p = [...new Set(failToPass.map(raw => {
+      const s = String(raw ?? '').trim()
+      return s.includes('[') && !s.endsWith(']') ? s.slice(0, s.indexOf('[')) : s
+    }).filter(s => s.length > 0 && !s.startsWith('dask/tests/test_distributed.py::')))]
+    const f2pQuoted = normalizedF2p.map(item => `'${item.replaceAll('\'', '\'\\\'\'')}'`).join(' ')
+    const resolvedVerifyCmd = f2pQuoted.length > 0
+      ? task.verifyCommand.replace('{{FAIL_TO_PASS_ARGS}}', f2pQuoted)
+      : task.verifyCommand
     const verifySteps = [{
       label: row.instance_id,
       testPatch: String(row.test_patch ?? ''),
       testFiles: extractPatchTargetPaths(row.test_patch),
-      command: task.verifyCommand,
+      command: resolvedVerifyCmd,
     }]
     return {
       task,
@@ -589,7 +666,7 @@ function materializeMultiAgentTask({ task, cacheDir, destDir }) {
       prompt,
       testPatch: null,
       verifySteps,
-      verifyCommand: task.verifyCommand,
+      verifyCommand: resolvedVerifyCmd,
       metadata: {
         suite: 'multiagent',
         dimension: task.dimension,
@@ -597,6 +674,7 @@ function materializeMultiAgentTask({ task, cacheDir, destDir }) {
         sweEvoId: task.sweEvoId,
         repo: task.repo,
         baseCommit: task.baseCommit,
+        failToPassCount: failToPass.length,
       },
     }
   }

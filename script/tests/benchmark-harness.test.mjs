@@ -94,10 +94,10 @@ test('manifest loads cleanly and satisfies official benchmark schema', async () 
   assert.equal(bySuite.swebench, 4, 'expected 4 SWE-bench Verified tasks')
   assert.equal(bySuite['terminal-bench'], 2, 'expected 2 Terminal-Bench tasks')
   assert.equal(bySuite.multiagent, 8, 'expected 8 Multi-Agent collaboration tasks')
-  assert.equal(byDimension.d1_concurrent_overlap, 3, 'expected 3 D1 CooperBench concurrent collision tasks')
+  assert.equal(byDimension.d1_concurrent_overlap, 2, 'expected 2 D1 CooperBench concurrent collision tasks')
   assert.equal(byDimension.d2_module_decomposition, 2, 'expected 2 D2 Commit0 parallel subsystem tasks')
-  assert.equal(byDimension.d3_release_evolution, 1, 'expected 1 D3 SWE-EVO release evolution task')
-  assert.equal(byDimension.d4_best_of_n_exploration, 2, 'expected 2 D4 Terminal-Bench Best-of-3 tasks')
+  assert.equal(byDimension.d3_release_evolution, 2, 'expected 2 D3 SWE-bench/SWE-EVO release evolution tasks')
+  assert.equal(byDimension.d4_best_of_n_exploration, 2, 'expected 2 D4 Terminal-Bench exploration tasks')
   for (const scenario of ['1', '2', '3', '4', '5', '6']) {
     assert.ok(coveredScenarios.has(scenario), `manifest must cover Scenario ${scenario}`)
   }
@@ -1653,6 +1653,61 @@ test('materializeTaskWorkspace strips ephemeral agent-deps pyproject.toml when D
     destDir: destKeep,
   })
   assert.equal(existsSync(join(destKeep, 'pyproject.toml')), true)
+
+  // COPY app/ /app/ flattening (wal-recovery-ordering layout)
+  const destFlat = join(tmpRoot, 'dest-flat')
+  const taskFlatDir = join(cacheDir, 'terminal-bench', 'tasks/wal-recovery-ordering')
+  mkdirSync(join(taskFlatDir, 'environment', 'app'), { recursive: true })
+  writeFileSync(join(taskFlatDir, 'instruction.md'), '<!-- harbor-canary GUID 123 -->\nRepair WAL under /app/.\n', 'utf8')
+  writeFileSync(join(taskFlatDir, 'environment', 'Dockerfile'), 'FROM python:3.13\nWORKDIR /app\nCOPY app/ /app/\n', 'utf8')
+  writeFileSync(join(taskFlatDir, 'environment', 'app', 'app.py'), 'def make_engine(): pass\n', 'utf8')
+  const matFlat = await materializeTaskWorkspace({
+    task: {
+      id: 'multi-tbench-wal',
+      suite: 'multiagent',
+      dimension: 'd4_best_of_n_exploration',
+      collaborationKind: 'tbench-best-of-n',
+      taskDir: 'tasks/wal-recovery-ordering',
+      promptTemplate: '{{INSTRUCTIONS}}',
+      verifyCommand: 'pytest',
+    },
+    cacheDir,
+    destDir: destFlat,
+  })
+  assert.equal(existsSync(join(destFlat, 'app.py')), true)
+  assert.equal(existsSync(join(destFlat, 'app', 'app.py')), false)
+  assert.equal(matFlat.prompt.includes('harbor-canary'), false)
+
+  // COPY data/artifacts /app/artifacts staging (rs-archive-clone layout)
+  const destData = join(tmpRoot, 'dest-data')
+  const taskDataDir = join(cacheDir, 'terminal-bench', 'tasks/rs-archive-clone')
+  mkdirSync(join(taskDataDir, 'environment', 'data', 'artifacts'), { recursive: true })
+  mkdirSync(join(taskDataDir, 'environment', 'data', 'examples'), { recursive: true })
+  writeFileSync(join(taskDataDir, 'instruction.md'), 'Implement /app/archive-clone.\n', 'utf8')
+  writeFileSync(
+    join(taskDataDir, 'environment', 'Dockerfile'),
+    'FROM ubuntu:24.04\nCOPY data/artifacts /app/artifacts\nCOPY data/examples /app/examples\n',
+    'utf8',
+  )
+  writeFileSync(join(taskDataDir, 'environment', 'data', 'artifacts', 'archive-tool-linux-x86_64'), '#!/bin/sh\necho ok\n', 'utf8')
+  writeFileSync(join(taskDataDir, 'environment', 'data', 'artifacts', 'archive-tool-linux-aarch64'), '#!/bin/sh\necho arm\n', 'utf8')
+  writeFileSync(join(taskDataDir, 'environment', 'data', 'examples', 'sample.bin'), 'abc', 'utf8')
+  await materializeTaskWorkspace({
+    task: {
+      id: 'multi-tbench-rs-archive',
+      suite: 'multiagent',
+      dimension: 'd4_best_of_n_exploration',
+      collaborationKind: 'tbench-best-of-n',
+      taskDir: 'tasks/rs-archive-clone',
+      promptTemplate: '{{INSTRUCTIONS}}',
+      verifyCommand: 'pytest',
+    },
+    cacheDir,
+    destDir: destData,
+  })
+  assert.equal(existsSync(join(destData, 'artifacts', 'archive-tool')), true)
+  assert.equal(existsSync(join(destData, 'artifacts', 'archive-tool-linux-aarch64')), false)
+  assert.equal(existsSync(join(destData, 'examples', 'sample.bin')), true)
 })
 
 // ---------------------------------------------------------------------------
@@ -1686,6 +1741,23 @@ test('multiagent workerRoles prompts, subtest parsing, collaboration overlap tel
   assert.ok(cloudPrompt.includes('sandbox_import'))
   assert.ok(cloudPrompt.includes('branch_diff'))
   assert.ok(cloudPrompt.includes('branch_merge'))
+
+  // Official-config multiagent task without workerRoles (autonomous decomposition, no <=5 tool calls cap)
+  const officialTask = {
+    id: 'multi-cooper-chi-56',
+    suite: 'multiagent',
+    dimension: 'd1_concurrent_overlap',
+    collaborationKind: 'cooperbench',
+    title: 'Chi 5-Feature Concurrent Collision',
+  }
+  const officialCtrl = buildScenario4Prompt({ task: officialTask, basePrompt: 'Implement 5 features.', mode: 'control' })
+  const officialCloud = buildScenario4Prompt({ task: officialTask, basePrompt: 'Implement 5 features.', mode: 'cloud' })
+  assert.equal(officialCtrl.includes('<=5 tool calls'), false)
+  assert.equal(officialCloud.includes('<=5 tool calls'), false)
+  assert.equal(officialCtrl.includes('sandbox_import'), false)
+  assert.ok(officialCloud.includes('sandbox_import'))
+  assert.ok(officialCloud.includes('branch_merge'))
+  assert.ok(officialCloud.includes('sandbox_export({ branch: "main" })'))
 
   // Granular pytest subtest summary parser (single and multi-step)
   const subSingle = parseVerifySubtestStats('...F...\n2 failed, 7 passed in 1.42s\n')

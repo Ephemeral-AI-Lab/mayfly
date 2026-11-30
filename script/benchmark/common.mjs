@@ -995,13 +995,18 @@ export async function installPolyglotJsDepsInSandbox({
   return { remoteDir: REMOTE_POLYGLOT_JS_DEPS_DIR, cached, bytes: bytes.byteLength }
 }
 
-export const TBENCH_VERIFIER_TARBALL_NAME = 'tbench-verifier-deps-v1.tar.gz'
+export const TBENCH_VERIFIER_TARBALL_NAME = 'tbench-verifier-deps-v2.tar.gz'
+export const BENCH_GO_TARBALL_NAME = 'bench-go-1.23.6-linux-amd64.tar.gz'
+export const BENCH_PYTHON_DEPS_TARBALL_NAME = 'bench-python-deps-v3.tar.gz'
+
+const DEFAULT_PYPI_MIRROR = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 
 /**
- * Build and cache an offline `.tar.gz` containing pure-Python wheels required by
- * Terminal-Bench 2.0 verifiers (`harbor-rewardkit==0.2.4` with a stdlib-only
- * `rewardkit/__init__.py` shim so `litellm`/Python 3.12 `typing.override` are not
- * needed, plus `pytest-json-ctrf==0.5.2` for `pytest --ctrf`).
+ * Build and cache an offline `.tar.gz` containing wheels required by
+ * Terminal-Bench 2.0 verifiers (`harbor-rewardkit==0.2.4` with Python 3.11
+ * `typing.override` compatibility + offline `litellm` stub so `criterion` and
+ * `run` work offline without `litellm`, `pytest-json-ctrf==0.5.2`, and
+ * `hypothesis==6.112.0`).
  */
 export function ensureTerminalBenchVerifierTarball({
   cacheDir = CACHE_DIR,
@@ -1015,36 +1020,42 @@ export function ensureTerminalBenchVerifierTarball({
   const stageDir = mkdtempSync(join(tmpdir(), 'mayfly-tbench-whl-'))
   try {
     const pyScript = [
-      'import json, os, sys, tarfile, urllib.request, zipfile',
-      'stage_dir, out_tar = sys.argv[1], sys.argv[2]',
-      'site_dir = os.path.join(stage_dir, "site")',
-      'os.makedirs(site_dir, exist_ok=True)',
-      'pkgs = [("harbor-rewardkit", "0.2.4"), ("pytest-json-ctrf", "0.5.2")]',
-      'for name, ver in pkgs:',
-      '    meta_url = f"https://pypi.org/pypi/{name}/{ver}/json"',
-      '    with urllib.request.urlopen(meta_url, timeout=60) as resp:',
-      '        meta = json.loads(resp.read().decode("utf-8"))',
-      '    wheels = [u["url"] for u in meta.get("urls", []) if u.get("packagetype") == "bdist_wheel"]',
-      '    if not wheels:',
-      '        raise RuntimeError(f"No wheel found on PyPI for {name}=={ver}")',
-      '    whl_path = os.path.join(stage_dir, f"{name}-{ver}.whl")',
-      '    urllib.request.urlretrieve(wheels[0], whl_path)',
-      '    with zipfile.ZipFile(whl_path, "r") as zf:',
-      '        zf.extractall(site_dir)',
-      'rk_init = os.path.join(site_dir, "rewardkit", "__init__.py")',
-      'shim = """import typing as _typing\\nif not hasattr(_typing, "override"):\\n    _typing.override = lambda fn: fn\\nfrom rewardkit.sandbox import Worker, WorkerError, WorkerResult, WorkerSetupError\\n\\nclass Reward:\\n    pass\\n\\n__all__ = ["Reward", "Worker", "WorkerError", "WorkerResult", "WorkerSetupError"]\\n"""',
+      'import os, subprocess, sys, tarfile',
+      'stage_dir, out_tar, mirror = sys.argv[1], sys.argv[2], sys.argv[3]',
+      'site = os.path.join(stage_dir, "site")',
+      'os.makedirs(site, exist_ok=True)',
+      'def uv_install(py_ver, pkgs, plat=None):',
+      '    base = ["uv", "pip", "install", "--python-version", py_ver, "--only-binary", ":all:", "--target", site, "--no-deps"]',
+      '    if plat: base += ["--python-platform", plat]',
+      '    for idx_args in ([], ["--index-url", mirror]):',
+      '        r = subprocess.run(base + idx_args + pkgs)',
+      '        if r.returncode == 0: return',
+      '    raise RuntimeError(f"uv pip install failed for {pkgs}")',
+      'uv_install("3.12", ["harbor-rewardkit==0.2.4"])',
+      'uv_install("3.11", [',
+      '    "pytest-json-ctrf==0.5.2", "pydantic==2.10.6", "pydantic-core==2.27.2",',
+      '    "annotated-types==0.7.0", "typing-extensions>=4.12.2",',
+      '    "hypothesis==6.112.0", "sortedcontainers==2.4.0",',
+      '], "x86_64-manylinux_2_17")',
+      'll_dir = os.path.join(site, "litellm")',
+      'os.makedirs(ll_dir, exist_ok=True)',
+      'with open(os.path.join(ll_dir, "__init__.py"), "w", encoding="utf-8") as fh:',
+      '    fh.write("from typing import Literal\\nREASONING_EFFORT = Literal[\\"none\\", \\"minimal\\", \\"low\\", \\"medium\\", \\"high\\", \\"xhigh\\"]\\ndef completion(*a, **kw): raise RuntimeError(\\"offline\\")\\nasync def acompletion(*a, **kw): raise RuntimeError(\\"offline\\")\\n")',
+      'rk_init = os.path.join(site, "rewardkit", "__init__.py")',
+      'orig_rk = open(rk_init, encoding="utf-8").read()',
+      'polyfill = "import typing as _typing\\nif not hasattr(_typing, \\"override\\"):\\n    _typing.override = lambda fn: fn\\n"',
       'with open(rk_init, "w", encoding="utf-8") as fh:',
-      '    fh.write(shim)',
+      '    fh.write(polyfill + orig_rk)',
       'tmp_tar = out_tar + f".tmp-{os.getpid()}"',
       'with tarfile.open(tmp_tar, "w:gz") as tf:',
-      '    for entry in os.listdir(site_dir):',
-      '        tf.add(os.path.join(site_dir, entry), arcname=entry)',
+      '    for entry in os.listdir(site):',
+      '        tf.add(os.path.join(site, entry), arcname=entry)',
       'os.replace(tmp_tar, out_tar)',
     ].join('\n')
 
-    execFileSync('python3', ['-c', pyScript, stageDir, tarballPath], {
+    execFileSync('python3', ['-c', pyScript, stageDir, tarballPath, DEFAULT_PYPI_MIRROR], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 180_000,
+      timeout: 240_000,
     })
     return { tarballPath, cached: false }
   } finally {
@@ -1053,8 +1064,9 @@ export function ensureTerminalBenchVerifierTarball({
 }
 
 /**
- * Upload and unpack cached offline Terminal-Bench verifier wheels (`rewardkit` +
- * `pytest-json-ctrf`) into Python `purelib` inside an isolated E2B sandbox.
+ * Upload and unpack cached offline Terminal-Bench verifier wheels (`rewardkit`,
+ * `pytest-json-ctrf`, `hypothesis`) into Python `purelib` inside an isolated
+ * E2B sandbox and expose `/opt/verifier-venv/bin/python` for official `test.sh`.
  */
 export async function installTerminalBenchVerifierInSandbox({
   driver,
@@ -1069,12 +1081,14 @@ export async function installTerminalBenchVerifierInSandbox({
   const res = await driver.exec(instance, {
     command: [
       'PURELIB="$(python3 -c \'import sysconfig; print(sysconfig.get_paths()["purelib"])\')"',
-      'mkdir -p "$PURELIB"',
+      'mkdir -p "$PURELIB" /opt/verifier-venv/bin',
       `tar --no-same-owner -xzf "${remoteTar}" -C "$PURELIB" && rm -f "${remoteTar}"`,
-      'python3 -c "from rewardkit import Worker, WorkerError, Reward, WorkerSetupError"',
+      'ln -sfn "$(command -v python3)" /opt/verifier-venv/bin/python',
+      'ln -sfn "$(command -v python3)" /opt/verifier-venv/bin/python3',
+      'python3 -c "from rewardkit import Worker, WorkerError, Reward, WorkerSetupError, criterion, run; import hypothesis"',
       'pytest --help 2>/dev/null | grep -q -- "--ctrf"',
     ].join('\n'),
-    timeoutMs: 60_000,
+    timeoutMs: 90_000,
   })
   if (res.exitCode !== 0 || res.timedOut) {
     throw new Error(
@@ -1082,6 +1096,204 @@ export async function installTerminalBenchVerifierInSandbox({
     )
   }
   return { cached, bytes: bytes.byteLength }
+}
+
+/**
+ * Ensure the official Go 1.23.6 `linux-amd64` toolchain tarball is cached under `cacheDir`.
+ */
+export function ensureBenchmarkGoTarball({
+  cacheDir = CACHE_DIR,
+} = {}) {
+  mkdirSync(cacheDir, { recursive: true })
+  const tarballPath = join(cacheDir, BENCH_GO_TARBALL_NAME)
+  if (existsSync(tarballPath) && statSync(tarballPath).size > 10_000_000) {
+    return { tarballPath, cached: true }
+  }
+  const tmpFile = `${tarballPath}.tmp-${String(process.pid)}`
+  const urls = [
+    'https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz',
+    'https://go.dev/dl/go1.23.6.linux-amd64.tar.gz',
+  ]
+  let ok = false
+  for (const url of urls) {
+    try {
+      execFileSync('curl', ['-fsSL', '--retry', '3', '-o', tmpFile, url], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 240_000,
+      })
+      ok = existsSync(tmpFile) && statSync(tmpFile).size > 10_000_000
+      if (ok) break
+    } catch {
+      ok = false
+    }
+  }
+  if (!ok) {
+    rmSync(tmpFile, { force: true })
+    throw new Error('Failed downloading Go 1.23.6 linux-amd64 toolchain archive')
+  }
+  execFileSync('mv', ['-f', tmpFile, tarballPath], { stdio: ['ignore', 'pipe', 'pipe'] })
+  return { tarballPath, cached: false }
+}
+
+/**
+ * Idempotently install the cached Go toolchain into `/usr/local/go` and symlink
+ * `/usr/local/bin/{go,gofmt}` inside an E2B sandbox.
+ */
+export async function installBenchmarkGoInSandbox({
+  driver,
+  instance,
+  cacheDir = CACHE_DIR,
+  secrets = [],
+} = {}) {
+  const probe = await driver.exec(instance, {
+    command: 'command -v go >/dev/null 2>&1 && go version',
+    timeoutMs: 15_000,
+  })
+  if (probe.exitCode === 0 && !probe.timedOut) {
+    return { cached: true, alreadyPresent: true, bytes: 0 }
+  }
+  const { tarballPath, cached } = ensureBenchmarkGoTarball({ cacheDir })
+  const bytes = readFileSync(tarballPath)
+  const remoteTar = '/tmp/mayfly-bench-go.tar.gz'
+  await driver.uploadBytes(instance, remoteTar, bytes)
+  const res = await driver.exec(instance, {
+    command: [
+      'rm -rf /usr/local/go',
+      `tar --no-same-owner -xzf "${remoteTar}" -C /usr/local && rm -f "${remoteTar}"`,
+      'ln -sfn /usr/local/go/bin/go /usr/local/bin/go',
+      'ln -sfn /usr/local/go/bin/gofmt /usr/local/bin/gofmt',
+      'go version',
+    ].join('\n'),
+    timeoutMs: 120_000,
+  })
+  if (res.exitCode !== 0 || res.timedOut) {
+    throw new Error(
+      `Failed installing offline Go toolchain in sandbox: ${redactText(`${res.stdout}\n${res.stderr}`.slice(-1000), secrets)}`,
+    )
+  }
+  return { cached, alreadyPresent: false, bytes: bytes.byteLength }
+}
+
+/**
+ * Ensure cached offline Python wheels required by curated SWE-bench / Commit0 /
+ * SWE-EVO repositories (`marshmallow`, `sphinx`, `dask`) exist under `cacheDir`.
+ */
+export function ensureBenchmarkPythonDepsTarball({
+  cacheDir = CACHE_DIR,
+} = {}) {
+  mkdirSync(cacheDir, { recursive: true })
+  const tarballPath = join(cacheDir, BENCH_PYTHON_DEPS_TARBALL_NAME)
+  if (existsSync(tarballPath) && statSync(tarballPath).size > 0) {
+    return { tarballPath, cached: true }
+  }
+  const stageDir = mkdtempSync(join(tmpdir(), 'mayfly-py-deps-'))
+  try {
+    const pyScript = [
+      'import os, subprocess, sys, tarfile',
+      'stage_dir, out_tar, mirror = sys.argv[1], sys.argv[2], sys.argv[3]',
+      'site = os.path.join(stage_dir, "site")',
+      'os.makedirs(site, exist_ok=True)',
+      'pkgs = [',
+      '    "pytz==2024.2", "simplejson==3.19.3", "docutils==0.19", "snowballstemmer==2.2.0",',
+      '    "babel==2.16.0", "alabaster==0.7.13", "imagesize==1.4.1", "requests==2.32.3",',
+      '    "html5lib==1.1", "webencodings==0.5.1", "sphinxcontrib-applehelp==1.0.4",',
+      '    "sphinxcontrib-devhelp==1.0.2", "sphinxcontrib-jsmath==1.0.1", "sphinxcontrib-htmlhelp==2.0.1",',
+      '    "sphinxcontrib-serializinghtml==1.1.5", "sphinxcontrib-qthelp==1.0.3",',
+      '    "pyyaml==6.0.2", "cloudpickle==3.1.0", "fsspec==2023.6.0", "partd==1.4.2",',
+      '    "locket==1.0.0", "toolz==1.0.0", "numpy==1.26.4", "pandas==2.0.3",',
+      '    "python-dateutil==2.9.0.post0", "tzdata==2024.2", "pyarrow==14.0.2",',
+      '    "importlib-metadata==8.5.0", "zipp==3.20.2",',
+      ']',
+      'base = ["uv", "pip", "install", "--python-version", "3.11", "--python-platform", "x86_64-manylinux_2_17", "--only-binary", ":all:", "--target", site, "--no-deps"]',
+      'ok = False',
+      'for idx_args in (["--index-url", mirror], []):',
+      '    if subprocess.run(base + idx_args + pkgs).returncode == 0:',
+      '        ok = True; break',
+      'if not ok: raise RuntimeError("uv pip install failed for benchmark Python deps")',
+      'sc = """import importlib.abc, sys\\ndef _open_if_exists(f, mode="rb"):\\n    try: return open(f, mode)\\n    except OSError: return None\\nclass _LegacyJinja2CompatFinder(importlib.abc.MetaPathFinder):\\n    _TARGETS = {"jinja2", "jinja2.utils", "markupsafe"}\\n    def find_spec(self, fullname, path, target=None):\\n        if fullname not in self._TARGETS: return None\\n        for finder in sys.meta_path:\\n            if finder is self: continue\\n            fs = getattr(finder, "find_spec", None)\\n            if fs is None: continue\\n            spec = fs(fullname, path, target)\\n            if spec is not None and spec.loader is not None:\\n                orig = spec.loader.exec_module\\n                def _w(m, _o=orig, _n=fullname):\\n                    _o(m)\\n                    if _n == "jinja2":\\n                        for old, new in (("environmentfilter", "pass_environment"), ("contextfilter", "pass_context"), ("evalcontextfilter", "pass_eval_context"), ("environmentfunction", "pass_environment"), ("contextfunction", "pass_context"), ("evalcontextfunction", "pass_eval_context")):\\n                            if not hasattr(m, old) and hasattr(m, new): setattr(m, old, getattr(m, new))\\n                    elif _n == "jinja2.utils" and not hasattr(m, "open_if_exists"):\\n                        setattr(m, "open_if_exists", _open_if_exists)\\n                    elif _n == "markupsafe" and not hasattr(m, "soft_unicode") and hasattr(m, "soft_str"):\\n                        setattr(m, "soft_unicode", getattr(m, "soft_str"))\\n                spec.loader.exec_module = _w\\n                return spec\\n        return None\\nif not any(type(f).__name__ == "_LegacyJinja2CompatFinder" for f in sys.meta_path):\\n    sys.meta_path.insert(0, _LegacyJinja2CompatFinder())\\n"""',
+      'with open(os.path.join(site, "_mayfly_jinja2_compat.py"), "w", encoding="utf-8") as fh:',
+      '    fh.write(sc)',
+      'with open(os.path.join(site, "_mayfly_jinja2_compat.pth"), "w", encoding="utf-8") as fh:',
+      '    fh.write("import _mayfly_jinja2_compat\\n")',
+      'tmp_tar = out_tar + f".tmp-{os.getpid()}"',
+      'with tarfile.open(tmp_tar, "w:gz") as tf:',
+      '    for entry in os.listdir(site):',
+      '        tf.add(os.path.join(site, entry), arcname=entry)',
+      'os.replace(tmp_tar, out_tar)',
+    ].join('\n')
+    execFileSync('python3', ['-c', pyScript, stageDir, tarballPath, DEFAULT_PYPI_MIRROR], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 300_000,
+    })
+    return { tarballPath, cached: false }
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Idempotently unpack cached offline Python wheels into Python `purelib` inside
+ * an E2B sandbox so both Track A and Track B (`work` + `subagent-*` branches)
+ * share identical offline test dependencies.
+ */
+export async function installBenchmarkPythonDepsInSandbox({
+  driver,
+  instance,
+  cacheDir = CACHE_DIR,
+  secrets = [],
+} = {}) {
+  const sentinel = '/opt/.mayfly-bench-py-deps-v3'
+  const probe = await driver.exec(instance, {
+    command: `test -f "${sentinel}"`,
+    timeoutMs: 10_000,
+  })
+  if (probe.exitCode === 0 && !probe.timedOut) {
+    return { cached: true, alreadyPresent: true, bytes: 0 }
+  }
+  const { tarballPath, cached } = ensureBenchmarkPythonDepsTarball({ cacheDir })
+  const bytes = readFileSync(tarballPath)
+  const remoteTar = '/tmp/mayfly-bench-py-deps.tar.gz'
+  await driver.uploadBytes(instance, remoteTar, bytes)
+  const res = await driver.exec(instance, {
+    command: [
+      'PURELIB="$(python3 -c \'import sysconfig; print(sysconfig.get_paths()["purelib"])\')"',
+      'mkdir -p "$PURELIB"',
+      `tar --no-same-owner -xzf "${remoteTar}" -C "$PURELIB" && rm -f "${remoteTar}"`,
+      'python3 -c "import pytz, docutils, yaml, numpy, pandas, pyarrow"',
+      `touch "${sentinel}"`,
+    ].join('\n'),
+    timeoutMs: 180_000,
+  })
+  if (res.exitCode !== 0 || res.timedOut) {
+    throw new Error(
+      `Failed installing offline Python benchmark deps in sandbox: ${redactText(`${res.stdout}\n${res.stderr}`.slice(-1000), secrets)}`,
+    )
+  }
+  return { cached, alreadyPresent: false, bytes: bytes.byteLength }
+}
+
+/**
+ * Provision offline language toolchains/wheels required by `tasks` inside `instance`
+ * symmetrically before task coding or verification begins.
+ */
+export async function installTaskToolchainsInSandbox({
+  driver,
+  instance,
+  tasks = [],
+  cacheDir = CACHE_DIR,
+  secrets = [],
+} = {}) {
+  const list = Array.isArray(tasks) ? tasks : []
+  if (list.some(t => t?.language === 'go')) {
+    await installBenchmarkGoInSandbox({ driver, instance, cacheDir, secrets })
+  }
+  const needsExtraPyDeps = list.some(
+    t => t?.language === 'python'
+      && (t?.collaborationKind === 'commit0' || t?.collaborationKind === 'swebench' || t?.collaborationKind === 'swe-evo'),
+  )
+  if (needsExtraPyDeps) {
+    await installBenchmarkPythonDepsInSandbox({ driver, instance, cacheDir, secrets })
+  }
 }
 
 /**
