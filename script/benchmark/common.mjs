@@ -101,6 +101,7 @@ export function collectSecrets(startupUrl, extraSecrets = []) {
   }
 
   add(process.env.E2B_API_KEY)
+  add(process.env.DEEPSEEK_API_KEY)
   if (typeof extraSecrets === 'string') {
     add(extraSecrets)
   } else if (Array.isArray(extraSecrets) || extraSecrets instanceof Set) {
