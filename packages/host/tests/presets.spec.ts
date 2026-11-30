@@ -93,7 +93,8 @@ describe('Host creative preset composition', () => {
     expect(cloudPersona).toContain('cloud-sandbox-environment')
     expect(cloudPersona).toContain('layerfs-branch-workflows')
     expect(cloudPersona).toContain('omit `cwd`')
-    expect(cloudPersona).toContain('Keep small or sequential tasks single-agent')
+    expect(cloudPersona).toContain('fan out parallel `subagent` workers')
+    expect(cloudPersona).toContain('verified milestones')
     expect(cloudPersona).toContain('Do not load either cloud-sandbox skill')
     const sandboxRuntime = cloudPlugins.find(row => row.id === 'sandbox-runtime')!
     expect(sandboxRuntime).toMatchObject({

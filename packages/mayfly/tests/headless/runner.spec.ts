@@ -9,7 +9,14 @@ import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ConversationFacts, ConversationProjection, MayflySandboxStatus, MayflySubagentTreeEntry } from '@ephemeral-ai/mayfly-host/types'
 import type { HostClient, HostConnectionState } from '../../src/client/types.ts'
 import type { ApprovalListener, ApprovalOutcome, ApprovalRequest, QuestionAnswer, QuestionRequest } from '../../src/app/interactions/official.ts'
-import { DEFAULT_HEADLESS_TIMEOUT_MS, runHeadless, type HeadlessJsonlEvent, type HeadlessRunOptions } from '../../src/headless/runner.ts'
+import {
+  DEFAULT_HEADLESS_TIMEOUT_MS,
+  MAX_HEADLESS_GRACE_PERIOD_MS,
+  MIN_HEADLESS_WIND_DOWN_TIMEOUT_MS,
+  runHeadless,
+  type HeadlessJsonlEvent,
+  type HeadlessRunOptions,
+} from '../../src/headless/runner.ts'
 
 function observable<T>(initial: T) {
   let value = initial
@@ -1163,6 +1170,105 @@ describe('headless runner', () => {
       await vi.advanceTimersByTimeAsync(200)
       const drainRes = await drainRun.promise
       expect(drainRes.text).toBe('Final drain text')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('delivers pre-timeout grace-period steer notices before hard timeout and clears timers on settlement', async () => {
+    expect(MIN_HEADLESS_WIND_DOWN_TIMEOUT_MS).toBe(60_000)
+    expect(MAX_HEADLESS_GRACE_PERIOD_MS).toBe(90_000)
+
+    await expect(runHeadless({ startupUrl, task: 'hi', timeoutMs: 10_000, gracePeriodMs: -1 }))
+      .rejects.toThrow('gracePeriodMs must be a non-negative integer smaller than --timeout')
+    await expect(runHeadless({ startupUrl, task: 'hi', timeoutMs: 10_000, gracePeriodMs: 10_000 }))
+      .rejects.toThrow('gracePeriodMs must be a non-negative integer smaller than --timeout')
+    await expect(runHeadless({ startupUrl, task: 'hi', timeoutMs: 10_000, gracePeriodMs: 1.5 }))
+      .rejects.toThrow('gracePeriodMs must be a non-negative integer smaller than --timeout')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      // 1. Default automatic grace window on 30-min timeout caps at 90s (fires at 1_710_000ms) and allows clean wrap-up!
+      const hAuto = createMockHarness({ hasSandbox: false })
+      const autoRun = runWith(hAuto, { timeoutMs: 1_800_000 })
+      await vi.waitFor(() => { expect(hAuto.prompt).toHaveBeenCalledOnce() })
+      hAuto.sessionSnap.set({ ...hAuto.sessionSnap.getSnapshot(), running: true })
+      hAuto.factsProj.set({ phase: 'composing', active: true, turn: 1, flowDownChars: 10, agentCalls: [] })
+
+      await vi.advanceTimersByTimeAsync(1_709_000)
+      expect(hAuto.prompt).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(hAuto.prompt).toHaveBeenCalledTimes(2)
+      expect(hAuto.prompt).toHaveBeenLastCalledWith(
+        [{ type: 'text', text: expect.stringContaining('Approximately 90s remain') }],
+        'steer',
+        expect.any(AbortSignal),
+      )
+
+      // Agent receives steer, finishes cleanly before 1_800_000ms!
+      hAuto.convProj.set({
+        entries: [{ kind: 'assistant', id: 'a-wrap', seq: 2, updatedSeq: 2, turn: 1, step: 2, text: 'Wrapped up cleanly', streaming: false }],
+        streaming: false,
+        settledSteps: ['1:2'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 1_720, outcome: 'completed' }],
+      })
+      hAuto.factsProj.set({ phase: 'idle', active: false, turn: 1, flowDownChars: 20, runOutcome: 'completed', agentCalls: [] })
+      hAuto.sessionSnap.set({ ...hAuto.sessionSnap.getSnapshot(), running: false })
+      const autoRes = await autoRun.promise
+      expect(autoRes.text).toBe('Wrapped up cleanly')
+
+      // 2. Explicit gracePeriodMs tolerates rejected steer prompt without aborting the turn, and early settlement cancels windDownTimer
+      const hSteerErr = createMockHarness({ hasSandbox: false })
+      let callCount = 0
+      hSteerErr.prompt.mockImplementation(async () => {
+        callCount += 1
+        if (callCount === 2) throw new Error('transient steer transport error')
+        return { ok: true as const, value: { accepted: true as const } }
+      })
+      const steerErrRun = runWith(hSteerErr, { timeoutMs: 10_000, gracePeriodMs: 2_000 })
+      await vi.waitFor(() => { expect(hSteerErr.prompt).toHaveBeenCalledOnce() })
+      hSteerErr.sessionSnap.set({ ...hSteerErr.sessionSnap.getSnapshot(), running: true })
+      await vi.advanceTimersByTimeAsync(8_100)
+      expect(callCount).toBe(2)
+      hSteerErr.convProj.set({
+        entries: [{ kind: 'assistant', id: 'a-ok', seq: 2, updatedSeq: 2, turn: 1, step: 2, text: 'Recovered', streaming: false }],
+        streaming: false,
+        settledSteps: ['1:2'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 9, outcome: 'completed' }],
+      })
+      hSteerErr.sessionSnap.set({ ...hSteerErr.sessionSnap.getSnapshot(), running: false })
+      expect((await steerErrRun.promise).text).toBe('Recovered')
+
+      // 3. Explicit gracePeriodMs: 0 disables wind-down steer completely even when timeoutMs >= 60_000
+      const hDisabled = createMockHarness({ hasSandbox: false })
+      const disabledRun = runWith(hDisabled, { timeoutMs: 100_000, gracePeriodMs: 0 })
+      await vi.waitFor(() => { expect(hDisabled.prompt).toHaveBeenCalledOnce() })
+      hDisabled.sessionSnap.set({ ...hDisabled.sessionSnap.getSnapshot(), running: true })
+      await vi.advanceTimersByTimeAsync(95_000)
+      expect(hDisabled.prompt).toHaveBeenCalledTimes(1)
+      hDisabled.convProj.set({
+        entries: [{ kind: 'assistant', id: 'a-dis', seq: 2, updatedSeq: 2, turn: 1, step: 1, text: 'Done without steer', streaming: false }],
+        streaming: false,
+        settledSteps: ['1:1'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 95, outcome: 'completed' }],
+      })
+      hDisabled.sessionSnap.set({ ...hDisabled.sessionSnap.getSnapshot(), running: false })
+      expect((await disabledRun.promise).text).toBe('Done without steer')
+
+      // 4. Early settlement clears windDownTimer before grace window fires
+      const hEarly = createMockHarness({ hasSandbox: false })
+      const earlyRun = runWith(hEarly, { timeoutMs: 100_000 })
+      await vi.waitFor(() => { expect(hEarly.prompt).toHaveBeenCalledOnce() })
+      hEarly.convProj.set({
+        entries: [{ kind: 'assistant', id: 'a-fast', seq: 2, updatedSeq: 2, turn: 1, step: 1, text: 'Fast finish', streaming: false }],
+        streaming: false,
+        settledSteps: ['1:1'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 2, outcome: 'completed' }],
+      })
+      expect((await earlyRun.promise).text).toBe('Fast finish')
+      await vi.advanceTimersByTimeAsync(95_000)
+      expect(hEarly.prompt).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }

@@ -16,6 +16,7 @@ import type {
   LayerFsMergeOutcome,
   LayerFsPublishOutcome,
   SandboxAgentBinding,
+  SandboxPromptState,
 } from './contracts.ts'
 import { filterUnifiedPatchExcludingPaths, shouldExcludeExportPath } from './import-export.ts'
 import type {
@@ -35,6 +36,12 @@ export const SANDBOX_BRANCH_TOOL_NAMES = [
   'branch_publish',
 ] as const
 
+/** System prompt section name for Mayfly Cloud CoW subagent and branch policy. */
+export const SANDBOX_PROMPT_SECTION_NAME = 'mayfly:cloud-cow-policy'
+
+/** Dynamic runtime context name for Mayfly Cloud LayerFS state and pre-edit topology gate. */
+export const SANDBOX_PROMPT_CONTEXT_NAME = 'mayfly:cloud-cow-context'
+
 const MAX_BRANCH_DIFF_FILES = 60
 const MAX_BRANCH_DIFF_PATCH_CHARS = 8_000
 
@@ -48,9 +55,10 @@ export interface SandboxBranchCheckoutResult {
   readonly mainHead?: string | null
 }
 
-/** Controller seam injected into `registerSandboxBranchTools`. */
+/** Controller seam injected into `registerSandboxBranchTools` and `registerSandboxPromptContributions`. */
 export interface SandboxBranchController {
   resolveAgentBinding(agent: Agent): SandboxAgentBinding | undefined
+  resolvePromptState?(agent: Agent): SandboxPromptState | undefined
   branchList(binding: SandboxAgentBinding, includeCommits: boolean, signal: AbortSignal): Promise<LayerFsBranchListResult>
   branchDiff(
     binding: SandboxAgentBinding,
@@ -103,12 +111,36 @@ function assertMutableBranchName(rawBranch: string, operation: string): string {
   return trimmed
 }
 
-function serializeBranchSummary(branch: LayerFsBranchSummary): Record<string, unknown> {
+type LayerFsBranchRole = 'published' | 'baseline' | 'subagent' | 'working'
+
+function classifyBranchRole(branch: LayerFsBranchSummary): LayerFsBranchRole {
+  if (branch.isMain || branch.name === 'main') return 'published'
+  if (branch.name === 'host-base') return 'baseline'
+  if (branch.name.startsWith('subagent-') || branch.name.startsWith('subagent/')) return 'subagent'
+  return 'working'
+}
+
+function serializeBranchSummary(
+  branch: LayerFsBranchSummary,
+  currentBranch: string,
+  mainHead: string | null,
+): Record<string, unknown> {
+  const role = classifyBranchRole(branch)
+  const aheadOfMain = role !== 'published'
+    && role !== 'baseline'
+    && mainHead !== null
+    && branch.head !== null
+    && branch.head !== mainHead
+  const divergedFromBase = branch.base !== null && branch.head !== null && branch.head !== branch.base
   return {
     name: branch.name,
     head: branch.head,
     base: branch.base,
     isMain: branch.isMain,
+    isCurrent: branch.name === currentBranch,
+    role,
+    aheadOfMain,
+    divergedFromBase,
     workspace: branch.workspace,
     ...(branch.dirty === undefined ? {} : { dirty: branch.dirty }),
   }
@@ -170,7 +202,7 @@ export function registerSandboxBranchTools(
       return {
         currentBranch: binding.branchName,
         mainHead,
-        branches: res.branches.map(serializeBranchSummary),
+        branches: res.branches.map(branch => serializeBranchSummary(branch, binding.branchName, mainHead)),
         ...(commits === undefined ? {} : { commits }),
       } as unknown as Record<string, never>
     },
@@ -313,7 +345,7 @@ export function registerSandboxBranchTools(
 
   const branchMergeTool = defineTool({
     name: 'branch_merge',
-    description: 'Merge two LayerFS branches and return either the merged commit ({ branch, commitId, head, mainHead, checkedOut, currentBranch }) or structured conflict details. Omit "target" (or pass your currentBranch) without "into" to automatically advance your active workspace onto the merged branch. Note: "into" cannot target immutable "main" or "host-base". Main Agent only.',
+    description: 'Merge two LayerFS branches and return either the merged commit ({ branch, commitId, head, mainHead, checkedOut, currentBranch }) or structured conflict details with bounded inline unified diff (patch) and resolutionHint. Omit "target" (or pass your currentBranch) without "into" to automatically advance your active workspace onto the merged branch. Note: "into" cannot target immutable "main" or "host-base". Main Agent only.',
     parameters: {
       source: {
         type: 'string',
@@ -348,9 +380,18 @@ export function registerSandboxBranchTools(
         : assertMutableBranchName(rawInto, 'merge into')
       const outcome = await controller.branchMerge(binding, source, target, into, exec.signal)
       if (outcome.status === 'conflict') {
+        const currentBranch = outcome.currentBranch ?? binding.branchName
+        const rawPatch = outcome.patch
+        const boundedPatch = rawPatch !== undefined && rawPatch.length > MAX_BRANCH_DIFF_PATCH_CHARS
+          ? `${rawPatch.slice(0, MAX_BRANCH_DIFF_PATCH_CHARS)}\n... [conflict diff truncated; call branch_diff with "path" to inspect full file]`
+          : rawPatch
         return {
           status: 'conflict',
           message: outcome.message,
+          sourceBranch: outcome.sourceBranch ?? source,
+          targetBranch: outcome.targetBranch ?? target,
+          currentBranch,
+          ...(outcome.mainHead === undefined ? {} : { mainHead: outcome.mainHead }),
           files: outcome.files.map(file => ({
             path: file.path,
             ...(file.line === undefined ? {} : { line: file.line }),
@@ -358,6 +399,9 @@ export function registerSandboxBranchTools(
             ...(file.theirs === undefined ? {} : { theirs: [...file.theirs] }),
             ...(file.detail === undefined ? {} : { detail: file.detail }),
           })),
+          ...(boundedPatch === undefined || boundedPatch === '' ? {} : { patch: boundedPatch }),
+          resolutionHint: outcome.resolutionHint
+            ?? `Active workspace remains on "${currentBranch}". Reconcile the conflicting sections directly on "${currentBranch}", verify checks, and continue.`,
         } as unknown as Record<string, never>
       }
       return {
@@ -488,6 +532,114 @@ export function registerSandboxBranchTools(
     for (const dispose of disposers) {
       dispose()
     }
+  }
+}
+
+/** Structural subset of `@deepseek-ai/dsh-system-prompt` assemble context. */
+export interface SandboxAssembleContextLike {
+  readonly agent?: Agent
+  readonly scope?: unknown
+  readonly signal?: AbortSignal
+}
+
+/** Structural subset of `ctx.systemPrompt` required by cloud-sandbox prompt registration. */
+export interface SandboxSystemPromptLike {
+  section(section: {
+    readonly name: string
+    readonly order: number
+    readonly text: string | ((context: SandboxAssembleContextLike) => string)
+    readonly interpolate?: boolean
+  }): () => void
+  context(context: {
+    readonly name: string
+    readonly order: number
+    readonly text: string | ((context: SandboxAssembleContextLike) => string)
+    readonly interpolate?: boolean
+    readonly required?: boolean
+  }): () => void
+  getSectionOrder(name: 'TOOL_SUBAGENT'): number
+  getContextOrder(name: 'SUBAGENT_DELEGATION'): number
+}
+
+const MAIN_AGENT_COW_POLICY_SECTION = [
+  'Mayfly Cloud LayerFS CoW subagent isolation (supersedes the generic shared-directory overwrite warning above):',
+  '- Every `subagent` or `subagent_fork` call that omits `cwd` automatically forks a dedicated Copy-on-Write LayerFS branch (`subagent-<slug>`) and isolated mount. Concurrent `bash` builds, test runs, formatters, and file edits across subagents never clobber or lock each other, even on overlapping files.',
+  '- Execution topology (choose after read-only file inspection):',
+  '  1. Single-branch: stay on your active branch when changes span <= 2 tightly coupled files or a strictly sequential pipeline.',
+  '  2. Parallel CoW subagents: launch `subagent` calls together in one assistant response (omitting `cwd`) when implementing >= 2 independent features/fixes, >= 3 orthogonal modules (write shared interfaces/stubs on your branch first so forks inherit them), or 2-3 competing optimization/root-cause strategies.',
+  '- Integration & checkpoints: give each subagent explicit file boundaries and fast targeted test commands. Review finished branches with `branch_diff`, integrate via `branch_merge` (conflicts include inline unified diffs), remove temporary scratch files, run integration verification, and progressively `branch_publish` verified milestones to `main`.',
+].join('\n')
+
+function formatSubagentWorkerPolicySection(branchName: string): string {
+  return [
+    `Mayfly Cloud CoW subagent worker contract (branch "${branchName}"):`,
+    '- You operate inside an isolated Copy-on-Write LayerFS workspace forked from the parent branch. Main-agent-only `branch_checkout`, `branch_merge`, `branch_publish`, `sandbox_import`, and `sandbox_export` are disabled; `branch_list`, `branch_diff`, and own-branch `branch_rewind` remain available.',
+    '- Stay strictly within the files and responsibilities assigned in your prompt; avoid unrelated refactors or duplicate test names across test suites.',
+    '- Delete any temporary debug, scratch, or reproduction files before finishing so your branch diff merges cleanly.',
+    '- Run fast, targeted checks for your assigned scope rather than full-repository slow suites unless requested, and return a concise summary of changed files, test outcomes, and integration notes once verified.',
+  ].join('\n')
+}
+
+/**
+ * Register role-aware CoW system-prompt policy and dynamic runtime context on
+ * `ctx.systemPrompt` for cloud-sandbox-bound Main Agents and Subagents.
+ */
+export function registerSandboxPromptContributions(
+  ctx: Context,
+  controller: SandboxBranchController,
+): () => void {
+  const systemPrompt = (ctx as unknown as { readonly systemPrompt: SandboxSystemPromptLike }).systemPrompt
+  const resolveState = (assembleCtx: SandboxAssembleContextLike): SandboxPromptState | undefined => {
+    if (assembleCtx.agent === undefined || controller.resolvePromptState === undefined) {
+      return undefined
+    }
+    return controller.resolvePromptState(assembleCtx.agent)
+  }
+
+  const disposeSection = systemPrompt.section({
+    name: SANDBOX_PROMPT_SECTION_NAME,
+    order: systemPrompt.getSectionOrder('TOOL_SUBAGENT') + 10,
+    interpolate: false,
+    text: assembleCtx => {
+      const state = resolveState(assembleCtx)
+      if (state === undefined) return ''
+      return state.binding.isMainAgent
+        ? MAIN_AGENT_COW_POLICY_SECTION
+        : formatSubagentWorkerPolicySection(state.binding.branchName)
+    },
+  })
+
+  const disposeContext = systemPrompt.context({
+    name: SANDBOX_PROMPT_CONTEXT_NAME,
+    order: systemPrompt.getContextOrder('SUBAGENT_DELEGATION') + 5,
+    interpolate: false,
+    required: true,
+    text: assembleCtx => {
+      const state = resolveState(assembleCtx)
+      if (state === undefined) return ''
+      if (!state.binding.isMainAgent) {
+        return `LayerFS worker context: isolated CoW branch "${state.binding.branchName}". Keep edits within your assigned scope, remove temporary scratch files before finishing, and run targeted verification.`
+      }
+      const activeList = state.activeSubagentBranches.length === 0
+        ? 'none'
+        : state.activeSubagentBranches.join(', ')
+      const statusLine = `LayerFS sandbox state: currentBranch="${state.currentBranch}", publishedMainLayer=${state.publishedLayer ?? 'none'}, activeSubagentBranches=[${activeList}].`
+      if (state.spawnedSubagentCount > 0 || state.mainMutationCount >= 3) {
+        return statusLine
+      }
+      return [
+        statusLine,
+        `Pre-edit topology check: inspect target files with read-only tools first (after \`sandbox_import\` when local Host files are needed). Before multi-file edits, pick the matching topology: stay single-branch on "${state.currentBranch}" for <= 2 coupled files; otherwise dispatch parallel \`subagent\` workers in one message (omit \`cwd\`, define shared interfaces on "${state.currentBranch}" first if needed, and assign disjoint file scopes + targeted checks) when facing >= 2 independent features/fixes, >= 3 orthogonal modules, or 2-3 competing optimization/hypothesis paths.`,
+      ].join('\n')
+    },
+  })
+
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    disposeSection()
+    disposeContext()
   }
 }
 

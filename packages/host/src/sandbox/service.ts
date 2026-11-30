@@ -107,6 +107,7 @@ import {
   BranchPermissionError,
   SubagentBranchCoordinator,
   registerSandboxBranchTools,
+  registerSandboxPromptContributions,
   type SandboxBranchController,
 } from './tools.ts'
 import {
@@ -622,6 +623,7 @@ export interface ManagedSandboxSession {
   readonly fileSystem: SandboxFileSystem
   readonly subprocess: SandboxSubprocessRuntime
   readonly subagents: SubagentBranchCoordinator
+  readonly spawnedSubagentBranches: Set<string>
   readonly approvalLeases: Map<string, SandboxLeaseHandle>
   readonly pendingTurnEnds: Set<Promise<void>>
   readonly sandboxName: string
@@ -633,6 +635,7 @@ export interface ManagedSandboxSession {
   storageTier: SandboxStorageTier | null
   publishedLayer: string | null
   knownMainHead: string | null
+  mainMutationCount: number
   cachedGitStatus: MayflyGitStatus | null
   generation: number
   workspaceConfig: MayflySandboxWorkspaceConfig | null
@@ -753,6 +756,10 @@ export class MayflySandboxService extends Service {
     ctx.inject(['tools'], toolCtx => {
       toolCtx.effect(() => registerSandboxBranchTools(toolCtx, this.createBranchController()))
       toolCtx.effect(() => registerSandboxTransferTools(toolCtx, this.createTransferController()))
+    })
+
+    ctx.inject(['systemPrompt'], promptCtx => {
+      promptCtx.effect(() => registerSandboxPromptContributions(promptCtx, this.createBranchController()))
     })
 
     ctx.effect(() => {
@@ -945,6 +952,9 @@ export class MayflySandboxService extends Service {
       mapper,
       scope: { workspaceKey },
       ensureSandboxRoot,
+      onMutate: () => {
+        entryRef.mainMutationCount += 1
+      },
     })
     const subprocess = new SandboxSubprocessRuntime(isolatedCtx, {
       bridge,
@@ -955,6 +965,7 @@ export class MayflySandboxService extends Service {
     const subagents = new SubagentBranchCoordinator({
       bridge,
       registerBinding: (binding, parentSessionId) => {
+        entryRef.spawnedSubagentBranches.add(binding.branchName)
         this.subagentToParent.set(binding.sessionId, parentSessionId ?? params.sessionId)
         const subCtx = new Context()
         const subMapper = new WorkspacePathMapper(binding.hostRoot, binding.workspaceMountPath || DEFAULT_SANDBOX_ROOT)
@@ -994,6 +1005,7 @@ export class MayflySandboxService extends Service {
       fileSystem,
       subprocess,
       subagents,
+      spawnedSubagentBranches: new Set(),
       approvalLeases: new Map(),
       pendingTurnEnds: new Set(),
       sandboxName,
@@ -1005,6 +1017,7 @@ export class MayflySandboxService extends Service {
       storageTier: persistedState?.storageTier ?? null,
       publishedLayer: persistedState?.publishedLayer ?? null,
       knownMainHead: persistedState?.publishedLayer ?? null,
+      mainMutationCount: 0,
       cachedGitStatus: null,
       generation: this.generation,
       workspaceConfig,
@@ -1402,6 +1415,8 @@ export class MayflySandboxService extends Service {
           await this.drainPendingTurnEnds(entry)
           await entry.bridge.closeResidentSession()
           await entry.leaseManager.rebuild(combinedSignal)
+          entry.mainMutationCount = 0
+          entry.spawnedSubagentBranches.clear()
           this.assertNotStale(capturedGen, sessionId, request.sessionId)
           return { action: 'rebuild', status: this.getStatus(sessionId), message: 'Cloud sandbox rebuilt' }
         }
@@ -1418,6 +1433,8 @@ export class MayflySandboxService extends Service {
           entry.currentBranch = DEFAULT_WORKING_BRANCH
           entry.publishedLayer = null
           entry.knownMainHead = null
+          entry.mainMutationCount = 0
+          entry.spawnedSubagentBranches.clear()
           entry.storageTier = null
           entry.workspaceMountPath = DEFAULT_SANDBOX_ROOT
           entry.mapper.setSandboxRoot(DEFAULT_SANDBOX_ROOT)
@@ -3452,6 +3469,23 @@ export class MayflySandboxService extends Service {
   private createBranchController(): SandboxBranchController {
     return {
       resolveAgentBinding: agent => this.resolveAgentBindingForAgent(agent),
+      resolvePromptState: agent => {
+        const binding = this.resolveAgentBindingForAgent(agent)
+        if (binding === undefined) return undefined
+        const entry = this.requireManagedSession(binding.sessionId)
+        const activeSubagentBranches = entry.subagents
+          .listBindings()
+          .map(sub => sub.branchName)
+          .sort((a, b) => a.localeCompare(b))
+        return {
+          binding,
+          currentBranch: entry.currentBranch,
+          publishedLayer: entry.publishedLayer,
+          activeSubagentBranches,
+          mainMutationCount: entry.mainMutationCount,
+          spawnedSubagentCount: entry.spawnedSubagentBranches.size,
+        }
+      },
       branchList: async (binding, includeCommits, signal) => {
         const entry = this.requireManagedSession(binding.sessionId)
         await this.drainPendingTurnEnds(entry)
@@ -3521,6 +3555,7 @@ export class MayflySandboxService extends Service {
             head = existing.head ?? null
           }
           const mounted = await this.switchMainWorkspaceBranch(entry, targetBranch, signal)
+          entry.mainMutationCount = Math.max(entry.mainMutationCount, 3)
           return {
             branch: targetBranch,
             previousBranch,
@@ -3550,6 +3585,7 @@ export class MayflySandboxService extends Service {
             signal,
           })
           if (outcome.status === 'merged') {
+            entry.mainMutationCount = Math.max(entry.mainMutationCount, 3)
             const nextMainHead = outcome.mainHead !== undefined ? outcome.mainHead : entry.knownMainHead
             if (outcome.mainHead !== undefined) {
               entry.knownMainHead = outcome.mainHead
@@ -3569,7 +3605,30 @@ export class MayflySandboxService extends Service {
               currentBranch: entry.currentBranch,
             }
           }
-          return outcome
+          const conflictPatch = outcome.files.length > 0
+            ? await this.synthesizeBranchDiffPatch(
+              entry,
+              trimmedTarget,
+              trimmedSource,
+              {
+                from: trimmedTarget,
+                to: trimmedSource,
+                files: outcome.files.map(file => ({ path: file.path, status: 'modified' })),
+                patch: '',
+              },
+              true,
+              signal,
+            )
+            : ''
+          return {
+            ...outcome,
+            sourceBranch: trimmedSource,
+            targetBranch: trimmedTarget,
+            currentBranch: entry.currentBranch,
+            mainHead: entry.knownMainHead,
+            ...(conflictPatch === '' ? {} : { patch: conflictPatch }),
+            resolutionHint: `Active workspace remains on "${entry.currentBranch}". Reconcile the conflicting sections on "${entry.currentBranch}" using the inline diff above, run targeted checks, and continue without re-merging "${trimmedSource}".`,
+          }
         } finally {
           lease.release()
         }
@@ -3594,6 +3653,7 @@ export class MayflySandboxService extends Service {
           await this.commitReferencedWorkspaces(entry, binding, [targetBranch], 'mayfly: pre-publish checkpoint', signal)
           const outcome = await entry.bridge.branchPublish(targetBranch, expectedBase, expectedHead, signal)
           if (outcome.status === 'published') {
+            entry.mainMutationCount = Math.max(entry.mainMutationCount, 3)
             if (outcome.layer !== null) {
               entry.publishedLayer = outcome.layer
               this.persistWorkspaceState(entry)

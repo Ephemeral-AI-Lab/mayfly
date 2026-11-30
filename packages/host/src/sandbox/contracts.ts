@@ -185,7 +185,17 @@ export type LayerFsMergeOutcome =
     readonly checkedOut?: boolean
     readonly currentBranch?: string
   }
-  | { readonly status: 'conflict', readonly files: readonly LayerFsConflictFile[], readonly message: string }
+  | {
+    readonly status: 'conflict'
+    readonly files: readonly LayerFsConflictFile[]
+    readonly message: string
+    readonly sourceBranch?: string
+    readonly targetBranch?: string
+    readonly currentBranch?: string
+    readonly mainHead?: string | null
+    readonly patch?: string
+    readonly resolutionHint?: string
+  }
 
 /** Structured outcome of publishing a branch to main. */
 export type LayerFsPublishOutcome =
@@ -325,6 +335,16 @@ export interface SandboxAgentBinding {
   readonly workspaceName: string
   readonly workspaceKey: string
   readonly workspaceMountPath: string
+}
+
+/** Live prompt-assembly state resolved for a cloud-sandbox-bound Agent. */
+export interface SandboxPromptState {
+  readonly binding: SandboxAgentBinding
+  readonly currentBranch: string
+  readonly publishedLayer: string | null
+  readonly activeSubagentBranches: readonly string[]
+  readonly mainMutationCount: number
+  readonly spawnedSubagentCount: number
 }
 
 /** Controller seam injected into `registerSandboxTransferTools`. */

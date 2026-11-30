@@ -37,7 +37,13 @@ import {
   emptySandboxStatus,
   resolveSharedStagingDir,
 } from '../../src/sandbox/service.ts'
-import { BranchPermissionError } from '../../src/sandbox/tools.ts'
+import {
+  BranchPermissionError,
+  SANDBOX_PROMPT_CONTEXT_NAME,
+  SANDBOX_PROMPT_SECTION_NAME,
+  type SandboxAssembleContextLike,
+  type SandboxSystemPromptLike,
+} from '../../src/sandbox/tools.ts'
 import { SANDBOX_TRANSFER_TOOL_NAMES, SandboxTransferError } from '../../src/sandbox/transfer-tools.ts'
 import {
   readWorkspaceSandboxConfig,
@@ -3901,5 +3907,308 @@ describe('MayflySandboxService', () => {
     expect(rpcLog.some(r => r.action === 'workspaceUnmount')).toBe(false)
 
     await ctx.fiber.dispose()
+  })
+
+  it('wires systemPrompt role/topology contributions, tracks main mutations & subagents across rebuild/destroy, and synthesizes inline conflict patches', async () => {
+    const hostRoot = await makeTempDir()
+    const ctx = new Context()
+    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredSections = new Map<string, { order: number, text: string | ((c: SandboxAssembleContextLike) => string) }>()
+    const registeredContexts = new Map<string, { order: number, text: string | ((c: SandboxAssembleContextLike) => string) }>()
+
+    ctx.provide('tools')
+    ctx.set('tools', {
+      register(def: ToolDefinition) {
+        registeredTools.set(def.name, def)
+        return () => { registeredTools.delete(def.name) }
+      },
+    } as never)
+
+    const systemPromptMock: SandboxSystemPromptLike = {
+      section(entry) {
+        registeredSections.set(entry.name, entry)
+        return () => { registeredSections.delete(entry.name) }
+      },
+      context(entry) {
+        registeredContexts.set(entry.name, entry)
+        return () => { registeredContexts.delete(entry.name) }
+      },
+      getSectionOrder: () => 2800,
+      getContextOrder: () => 120,
+    }
+    ctx.provide('systemPrompt')
+    ctx.set('systemPrompt', systemPromptMock as never)
+
+    const branchFiles = new Map<string, Map<string, Buffer>>([
+      ['main', new Map([['src/shared.py', Buffer.from('val = 0\n', 'utf8')]])],
+    ])
+    const mountedWorkspaces = new Map<string, string>()
+    let returnEmptyConflictFiles = false
+
+    const driver: SandboxDriver = {
+      kind: 'e2b',
+      capabilities: {
+        pauseResume: true,
+        preservesMemoryAcrossPause: true,
+        preservesFuseAcrossPause: true,
+        supportsFileTransfer: false,
+      },
+      create: vi.fn(async () => ({ id: 'sbx-prompt-1', driver: 'e2b' as const, template: 'base', createdAt: 1 })),
+      connect: vi.fn(async id => ({ id, driver: 'e2b' as const, template: 'base', createdAt: 1 })),
+      pause: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+      uploadBytes: vi.fn(async () => undefined),
+      downloadBytes: vi.fn(async () => new Uint8Array()),
+      getPortUrl: (inst, port) => `https://${String(port)}-${inst.id}.e2b.app`,
+      exec: vi.fn(async (_inst: SandboxInstance, req: SandboxExecRequest): Promise<SandboxExecResult> => {
+        if (req.stdin === undefined) {
+          return { exitCode: 0, stdout: 'MAYFLY_STORAGE_TIER=native-fs\n', stderr: '', timedOut: false, aborted: false }
+        }
+        const parsed = JSON.parse(req.stdin) as { action: string, params: Record<string, unknown> }
+        const ok = (result: unknown): SandboxExecResult => ({
+          exitCode: 0,
+          stdout: `${LAYERFS_RESULT_SENTINEL}${JSON.stringify({ ok: true, result })}\n`,
+          stderr: '',
+          timedOut: false,
+          aborted: false,
+        })
+        switch (parsed.action) {
+          case 'ensureInitialized':
+            return ok({ initialized: true })
+          case 'branchFork': {
+            const name = String(parsed.params['name'])
+            const from = String(parsed.params['from'] ?? 'main')
+            branchFiles.set(name, new Map(branchFiles.get(from) ?? []))
+            return ok({ name, head: `c-${name}`, base: `c-${from}`, isMain: false, workspace: null })
+          }
+          case 'branchList':
+            return ok({
+              mainHead: 'layer-base',
+              branches: [...branchFiles.keys()].map(name => ({
+                name,
+                head: `c-${name}`,
+                base: name === 'main' ? null : 'c-main',
+                isMain: name === 'main',
+                workspace: null,
+              })),
+            })
+          case 'workspaceMount': {
+            const branch = String(parsed.params['branch'])
+            const ws = String(parsed.params['workspaceName'])
+            const workspaceKey = `main:${ws}`
+            mountedWorkspaces.set(workspaceKey, branch)
+            return ok({
+              workspaceKey,
+              sandboxName: 'main',
+              workspaceName: ws,
+              branch,
+              mountPath: `/var/lib/layerfs/sbx/workspaces/${ws}`,
+            })
+          }
+          case 'workspaceUnmount':
+            mountedWorkspaces.delete(String(parsed.params['workspaceKey']))
+            return ok({ unmounted: true })
+          case 'workspaceCommit':
+            return ok({ id: 'c-commit' })
+          case 'fileStat':
+          case 'workspaceFileOp': {
+            const wsKey = typeof parsed.params['workspaceKey'] === 'string' ? parsed.params['workspaceKey'] : undefined
+            const branch = (wsKey === undefined ? undefined : mountedWorkspaces.get(wsKey))
+              ?? String(parsed.params['branch'] ?? 'work')
+            let map = branchFiles.get(branch)
+            if (map === undefined) {
+              map = new Map()
+              branchFiles.set(branch, map)
+            }
+            const opPayload = parsed.params['opPayload'] as {
+              op?: string
+              filePath?: string
+              content?: string
+              encoding?: string
+              oldString?: string
+              newString?: string
+            } | undefined
+            const op = parsed.action === 'fileStat' ? 'stat' : String(opPayload?.op ?? '')
+            const rawPath = String(parsed.params['filePath'] ?? opPayload?.filePath ?? '')
+            const rel = rawPath.replace(/^\/var\/lib\/layerfs\/sbx\/workspaces\/[^/]+\//u, '').replace(/^\/+/u, '')
+            const makeStat = (size: number) => ({
+              type: 'file',
+              size,
+              mode: 0o100644,
+              dev: 1,
+              ino: 1,
+              mtimeNs: String(size + 1),
+              ctimeNs: String(size + 1),
+            })
+            if (op === 'stat') {
+              const buf = map.get(rel)
+              if (buf !== undefined) return ok(makeStat(buf.byteLength))
+              if ([...map.keys()].some(k => k.startsWith(`${rel}/`))) {
+                return ok({ type: 'directory', size: 0, mode: 0o040755, dev: 1, ino: 1, mtimeNs: '1', ctimeNs: '1' })
+              }
+              return ok(null)
+            }
+            if (op === 'read') {
+              const buf = map.get(rel) ?? Buffer.from('', 'utf8')
+              return ok({ content: buf.toString('base64'), encoding: 'base64', size: buf.byteLength, stat: makeStat(buf.byteLength) })
+            }
+            if (op === 'write' || op === 'writeAtomic') {
+              const prev = map.get(rel)
+              const rawContent = String(opPayload?.content ?? '')
+              const nextBuf = opPayload?.encoding === 'base64' ? Buffer.from(rawContent, 'base64') : Buffer.from(rawContent, 'utf8')
+              map.set(rel, nextBuf)
+              return ok({
+                existed: prev !== undefined,
+                beforeBytes: prev === undefined ? null : prev.toString('base64'),
+                stat: makeStat(nextBuf.byteLength),
+                commitId: 'c-w',
+              })
+            }
+            if (op === 'editAtomic') {
+              const prevText = (map.get(rel) ?? Buffer.from('', 'utf8')).toString('utf8')
+              const nextText = prevText.replace(String(opPayload?.oldString ?? ''), String(opPayload?.newString ?? ''))
+              const nextBuf = Buffer.from(nextText, 'utf8')
+              map.set(rel, nextBuf)
+              return ok({ before: prevText, after: nextText, stat: makeStat(nextBuf.byteLength), commitId: 'c-e' })
+            }
+            if (op === 'delete' || op === 'deleteAtomic') {
+              const prev = map.get(rel)
+              map.delete(rel)
+              return ok({ beforeBytes: prev === undefined ? null : prev.toString('base64') })
+            }
+            return ok({})
+          }
+          case 'fileRead': {
+            const branch = String(parsed.params['branch'] ?? 'work')
+            const rel = String(parsed.params['filePath'] ?? '').replace(/^\/+/u, '')
+            const buf = branchFiles.get(branch)?.get(rel) ?? Buffer.from('', 'utf8')
+            return ok({
+              content: buf.toString('base64'),
+              encoding: 'base64',
+              size: buf.byteLength,
+              stat: { type: 'file', size: buf.byteLength, mode: 0o100644, dev: 1, ino: 1, mtimeNs: '1', ctimeNs: '1' },
+            })
+          }
+          case 'branchMerge':
+            return {
+              exitCode: 0,
+              stdout: `${LAYERFS_RESULT_SENTINEL}${JSON.stringify({
+                ok: false,
+                error: {
+                  code: 'Conflict',
+                  message: 'merge conflict on src/shared.py',
+                  detail: {
+                    conflicts: returnEmptyConflictFiles
+                      ? []
+                      : [{ path: 'src/shared.py', line: 1, ours: ['val = 1'], theirs: ['val = 2'] }],
+                  },
+                },
+              })}\n`,
+              stderr: '',
+              timedOut: false,
+              aborted: false,
+            }
+          default:
+            return ok({})
+        }
+      }),
+    }
+
+    const service = new MayflySandboxService(ctx, {
+      driverFactory: () => driver,
+      resolveApiKey: () => 'e2b-key',
+    })
+    await Promise.resolve()
+
+    const evalSection = (agent?: Agent): string => {
+      const fn = registeredSections.get(SANDBOX_PROMPT_SECTION_NAME)!.text
+      return typeof fn === 'function' ? fn(agent === undefined ? {} : { agent }) : fn
+    }
+    const evalContext = (agent?: Agent): string => {
+      const fn = registeredContexts.get(SANDBOX_PROMPT_CONTEXT_NAME)!.text
+      return typeof fn === 'function' ? fn(agent === undefined ? {} : { agent }) : fn
+    }
+
+    const unbound = { id: 'sess-unbound' as SessionId } as Agent
+    expect(evalSection(unbound)).toBe('')
+    expect(evalContext(unbound)).toBe('')
+
+    const mainAgent = { id: 'sess-prompt' as SessionId } as Agent
+    const entry = service.bindSession({ sessionId: 'sess-prompt', hostRoot, agent: mainAgent, driver })
+    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW subagent isolation')
+    expect(evalContext(mainAgent)).toContain('Pre-edit topology check:')
+
+    // 1-2 file mutations via SandboxFileSystem keep pre-edit topology gate active; 3rd mutation transitions to concise status
+    const target1 = await entry.fileSystem.resolve(path.join(hostRoot, 'src/shared.py'))
+    await entry.fileSystem.writeText(target1, 'val = 1\n')
+    await entry.fileSystem.editText(target1, { oldString: 'val = 1', newString: 'val = 10', replaceAll: false })
+    expect(entry.mainMutationCount).toBe(2)
+    expect(evalContext(mainAgent)).toContain('Pre-edit topology check:')
+
+    const target2 = await entry.fileSystem.resolve(path.join(hostRoot, 'src/extra.py'))
+    await entry.fileSystem.writeText(target2, 'extra = True\n')
+    await entry.fileSystem.patchText(target2, [])
+    const target3 = await entry.fileSystem.resolve(path.join(hostRoot, 'src/moved.py'))
+    await entry.fileSystem.moveFile(target2, target3, {})
+    await entry.fileSystem.deleteFile(target3)
+    expect(entry.mainMutationCount).toBe(6)
+    expect(evalContext(mainAgent)).not.toContain('Pre-edit topology check:')
+
+    // Rebuild resets mainMutationCount & spawnedSubagentBranches back to initial pre-edit state
+    await service.performAction('sess-prompt', { sessionId: 'sess-prompt' as SessionId, action: 'rebuild' }, new AbortController().signal)
+    expect(entry.mainMutationCount).toBe(0)
+    expect(evalContext(mainAgent)).toContain('Pre-edit topology check:')
+
+    // Spawn two subagents out of alphabetical order -> sorted activeSubagentBranches + subagent worker prompt state
+    branchFiles.get('work')!.set('src/shared.py', Buffer.from('val = 1\n', 'utf8'))
+    const subB = { id: 'sub-zeta' as SessionId, session: { header: { parentSession: 'sess-prompt' } } } as unknown as Agent
+    const subA = { id: 'sub-alpha' as SessionId, session: { header: { parentSession: 'sess-prompt' } } } as unknown as Agent
+    await service.handleAgentCreated({ agent: subB })
+    await service.handleAgentCreated({ agent: subA })
+    const subABranch = entry.subagents.getBinding('sub-alpha')!.branchName
+    const subBBranch = entry.subagents.getBinding('sub-zeta')!.branchName
+    branchFiles.get(subABranch)!.set('src/shared.py', Buffer.from('val = 2\n', 'utf8'))
+
+    expect(evalContext(mainAgent)).toContain(`activeSubagentBranches=[${subABranch}, ${subBBranch}]`)
+    expect(evalContext(mainAgent)).not.toContain('Pre-edit topology check:')
+    expect(evalSection(subA)).toContain(`Mayfly Cloud CoW subagent worker contract (branch "${subABranch}")`)
+    expect(evalContext(subA)).toContain(`isolated CoW branch "${subABranch}"`)
+
+    // branch_merge conflict synthesizes inline unified diff comparing target (work) -> source (subABranch)
+    const conflictOut = await registeredTools.get('branch_merge')!.execute(
+      { source: subABranch, target: 'work' },
+      makeToolRunContext(mainAgent),
+    ) as Record<string, unknown>
+    expect(conflictOut).toMatchObject({
+      status: 'conflict',
+      sourceBranch: subABranch,
+      targetBranch: 'work',
+      currentBranch: 'work',
+      resolutionHint: expect.stringContaining('Active workspace remains on "work"'),
+    })
+    expect(String(conflictOut['patch'])).toContain('-val = 1')
+    expect(String(conflictOut['patch'])).toContain('+val = 2')
+
+    // Conflict with empty files array skips patch synthesis cleanly
+    returnEmptyConflictFiles = true
+    const emptyFilesConflict = await registeredTools.get('branch_merge')!.execute(
+      { source: subBBranch, target: 'work' },
+      makeToolRunContext(mainAgent),
+    ) as Record<string, unknown>
+    expect(emptyFilesConflict['patch']).toBeUndefined()
+
+    // Destroy resets mainMutationCount & spawnedSubagentBranches cleanly
+    await service.performAction(
+      'sess-prompt',
+      { sessionId: 'sess-prompt' as SessionId, action: 'destroy', confirm: true },
+      new AbortController().signal,
+    )
+    expect(entry.mainMutationCount).toBe(0)
+    expect(entry.spawnedSubagentBranches.size).toBe(0)
+
+    // Unloading fiber disposes systemPrompt section and context registrations
+    await ctx.fiber.dispose()
+    expect(registeredSections.size).toBe(0)
+    expect(registeredContexts.size).toBe(0)
   })
 })

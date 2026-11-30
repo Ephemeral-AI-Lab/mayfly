@@ -83,6 +83,7 @@ export interface SandboxFileSystemOptions {
   readonly mapper: WorkspacePathMapper
   readonly scope: LayerFsFileScope
   readonly ensureSandboxRoot?: (signal?: AbortSignal) => Promise<void>
+  readonly onMutate?: () => void
   readonly sandboxEpoch?: string
   readonly defaultSandboxMode?: SandboxMode
   readonly diffBasisMaxBytes?: number
@@ -293,6 +294,7 @@ export class SandboxFileSystem extends FileSystem {
   private readonly mapper: WorkspacePathMapper
   private readonly scope: LayerFsFileScope
   private readonly ensureSandboxRoot: ((signal?: AbortSignal) => Promise<void>) | undefined
+  private readonly onMutate: (() => void) | undefined
   private readonly sandboxEpoch: string
   private readonly defaultSandboxMode: SandboxMode | undefined
   private readonly diffBasisMaxBytes: number
@@ -305,6 +307,7 @@ export class SandboxFileSystem extends FileSystem {
     this.mapper = options.mapper
     this.scope = options.scope
     this.ensureSandboxRoot = options.ensureSandboxRoot
+    this.onMutate = options.onMutate
     this.sandboxEpoch = options.sandboxEpoch ?? 'v1'
     this.defaultSandboxMode = options.defaultSandboxMode
     this.diffBasisMaxBytes = options.diffBasisMaxBytes ?? DEFAULT_DIFF_BASIS_MAX_BYTES
@@ -536,7 +539,9 @@ export class SandboxFileSystem extends FileSystem {
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome> {
     this.enforceSandboxPolicy('write', target, sandboxPolicy)
-    return this.withLocks([String(target.targetKey)], () => this.writeTextUnlocked(target, content, expected, signal))
+    const outcome = await this.withLocks([String(target.targetKey)], () => this.writeTextUnlocked(target, content, expected, signal))
+    this.onMutate?.()
+    return outcome
   }
 
   override async editText(
@@ -547,7 +552,7 @@ export class SandboxFileSystem extends FileSystem {
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
     this.enforceSandboxPolicy('edit', target, sandboxPolicy)
-    return this.withLocks([String(target.targetKey)], async () => {
+    const outcome = await this.withLocks<FsEditOutcome>([String(target.targetKey)], async () => {
       this.checkAborted('edit', target.displayPath, signal)
       const oldLf = normalizeToLf(edit.oldString).text
       if (oldLf === '') {
@@ -586,6 +591,8 @@ export class SandboxFileSystem extends FileSystem {
       const version = await this.commitWrite(target, storedAfter, signal)
       return { version, before: beforeLf, after: afterLf }
     })
+    this.onMutate?.()
+    return outcome
   }
 
   override async patchText(
@@ -596,7 +603,7 @@ export class SandboxFileSystem extends FileSystem {
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
     this.enforceSandboxPolicy('patch', target, sandboxPolicy)
-    return this.withLocks([String(target.targetKey)], async () => {
+    const outcome = await this.withLocks<FsEditOutcome>([String(target.targetKey)], async () => {
       this.checkAborted('patch', target.displayPath, signal)
       const current = await this.readObservedRegularText(target, expected, signal, 'patch')
       const { text: beforeLf, eol } = normalizeToLf(current.rawText)
@@ -626,6 +633,8 @@ export class SandboxFileSystem extends FileSystem {
       const version = await this.commitWrite(target, storedAfter, signal)
       return { version, before: beforeLf, after: applied.after }
     })
+    this.onMutate?.()
+    return outcome
   }
 
   override async deleteFile(
@@ -635,7 +644,7 @@ export class SandboxFileSystem extends FileSystem {
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsDeleteOutcome> {
     this.enforceSandboxPolicy('delete', target, sandboxPolicy)
-    return this.withLocks([String(target.targetKey)], async () => {
+    const outcome = await this.withLocks<FsDeleteOutcome>([String(target.targetKey)], async () => {
       this.checkAborted('delete', target.displayPath, signal)
       if (this.bridge.fileDeleteAtomic !== undefined) {
         try {
@@ -672,6 +681,8 @@ export class SandboxFileSystem extends FileSystem {
       }
       return { before }
     })
+    this.onMutate?.()
+    return outcome
   }
 
   override async moveFile(
@@ -690,7 +701,7 @@ export class SandboxFileSystem extends FileSystem {
     }
     this.enforceSandboxPolicy('move', source, sandboxPolicy)
     this.enforceSandboxPolicy('move', destination, sandboxPolicy)
-    return this.withLocks([String(source.targetKey), String(destination.targetKey)], async () => {
+    const outcome = await this.withLocks<FsMoveOutcome>([String(source.targetKey), String(destination.targetKey)], async () => {
       this.checkAborted('move', source.displayPath, signal)
       const current = await this.readObservedRegularText(source, options.expectedSource, signal, 'move')
       const { text: sourceLf, eol } = normalizeToLf(current.rawText)
@@ -730,6 +741,8 @@ export class SandboxFileSystem extends FileSystem {
         }
       }
     })
+    this.onMutate?.()
+    return outcome
   }
 
   private async writeTextUnlocked(

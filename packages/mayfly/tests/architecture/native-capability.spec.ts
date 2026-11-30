@@ -76,6 +76,7 @@ const HOST_SERVICES = new Set([
   'shell',
   'skills',
   'subagents',
+  'systemPrompt',
   'tools',
   'webApp',
   'workspaceChanges',

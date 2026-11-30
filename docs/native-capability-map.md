@@ -97,6 +97,7 @@ fallback only when no working-directory service is composed.
 | Agents | `ctx.agents` | exact live Agent lookup only |
 | Agent presets | `ctx.agentPresets` | `composedPreset()` for `mayfly-cloud` cloud sandbox session auto-binding |
 | Tools | `ctx.tools` | schemas/get/execute for the exact Agent |
+| System prompt | `ctx.systemPrompt` | `section` and `context` contributions for `mayfly-cloud` CoW subagent role and topology guidance |
 | Commands | `ctx.commands` | register Mayfly-only names; execute native commands |
 | Approvals | `approval/request` event | answer through the decision card; no parallel approval store |
 | Questions | `ctx.userQuestions` | typed `remote.userQuestions.attachWait` (timed foreground claim stream) and `answer`; read projection |

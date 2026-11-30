@@ -12,13 +12,18 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition, ToolRegistrationOptions, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, vi } from 'vitest'
-import type { SandboxAgentBinding } from '../../src/sandbox/contracts.ts'
+import type { SandboxAgentBinding, SandboxPromptState } from '../../src/sandbox/contracts.ts'
 import {
   BranchPermissionError,
   SANDBOX_BRANCH_TOOL_NAMES,
+  SANDBOX_PROMPT_CONTEXT_NAME,
+  SANDBOX_PROMPT_SECTION_NAME,
   SubagentBranchCoordinator,
   registerSandboxBranchTools,
+  registerSandboxPromptContributions,
+  type SandboxAssembleContextLike,
   type SandboxBranchController,
+  type SandboxSystemPromptLike,
   type SubagentBranchBridge,
 } from '../../src/sandbox/tools.ts'
 
@@ -158,10 +163,23 @@ describe('registerSandboxBranchTools', () => {
     vi.mocked(controller.branchList).mockResolvedValueOnce({ branches: [] })
     expect(await listTool.execute({}, makeRunContext(mainAgent))).toMatchObject({ mainHead: null })
     vi.mocked(controller.branchList).mockResolvedValueOnce({
-      branches: [{ name: 'work', head: 'w1', base: 'm0', isMain: false, workspace: null }],
+      branches: [
+        { name: 'main', head: 'layer-explicit', base: null, isMain: true, workspace: null },
+        { name: 'host-base', head: 'hb-1', base: 'layer-explicit', isMain: false, workspace: null },
+        { name: 'work', head: 'w1', base: 'm0', isMain: false, workspace: 'main:ws-root' },
+        { name: 'subagent-alpha', head: 'layer-explicit', base: 'layer-explicit', isMain: false, workspace: 'main:ws-a' },
+      ],
       mainHead: 'layer-explicit',
     } as never)
-    expect(await listTool.execute({}, makeRunContext(mainAgent))).toMatchObject({ mainHead: 'layer-explicit' })
+    expect(await listTool.execute({}, makeRunContext(mainAgent))).toMatchObject({
+      mainHead: 'layer-explicit',
+      branches: [
+        { name: 'main', isCurrent: true, role: 'published', aheadOfMain: false, divergedFromBase: false },
+        { name: 'host-base', isCurrent: false, role: 'baseline', aheadOfMain: false, divergedFromBase: true },
+        { name: 'work', isCurrent: false, role: 'working', aheadOfMain: true, divergedFromBase: true },
+        { name: 'subagent-alpha', isCurrent: false, role: 'subagent', aheadOfMain: false, divergedFromBase: false },
+      ],
+    })
 
     const diffTool = registered.get('branch_diff')!.def
     expect(diffTool.isConcurrencySafe?.({ from: 'main', to: 'subagent/worker-1' })).toBe(true)
@@ -339,12 +357,60 @@ describe('registerSandboxBranchTools', () => {
     const mergeConflict = await mergeTool.execute({ source: 'conflict-src', target: 'main' }, makeRunContext(mainAgent))
     expect(mergeConflict).toMatchObject({
       status: 'conflict',
+      sourceBranch: 'conflict-src',
+      targetBranch: 'main',
+      currentBranch: 'main',
+      resolutionHint: expect.stringContaining('Active workspace remains on "main"'),
       files: [
         { path: 'src/shared.ts', line: 10, ours: ['a'], theirs: ['b'], detail: 'content' },
         { path: 'src/minimal.ts' },
       ],
     })
+    expect((mergeConflict as Record<string, unknown>)['patch']).toBeUndefined()
     expect(renderedText(mergeTool.output.render({}, mergeConflict as never)[0])).not.toContain('\n')
+
+    // Enriched conflict with oversized inline patch (>8000 chars) + explicit mainHead & resolutionHint
+    vi.mocked(controller.branchMerge).mockResolvedValueOnce({
+      status: 'conflict',
+      message: 'conflict with inline patch',
+      sourceBranch: 'subagent-a',
+      targetBranch: 'work',
+      currentBranch: 'work',
+      mainHead: 'layer-9',
+      files: [{ path: 'src/big.ts' }],
+      patch: 'p'.repeat(8500),
+      resolutionHint: 'Custom conflict hint',
+    })
+    const enrichedConflict = await mergeTool.execute({ source: 'subagent-a', target: 'work' }, makeRunContext(mainAgent)) as Record<string, unknown>
+    expect(enrichedConflict).toMatchObject({
+      status: 'conflict',
+      sourceBranch: 'subagent-a',
+      targetBranch: 'work',
+      currentBranch: 'work',
+      mainHead: 'layer-9',
+      resolutionHint: 'Custom conflict hint',
+    })
+    expect(String(enrichedConflict['patch'])).toContain('[conflict diff truncated; call branch_diff with "path" to inspect full file]')
+
+    // Enriched conflict with short inline patch and empty-patch omission
+    vi.mocked(controller.branchMerge).mockResolvedValueOnce({
+      status: 'conflict',
+      message: 'short patch conflict',
+      files: [{ path: 'src/short.ts' }],
+      patch: '--- a/src/short.ts\n+++ b/src/short.ts\n@@ -1 +1 @@\n-old\n+new',
+    })
+    expect(await mergeTool.execute({ source: 'subagent-b', target: 'work' }, makeRunContext(mainAgent))).toMatchObject({
+      status: 'conflict',
+      patch: '--- a/src/short.ts\n+++ b/src/short.ts\n@@ -1 +1 @@\n-old\n+new',
+    })
+    vi.mocked(controller.branchMerge).mockResolvedValueOnce({
+      status: 'conflict',
+      message: 'empty patch conflict',
+      files: [{ path: 'src/empty.ts' }],
+      patch: '',
+    })
+    const emptyPatchConflict = await mergeTool.execute({ source: 'subagent-c', target: 'work' }, makeRunContext(mainAgent)) as Record<string, unknown>
+    expect(emptyPatchConflict['patch']).toBeUndefined()
 
     const rewindTool = registered.get('branch_rewind')!.def
     expect(await rewindTool.execute({ branch: ' work ', toCommit: 'c0' }, makeRunContext(mainAgent))).toEqual({
@@ -438,6 +504,137 @@ describe('registerSandboxBranchTools', () => {
     expect(registered.size).toBe(0)
     dispose()
     expect(registered.size).toBe(0)
+  })
+
+  it('registers role-aware CoW systemPrompt section and dynamic context with KV-cache-stable prefixes and clean disposal', () => {
+    const sections = new Map<string, { order: number, interpolate?: boolean, text: string | ((c: SandboxAssembleContextLike) => string) }>()
+    const contexts = new Map<string, { order: number, interpolate?: boolean, required?: boolean, text: string | ((c: SandboxAssembleContextLike) => string) }>()
+
+    const systemPrompt: SandboxSystemPromptLike = {
+      section(entry) {
+        sections.set(entry.name, entry)
+        return () => { sections.delete(entry.name) }
+      },
+      context(entry) {
+        contexts.set(entry.name, entry)
+        return () => { contexts.delete(entry.name) }
+      },
+      getSectionOrder: name => (name === 'TOOL_SUBAGENT' ? 2800 : 0),
+      getContextOrder: name => (name === 'SUBAGENT_DELEGATION' ? 120 : 0),
+    }
+
+    const ctx = new Context()
+    ctx.provide('systemPrompt')
+    ctx.set('systemPrompt', systemPrompt as never)
+
+    const mainAgent = fakeAgent('sess-main')
+    const subAgent = fakeAgent('sess-sub-1')
+    const unboundAgent = fakeAgent('sess-unbound')
+
+    let mainState: SandboxPromptState = {
+      binding: makeBinding(mainAgent, true, 'work'),
+      currentBranch: 'work',
+      publishedLayer: null,
+      activeSubagentBranches: [],
+      mainMutationCount: 0,
+      spawnedSubagentCount: 0,
+    }
+    const subState: SandboxPromptState = {
+      binding: makeBinding(subAgent, false, 'subagent-worker-1'),
+      currentBranch: 'work',
+      publishedLayer: 'layer-1',
+      activeSubagentBranches: ['subagent-worker-1'],
+      mainMutationCount: 1,
+      spawnedSubagentCount: 1,
+    }
+
+    const baseController: SandboxBranchController = {
+      resolveAgentBinding: () => undefined,
+      branchList: vi.fn(),
+      branchDiff: vi.fn(),
+      branchCheckout: vi.fn(),
+      branchMerge: vi.fn(),
+      branchRewind: vi.fn(),
+      branchPublish: vi.fn(),
+    }
+
+    // Controller without resolvePromptState returns empty strings safely
+    const disposeNoResolver = registerSandboxPromptContributions(ctx, baseController)
+    const evalEntry = (map: Map<string, { text: string | ((c: SandboxAssembleContextLike) => string) }>, key: string, c: SandboxAssembleContextLike): string => {
+      const fn = map.get(key)!.text
+      return typeof fn === 'function' ? fn(c) : fn
+    }
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })).toBe('')
+    expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })).toBe('')
+    disposeNoResolver()
+    expect(sections.size).toBe(0)
+    expect(contexts.size).toBe(0)
+
+    const controller: SandboxBranchController = {
+      ...baseController,
+      resolvePromptState: agent => {
+        if (agent === mainAgent) return mainState
+        if (agent === subAgent) return subState
+        return undefined
+      },
+    }
+
+    const dispose = registerSandboxPromptContributions(ctx, controller)
+    expect(sections.get(SANDBOX_PROMPT_SECTION_NAME)).toMatchObject({ order: 2810, interpolate: false })
+    expect(contexts.get(SANDBOX_PROMPT_CONTEXT_NAME)).toMatchObject({ order: 125, interpolate: false, required: true })
+
+    // Missing or unbound agent -> empty
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, {})).toBe('')
+    expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, {})).toBe('')
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: unboundAgent })).toBe('')
+    expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: unboundAgent })).toBe('')
+
+    // Main Agent pre-edit state: static section + dynamic context with pre-edit topology gate
+    const mainSectionBefore = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })
+    expect(mainSectionBefore).toContain('supersedes the generic shared-directory overwrite warning above')
+    expect(mainSectionBefore).toContain('Parallel CoW subagents')
+    expect(mainSectionBefore).toContain('branch_publish')
+
+    const mainCtxPreEdit = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
+    expect(mainCtxPreEdit).toContain('currentBranch="work", publishedMainLayer=none, activeSubagentBranches=[none]')
+    expect(mainCtxPreEdit).toContain('Pre-edit topology check:')
+
+    // Main Agent after spawning subagents & switching branches: section stays 100% identical (KV-cache preserved!), context drops pre-edit gate
+    mainState = {
+      ...mainState,
+      binding: makeBinding(mainAgent, true, 'merge-1'),
+      currentBranch: 'merge-1',
+      publishedLayer: 'layer-2',
+      activeSubagentBranches: ['subagent-a', 'subagent-b'],
+      spawnedSubagentCount: 2,
+    }
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })).toBe(mainSectionBefore)
+    const mainCtxActive = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
+    expect(mainCtxActive).toBe(
+      'LayerFS sandbox state: currentBranch="merge-1", publishedMainLayer=layer-2, activeSubagentBranches=[subagent-a, subagent-b].',
+    )
+
+    // Main Agent committing to direct single-branch implementation (mainMutationCount >= 3, 0 subagents) also drops pre-edit gate
+    mainState = {
+      ...mainState,
+      activeSubagentBranches: [],
+      spawnedSubagentCount: 0,
+      mainMutationCount: 3,
+    }
+    expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })).not.toContain('Pre-edit topology check:')
+
+    // Child Subagent gets focused CoW worker contract (zero artificial timeout)
+    const subSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })
+    expect(subSection).toContain('Mayfly Cloud CoW subagent worker contract (branch "subagent-worker-1")')
+    expect(subSection).toContain('Delete any temporary debug, scratch, or reproduction files')
+    const subCtx = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: subAgent })
+    expect(subCtx).toContain('LayerFS worker context: isolated CoW branch "subagent-worker-1"')
+
+    dispose()
+    expect(sections.size).toBe(0)
+    expect(contexts.size).toBe(0)
+    dispose()
+    expect(sections.size).toBe(0)
   })
 })
 
