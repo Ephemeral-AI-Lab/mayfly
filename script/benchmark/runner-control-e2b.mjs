@@ -614,7 +614,7 @@ async function setupControlSandbox({
   await execChecked(
     driver,
     instance,
-    `mkdir -p ${REMOTE_RUNTIME_DIR} ${REMOTE_DSH_HOME}/profiles/${CONTROL_PROFILE_NAME} ${REMOTE_BENCH_ROOT} && chmod 0700 ${REMOTE_DSH_HOME} && git config --global --add safe.directory '*'`,
+    `mkdir -p ${REMOTE_RUNTIME_DIR} ${REMOTE_DSH_HOME}/profiles/${CONTROL_PROFILE_NAME} ${REMOTE_BENCH_ROOT} && chmod 0700 ${REMOTE_DSH_HOME} && git config --global --add safe.directory '*' && if ! getent hosts api.deepseek.com >/dev/null 2>&1; then printf "nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n" > /etc/resolv.conf 2>/dev/null || true; fi`,
     {},
     secrets,
   )
@@ -1005,6 +1005,7 @@ export async function runControlTrack({
   const selectedScenarioSet = new Set(scenarios.map(s => String(s)))
   const trackStartedAt = performance.now()
   let controlSandbox = null
+  let controlKeepAliveTimer = null
   let setupInfo = null
   const taskResults = []
 
@@ -1020,6 +1021,12 @@ export async function runControlTrack({
     })
     if (controlSandbox.id === PROTECTED_SANDBOX_ID) {
       throw new Error(`Refusing to operate on PROTECTED_SANDBOX_ID (${PROTECTED_SANDBOX_ID})`)
+    }
+    if (typeof driver.connect === 'function') {
+      controlKeepAliveTimer = setInterval(() => {
+        driver.connect(controlSandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
+      }, 600_000)
+      controlKeepAliveTimer.unref?.()
     }
     const sandboxCreateMs = Math.round(performance.now() - createStart)
 
@@ -1070,6 +1077,9 @@ export async function runControlTrack({
     const totalSetupDurationMs = sandboxCreateMs + setupInfo.setupDurationMs + jsDepsSetupMs + tbenchDepsSetupMs + toolchainSetupMs
 
     for (const task of tasks) {
+      if (typeof driver.connect === 'function') {
+        await driver.connect(controlSandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
+      }
       const { slug, parentRel, workRel } = resolveTaskWorkspaceSubpath(task)
       const remoteParentDir = `${REMOTE_BENCH_ROOT}/${parentRel}`
       const remoteWorkDir = `${REMOTE_BENCH_ROOT}/${workRel}`
@@ -1276,7 +1286,9 @@ export async function runControlTrack({
           remoteWorkDir,
           task,
           materialized,
-          verifyTimeoutMs: DEFAULT_VERIFY_TIMEOUT_MS,
+          verifyTimeoutMs: Number.isFinite(task.verifyTimeoutMs) && task.verifyTimeoutMs > 0
+            ? task.verifyTimeoutMs
+            : DEFAULT_VERIFY_TIMEOUT_MS,
           secrets,
         })
 
@@ -1499,6 +1511,9 @@ export async function runControlTrack({
       artifactsDir: artifactsDir ?? null,
     }
   } finally {
+    if (controlKeepAliveTimer !== null) {
+      clearInterval(controlKeepAliveTimer)
+    }
     if (controlSandbox !== null) {
       await driver.exec(controlSandbox, {
         command: `if [ -f ${REMOTE_DSH_HOME}/host.pid ]; then kill "$(cat ${REMOTE_DSH_HOME}/host.pid)" 2>/dev/null || true; fi`,

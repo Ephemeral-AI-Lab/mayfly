@@ -423,6 +423,7 @@ function materializeTerminalBenchTask({ task, cacheDir, destDir }) {
   const stripsAgentDeps = /rm\s+-rf\s+[^\n]*agent-deps/iu.test(dockerfileText)
   const copiesDataArtifactsToApp = /COPY\s+data\/artifacts\s+\/app\/artifacts\b/u.test(dockerfileText)
   const flattensAppSubdir = /^\s*COPY\s+app\/\s+\/app\/?\s*$/mu.test(dockerfileText) && existsSync(join(envDir, 'app'))
+  const copiesTestsSimCToApp = /^\s*COPY\s+tests\/sim\.c\s+\/app\/?\s*$/mu.test(dockerfileText)
 
   if (copiesDataArtifactsToApp && existsSync(join(envDir, 'data'))) {
     const dataArtifacts = join(envDir, 'data', 'artifacts')
@@ -448,6 +449,13 @@ function materializeTerminalBenchTask({ task, cacheDir, destDir }) {
     for (const entry of readdirSync(join(envDir, 'app'), { withFileTypes: true })) {
       if (entry.name === '.git') continue
       cpSync(join(envDir, 'app', entry.name), join(destDir, entry.name), { recursive: true })
+    }
+  } else if (copiesTestsSimCToApp) {
+    if (existsSync(join(envDir, 'tests', 'sim.c'))) {
+      cpSync(join(envDir, 'tests', 'sim.c'), join(destDir, 'sim.c'))
+    }
+    if (existsSync(join(envDir, 'gates.txt'))) {
+      cpSync(join(envDir, 'gates.txt'), join(destDir, 'gates.txt'))
     }
   } else {
     for (const entry of readdirSync(envDir, { withFileTypes: true })) {

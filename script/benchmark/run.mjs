@@ -17,7 +17,9 @@ import {
   PROTECTED_SANDBOX_ID,
   ROOT,
   checkE2bHealth,
+  cleanupNewCubeSandboxes,
   collectSecrets,
+  listCubeSandboxes,
   redactText,
   resolveE2bConfig,
   resolveTaskTimeoutMs,
@@ -54,6 +56,7 @@ Options:
   --template <id>                           Override E2B sandbox template ID
   --repeats <n>                             Repeat each track N times for Pass@k / variance (default: 1)
   --pricing <file>                          Optional JSON model pricing map for USD cost estimation
+  --parallel-tracks                         Run Track A and Track B concurrently when --track=both
   --keep-sandboxes                          Preserve newly created sandboxes after completion
   -h, --help                                Show this help
 `
@@ -108,6 +111,7 @@ export function parseBenchmarkArgs(argv = []) {
   let template
   let repeats = 1
   let pricingFile = process.env.MAYFLY_BENCH_PRICING_FILE || null
+  let parallelTracks = false
   let keepSandboxes = false
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -123,6 +127,10 @@ export function parseBenchmarkArgs(argv = []) {
     }
     if (arg === '--dry-run') {
       dryRun = true
+      continue
+    }
+    if (arg === '--parallel-tracks') {
+      parallelTracks = true
       continue
     }
     if (arg === '--keep-sandboxes') {
@@ -201,6 +209,7 @@ export function parseBenchmarkArgs(argv = []) {
     template,
     repeats,
     pricingFile,
+    parallelTracks,
     keepSandboxes,
   }
 }
@@ -450,6 +459,83 @@ export async function main(argv = process.argv.slice(2)) {
   for (let rep = 1; rep <= options.repeats; rep += 1) {
     const repLabel = options.repeats > 1 ? ` [repeat ${String(rep)}/${String(options.repeats)}]` : ''
     const repArtifactsDir = options.repeats > 1 ? join(runArtifactsDir, `repeat-${String(rep)}`) : runArtifactsDir
+
+    if (options.track === 'both' && options.parallelTracks) {
+      process.stdout.write(
+        `\n=== Running Track A + Track B in parallel${repLabel} — ${String(selectedTasks.length)} task(s) per track ===\n`,
+      )
+      const preExisting = await listCubeSandboxes({
+        apiUrl: e2bConfig.apiUrl,
+        apiKey: e2bConfig.apiKey,
+        secrets,
+      }).catch(() => [])
+      const preExistingIds = preExisting
+        .map(item => item.sandboxID ?? item.sandboxId ?? item.id)
+        .filter(Boolean)
+
+      try {
+        const [ctrlRes, cloudRes] = await Promise.all([
+          runControlTrack({
+            tasks: selectedTasks,
+            scenarios: options.scenarios,
+            e2bConfig,
+            profile: options.profile,
+            cacheDir: CACHE_DIR,
+            artifactsDir: repArtifactsDir,
+            timeoutMs: options.timeoutMs,
+            timeoutOverrideMs: options.timeoutOverrideMs,
+            keepSandboxes: true,
+            pricing,
+            repeat: rep,
+            secrets,
+          }),
+          runMayflyCloudTrack({
+            tasks: selectedTasks,
+            scenarios: options.scenarios,
+            e2bConfig,
+            profile: options.profile,
+            cacheDir: CACHE_DIR,
+            artifactsDir: repArtifactsDir,
+            timeoutMs: options.timeoutMs,
+            timeoutOverrideMs: options.timeoutOverrideMs,
+            keepSandboxes: true,
+            pricing,
+            repeat: rep,
+            secrets,
+          }),
+        ])
+        results.control = ctrlRes
+        results.cloud = cloudRes
+        controlAllTasks.push(...(ctrlRes?.tasks ?? []))
+        cloudAllTasks.push(...(cloudRes?.tasks ?? []))
+      } finally {
+        const afterList = await listCubeSandboxes({
+          apiUrl: e2bConfig.apiUrl,
+          apiKey: e2bConfig.apiKey,
+          secrets,
+        }).catch(() => [])
+        const observedIds = afterList
+          .map(item => item.sandboxID ?? item.sandboxId ?? item.id)
+          .filter(Boolean)
+        lastCleanup = await cleanupNewCubeSandboxes({
+          apiUrl: e2bConfig.apiUrl,
+          apiKey: e2bConfig.apiKey,
+          preExistingIds,
+          observedIds,
+          keepSandboxes: options.keepSandboxes,
+          secrets,
+        }).catch(err => ({
+          skipped: false,
+          error: redactText(err instanceof Error ? err.message : String(err), secrets),
+          protectedIds: preExistingIds,
+          killed: [],
+          failed: [],
+          remaining: [],
+          protectedIntact: true,
+        }))
+      }
+      continue
+    }
 
     if (options.track === 'control' || options.track === 'both') {
       process.stdout.write(`\n=== Running Track A (Control: Mayfly Headless inside E2B Sandbox)${repLabel} — ${String(selectedTasks.length)} task(s) ===\n`)

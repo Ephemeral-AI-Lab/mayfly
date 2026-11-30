@@ -1813,6 +1813,7 @@ export async function runMayflyCloudTrack({
       let prewarmDurationMs = null
       let warmTurnDurationMs = null
       let devDurationMs = 0
+      let taskKeepAliveTimer = null
       let taskRecord
 
       try {
@@ -1866,6 +1867,15 @@ export async function runMayflyCloudTrack({
         let s5Data = null
         let s6Data = null
         let activeSandboxId = prewarmed.sandboxId ?? null
+        if (typeof driver.connect === 'function') {
+          taskKeepAliveTimer = setInterval(() => {
+            driver.connect(verifySandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
+            if (!runS5 && activeSandboxId) {
+              driver.connect(activeSandboxId, { timeoutSec: 3_600 }).catch(() => undefined)
+            }
+          }, 600_000)
+          taskKeepAliveTimer.unref?.()
+        }
 
         if (runS5) {
           // --- Scenario 5: Mid-task pause -> fresh /new session reusing exact sandboxId & branch -> finish -> destroy ---
@@ -2032,7 +2042,9 @@ export async function runMayflyCloudTrack({
           workDir,
           task,
           materialized,
-          verifyTimeoutMs: DEFAULT_VERIFY_TIMEOUT_MS,
+          verifyTimeoutMs: Number.isFinite(task.verifyTimeoutMs) && task.verifyTimeoutMs > 0
+            ? task.verifyTimeoutMs
+            : DEFAULT_VERIFY_TIMEOUT_MS,
           secrets: secretsRef.secrets,
         })
 
@@ -2468,6 +2480,9 @@ export async function runMayflyCloudTrack({
         }
         taskRecord.failureCategory = classifyTaskFailure(taskRecord)
       } finally {
+        if (taskKeepAliveTimer !== null) {
+          clearInterval(taskKeepAliveTimer)
+        }
         rmSync(workDir, { recursive: true, force: true })
       }
 
