@@ -48,6 +48,7 @@ import {
 import {
   buildControlCordisPatch,
   buildControlTaskPrompt,
+  collectForwardedLlmEnv,
   extractDefaultModelBlock,
   isNodeVersionSupported,
   parseHeadlessJsonlOutput,
@@ -343,6 +344,13 @@ test('Track A control profile patch preserves model settings and disables nested
 
   const modelBlock = extractDefaultModelBlock(localPatch)
   assert.ok(modelBlock?.includes('model: deepseek-flash'))
+  assert.deepEqual(
+    collectForwardedLlmEnv(
+      '- id: llm-pi-ai\n  config:\n    providers:\n      custom:\n        apiKeyEnv: CUSTOM_LLM_KEY\n      bad:\n        apiKeyEnv: E2B_API_KEY\n',
+      { DEEPSEEK_API_KEY: 'sk-canary-ds', CUSTOM_LLM_KEY: 'sk-canary-custom', E2B_API_KEY: 'e2b_secret', UNRELATED: 'ignore' },
+    ),
+    { DEEPSEEK_API_KEY: 'sk-canary-ds', CUSTOM_LLM_KEY: 'sk-canary-custom' },
+  )
 
   const controlPatch = buildControlCordisPatch(localPatch)
   assert.ok(controlPatch.includes('selectedDefault: standard'))

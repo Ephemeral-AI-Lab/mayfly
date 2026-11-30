@@ -107,6 +107,30 @@ export function extractDefaultModelBlock(localPatchText) {
   return extractPatchBlockById(localPatchText, 'agent-default-model')
 }
 
+/**
+ * Collect LLM provider API key environment variables referenced via `apiKeyEnv`
+ * in `localPatchText` (plus `DEEPSEEK_API_KEY`) from `env`, never forwarding
+ * `E2B_API_KEY`.
+ */
+export function collectForwardedLlmEnv(localPatchText = '', env = process.env) {
+  const names = new Set(['DEEPSEEK_API_KEY'])
+  if (typeof localPatchText === 'string') {
+    for (const match of localPatchText.matchAll(/\bapiKeyEnv:\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?/gu)) {
+      if (match[1] && match[1] !== 'E2B_API_KEY') {
+        names.add(match[1])
+      }
+    }
+  }
+  const forwarded = {}
+  for (const name of names) {
+    const val = env?.[name]
+    if (typeof val === 'string' && val.trim().length > 0) {
+      forwarded[name] = val.trim()
+    }
+  }
+  return forwarded
+}
+
 function rewriteLoopbackBaseUrls(yamlBlock, controlLlmBaseUrl) {
   const replacement = typeof controlLlmBaseUrl === 'string' ? controlLlmBaseUrl.trim().replace(/\/+$/u, '') : ''
   if (replacement === '') return yamlBlock
@@ -645,19 +669,30 @@ async function setupControlSandbox({
     secrets,
   )
 
-  // Upload ~/.dsh/.credentials.yaml strictly inside the ephemeral sandbox with chmod 0600 (never logged!).
+  // Upload ~/.dsh/.credentials.yaml and/or ephemeral .llm.env strictly inside the sandbox with chmod 0600 (never logged!).
+  const localPatchPath = join(dshHome, 'profiles', profile, 'cordis.patch.yml')
+  const localPatchText = existsSync(localPatchPath) ? readFileSync(localPatchPath, 'utf8') : ''
+  const forwardedLlmEnv = collectForwardedLlmEnv(localPatchText, process.env)
+  const hasForwardedLlmEnv = Object.keys(forwardedLlmEnv).length > 0
   const credPath = join(dshHome, '.credentials.yaml')
-  if (!existsSync(credPath)) {
+  if (existsSync(credPath)) {
+    const credBytes = readFileSync(credPath)
+    await driver.uploadBytes(instance, `${REMOTE_DSH_HOME}/.credentials.yaml`, credBytes)
+    await execChecked(driver, instance, `chmod 0600 ${REMOTE_DSH_HOME}/.credentials.yaml`, {}, secrets)
+  } else if (!hasForwardedLlmEnv) {
     throw new Error(`Missing dsh credentials at ${credPath}; authenticate dsh before running Track A`)
   }
-  const credBytes = readFileSync(credPath)
-  await driver.uploadBytes(instance, `${REMOTE_DSH_HOME}/.credentials.yaml`, credBytes)
-  await execChecked(driver, instance, `chmod 0600 ${REMOTE_DSH_HOME}/.credentials.yaml`, {}, secrets)
+  if (hasForwardedLlmEnv) {
+    const envPayload = `${Object.entries(forwardedLlmEnv).map(([k, v]) => `export ${k}=${shellQuote(v)}`).join('\n')}\n`
+    await driver.uploadBytes(instance, `${REMOTE_DSH_HOME}/.llm.env`, Buffer.from(envPayload, 'utf8'))
+    await execChecked(driver, instance, `chmod 0600 ${REMOTE_DSH_HOME}/.llm.env`, {}, secrets)
+  }
 
   // Start dsh inside the sandbox and capture startup URL into a 0600 file without ever printing its token!
   const startHostCmd = [
     `export PATH="${dirname(nodeBin)}:$PATH"`,
     `export DSH_HOME="${REMOTE_DSH_HOME}"`,
+    `if [ -f "${REMOTE_DSH_HOME}/.llm.env" ]; then . "${REMOTE_DSH_HOME}/.llm.env"; rm -f "${REMOTE_DSH_HOME}/.llm.env"; fi`,
     `rm -f ${REMOTE_DSH_HOME}/host.log ${REMOTE_DSH_HOME}/startup.url ${REMOTE_DSH_HOME}/host.pid`,
     `nohup "${nodeBin}" "${dshBin}" --profile "${CONTROL_PROFILE_NAME}" --host 127.0.0.1 --port 0 --no-open > ${REMOTE_DSH_HOME}/host.log 2>&1 </dev/null &`,
     `echo $! > ${REMOTE_DSH_HOME}/host.pid`,
