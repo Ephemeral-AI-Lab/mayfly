@@ -483,7 +483,15 @@ export class SandboxLeaseManager {
     this.#assertCurrentGeneration(gen)
     this.#sandboxId = instance.id
     if (this.#hooks?.onCreated !== undefined) {
-      await this.#hooks.onCreated(instance, opSignal)
+      try {
+        await this.#hooks.onCreated(instance, opSignal)
+      } catch (err) {
+        if (gen === this.#generation) {
+          this.#sandboxId = null
+        }
+        await this.#driver.kill(instance.id).catch(ignoreError)
+        throw err
+      }
       this.#assertCurrentGeneration(gen)
     }
     return instance

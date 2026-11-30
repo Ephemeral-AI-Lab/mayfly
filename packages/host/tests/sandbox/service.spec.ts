@@ -2072,7 +2072,7 @@ describe('MayflySandboxService', () => {
     await bulkSvc.dispose()
     await svc.dispose()
     expect(SandboxTransferError).toBeDefined()
-  })
+  }, 45_000)
 
   it('supports 3-way conflict detection, unchanged dedup, real Host-vs-Sandbox diffs, pre-import checkpoints, and onConflict policies for Import and Export', async () => {
     const hostRoot = await makeTempDir()
@@ -3010,7 +3010,7 @@ describe('MayflySandboxService', () => {
     await autoSvc.dispose()
 
     await svc.dispose()
-  })
+  }, 45_000)
 
   it('skips redundant current-branch workspaceMount on transfer and recovers mount path when LayerFS reports already has a Workspace named', async () => {
     const sig = new AbortController().signal

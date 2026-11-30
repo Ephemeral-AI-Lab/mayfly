@@ -1491,7 +1491,8 @@ export async function prewarmWorkspaceSandboxViaHost({
   startupUrl,
   cwd,
   preset = 'mayfly-cloud',
-  timeoutMs = 180_000,
+  timeoutMs = 300_000,
+  maxAttempts = 3,
   secrets = [],
 } = {}) {
   const effectiveSecrets = collectSecrets(startupUrl, secrets)
@@ -1526,11 +1527,26 @@ export async function prewarmWorkspaceSandboxViaHost({
       cwd,
       ...(preset ? { agentPreset: preset } : {}),
     })
-    const result = await client.remote.mayflyHost.sandboxAction(
-      { sessionId, action: 'wake' },
-      controller.signal,
-    )
+    const attempts = Math.max(1, Math.trunc(maxAttempts))
+    let result = null
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      const action = attempt === 1 ? 'wake' : 'rebuild'
+      result = await client.remote.mayflyHost.sandboxAction(
+        { sessionId, action },
+        controller.signal,
+      )
+      if (result?.ok === true) {
+        break
+      }
+      if (attempt < attempts) {
+        await sleep(5_000)
+      }
+    }
     if (result?.ok !== true) {
+      await client.remote.mayflyHost.sandboxAction(
+        { sessionId, action: 'destroy', confirm: true },
+        controller.signal,
+      ).catch(() => undefined)
       const code = result?.error?.code ?? 'unknown'
       const message = result?.error?.message ?? 'Prewarm wake failed'
       throw new Error(redactText(`mayflyHost.sandboxAction(wake) failed (${String(code)}): ${String(message)}`, effectiveSecrets))

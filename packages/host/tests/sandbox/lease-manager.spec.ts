@@ -550,4 +550,76 @@ describe('SandboxLeaseManager', () => {
     expect(() => mgr.updateTimeouts({ idlePauseMs: 10_000 })).toThrow(/disposed/u)
     await expect(mgr.destroy()).rejects.toThrow(/disposed/u)
   })
+
+  it('kills half-initialized sandboxes and resets sandboxId when onCreated fails so retry runs onCreated cleanly', async () => {
+    let failOnCreated = true
+    const killedIds: string[] = []
+    const onCreatedIds: string[] = []
+    const onPostResume = vi.fn(async () => {})
+    const { driver, counts } = createFakeDriver({
+      kill: async id => {
+        killedIds.push(id)
+      },
+    })
+
+    const mgr = new SandboxLeaseManager({
+      driver,
+      idlePauseMs: 0,
+      hooks: {
+        onCreated: async instance => {
+          onCreatedIds.push(instance.id)
+          if (failOnCreated) {
+            throw new Error('envd session HTTP 502')
+          }
+        },
+        onPostResume,
+      },
+    })
+
+    await expect(mgr.ensureAwake()).rejects.toThrow('envd session HTTP 502')
+    expect(mgr.snapshot().state).toBe('failed')
+    expect(mgr.snapshot().sandboxId).toBeNull()
+    expect(killedIds).toEqual(['sbx-1'])
+
+    failOnCreated = false
+    const recovered = await mgr.ensureAwake()
+    expect(recovered.id).toBe('sbx-2')
+    expect(counts.create).toBe(2)
+    expect(counts.connect).toBe(0)
+    expect(onCreatedIds).toEqual(['sbx-1', 'sbx-2'])
+    expect(onPostResume).not.toHaveBeenCalled()
+    expect(mgr.snapshot().state).toBe('running')
+
+    // Superseded onCreated failure kills stale instance without clobbering newer sandboxId
+    const staleHookGate = Promise.withResolvers<void>()
+    let blockFirstHook = true
+    const { driver: d2 } = createFakeDriver({
+      kill: async id => {
+        killedIds.push(id)
+      },
+    })
+    const mgr2 = new SandboxLeaseManager({
+      driver: d2,
+      idlePauseMs: 0,
+      hooks: {
+        onCreated: async () => {
+          if (blockFirstHook) {
+            blockFirstHook = false
+            await staleHookGate.promise
+            throw new Error('stale-hook-failed')
+          }
+        },
+      },
+    })
+    const staleWake = mgr2.ensureAwake()
+    await Promise.resolve()
+    const freshRebuilt = await mgr2.rebuild()
+    expect(freshRebuilt.id).toBe('sbx-2')
+    staleHookGate.resolve()
+    await expect(staleWake).rejects.toThrow('stale-hook-failed')
+    expect(mgr2.snapshot().sandboxId).toBe('sbx-2')
+
+    await mgr2.dispose()
+    await mgr.dispose()
+  })
 })
