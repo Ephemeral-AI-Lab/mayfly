@@ -969,6 +969,57 @@ export function ensurePolyglotJsDepsTarball({
   }
 }
 
+const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
+
+/**
+ * Upload an arbitrary byte buffer into `remotePath` inside `instance`, splitting
+ * payloads larger than 8 MiB into sequential chunks with per-chunk retry so
+ * reverse proxies (e.g. OpenResty 60s `504 Gateway Time-out`) never time out.
+ */
+export async function uploadBytesChunked(driver, instance, remotePath, bytes, chunkBytes = UPLOAD_CHUNK_BYTES) {
+  const buf = bytes instanceof Uint8Array ? bytes : Buffer.from(bytes)
+  const uploadOne = async (dest, slice) => {
+    let lastErr
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        await driver.uploadBytes(instance, dest, slice)
+        return
+      } catch (err) {
+        lastErr = err
+        if (attempt < 3) await sleep(1_500 * attempt)
+      }
+    }
+    throw lastErr
+  }
+
+  if (buf.byteLength <= chunkBytes) {
+    await uploadOne(remotePath, buf)
+    return
+  }
+
+  const partPaths = []
+  try {
+    for (let offset = 0, idx = 0; offset < buf.byteLength; offset += chunkBytes, idx += 1) {
+      const partPath = `${remotePath}.part.${String(idx).padStart(4, '0')}`
+      partPaths.push(partPath)
+      await uploadOne(partPath, buf.subarray(offset, Math.min(buf.byteLength, offset + chunkBytes)))
+    }
+    const catRes = await driver.exec(instance, {
+      command: `cat "${remotePath}".part.* > "${remotePath}" && rm -f "${remotePath}".part.*`,
+      timeoutMs: 120_000,
+    })
+    if (catRes.exitCode !== 0 || catRes.timedOut) {
+      throw new Error(`Failed reassembling chunked upload for ${remotePath}: ${catRes.stderr || catRes.stdout}`)
+    }
+  } catch (err) {
+    await driver.exec(instance, {
+      command: `rm -f "${remotePath}".part.*`,
+      timeoutMs: 15_000,
+    }).catch(() => undefined)
+    throw err
+  }
+}
+
 /**
  * Upload and unpack the cached offline Polyglot JS `node_modules` tarball into
  * `/opt/polyglot-js/node_modules` inside an E2B sandbox once per track.
@@ -982,7 +1033,7 @@ export async function installPolyglotJsDepsInSandbox({
   const { tarballPath, cached, depsHash } = ensurePolyglotJsDepsTarball({ cacheDir })
   const bytes = readFileSync(tarballPath)
   const remoteTar = `/tmp/mayfly-polyglot-js-deps-${depsHash}.tar.gz`
-  await driver.uploadBytes(instance, remoteTar, bytes)
+  await uploadBytesChunked(driver, instance, remoteTar, bytes)
   const res = await driver.exec(instance, {
     command: `mkdir -p /opt/polyglot-js && rm -rf "${REMOTE_POLYGLOT_JS_DEPS_DIR}" && tar -xzf "${remoteTar}" -C /opt/polyglot-js && rm -f "${remoteTar}" && test -x "${REMOTE_POLYGLOT_JS_DEPS_DIR}/.bin/jest"`,
     timeoutMs: 120_000,
@@ -1077,7 +1128,7 @@ export async function installTerminalBenchVerifierInSandbox({
   const { tarballPath, cached } = ensureTerminalBenchVerifierTarball({ cacheDir })
   const bytes = readFileSync(tarballPath)
   const remoteTar = '/tmp/mayfly-tbench-verifier-deps.tar.gz'
-  await driver.uploadBytes(instance, remoteTar, bytes)
+  await uploadBytesChunked(driver, instance, remoteTar, bytes)
   const res = await driver.exec(instance, {
     command: [
       'PURELIB="$(python3 -c \'import sysconfig; print(sysconfig.get_paths()["purelib"])\')"',
@@ -1155,7 +1206,7 @@ export async function installBenchmarkGoInSandbox({
   const { tarballPath, cached } = ensureBenchmarkGoTarball({ cacheDir })
   const bytes = readFileSync(tarballPath)
   const remoteTar = '/tmp/mayfly-bench-go.tar.gz'
-  await driver.uploadBytes(instance, remoteTar, bytes)
+  await uploadBytesChunked(driver, instance, remoteTar, bytes)
   const res = await driver.exec(instance, {
     command: [
       'rm -rf /usr/local/go',
@@ -1253,7 +1304,7 @@ export async function installBenchmarkPythonDepsInSandbox({
   const { tarballPath, cached } = ensureBenchmarkPythonDepsTarball({ cacheDir })
   const bytes = readFileSync(tarballPath)
   const remoteTar = '/tmp/mayfly-bench-py-deps.tar.gz'
-  await driver.uploadBytes(instance, remoteTar, bytes)
+  await uploadBytesChunked(driver, instance, remoteTar, bytes)
   const res = await driver.exec(instance, {
     command: [
       'PURELIB="$(python3 -c \'import sysconfig; print(sysconfig.get_paths()["purelib"])\')"',

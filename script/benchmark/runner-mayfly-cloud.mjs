@@ -53,6 +53,7 @@ import {
   resolveTaskWorkspaceSubpath,
   runMayflyHeadless,
   startDshHost,
+  uploadBytesChunked,
 } from './common.mjs'
 import { materializeTaskWorkspace } from './fetch-datasets.mjs'
 import { classifyTaskFailure, computePatchStats, parseVerifySubtestStats } from './metrics.mjs'
@@ -1211,7 +1212,7 @@ async function verifyExportedWorkspaceInCleanE2b({
       await driver.connect(verifySandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
     }
     const wsBytes = createTarGzBuffer(workDir, ['.mayfly', '.env', 'server.key', 'build'])
-    await driver.uploadBytes(verifySandbox, remoteTar, wsBytes)
+    await uploadBytesChunked(driver, verifySandbox, remoteTar, wsBytes)
     const unpack = await driver.exec(verifySandbox, {
       command: `rm -rf "${remoteParentDir}" && mkdir -p "${remoteDir}" && tar --no-same-owner -xzf "${remoteTar}" -C "${remoteDir}" && rm -f "${remoteTar}"`,
       timeoutMs: 120_000,
@@ -1710,6 +1711,8 @@ export async function runMayflyCloudTrack({
   timeoutOverrideMs = null,
   keepSandboxes = false,
   skipGlobalSweep = false,
+  ephemeralVerify = false,
+  withInfraLock = fn => fn(),
   secrets: inputSecrets = [],
   pricing = {},
   repeat = 1,
@@ -1755,41 +1758,44 @@ export async function runMayflyCloudTrack({
       ...credentialSecrets,
     ])
 
-    // Dedicated isolated E2B sandbox strictly for official hidden-test verification.
-    verifySandbox = await driver.create({
-      template: e2bConfig.template,
-      timeoutSec: computeSandboxTimeoutSec(tasks, { timeoutMs, timeoutOverrideMs }, DEFAULT_TASK_TIMEOUT_MS),
-      metadata: {
-        role: 'mayfly-bench-verify',
-        track: 'cloud-verify',
-      },
-    })
-    if (verifySandbox.id !== PROTECTED_SANDBOX_ID) {
-      observedSandboxIds.add(verifySandbox.id)
-    }
-    if (tasks.some(t => t.suite === 'polyglot' && t.language === 'javascript')) {
-      await installPolyglotJsDepsInSandbox({
+    // Dedicated isolated E2B sandbox strictly for official hidden-test verification
+    // (created upfront unless `ephemeralVerify` provisions per-task verify sandboxes after releasing activeSandboxId).
+    if (!ephemeralVerify) {
+      verifySandbox = await driver.create({
+        template: e2bConfig.template,
+        timeoutSec: computeSandboxTimeoutSec(tasks, { timeoutMs, timeoutOverrideMs }, DEFAULT_TASK_TIMEOUT_MS),
+        metadata: {
+          role: 'mayfly-bench-verify',
+          track: 'cloud-verify',
+        },
+      })
+      if (verifySandbox.id !== PROTECTED_SANDBOX_ID) {
+        observedSandboxIds.add(verifySandbox.id)
+      }
+      if (tasks.some(t => t.suite === 'polyglot' && t.language === 'javascript')) {
+        await installPolyglotJsDepsInSandbox({
+          driver,
+          instance: verifySandbox,
+          cacheDir,
+          secrets: secretsRef.secrets,
+        })
+      }
+      if (tasks.some(t => t.suite === 'terminal-bench' || t.collaborationKind === 'tbench-best-of-n')) {
+        await installTerminalBenchVerifierInSandbox({
+          driver,
+          instance: verifySandbox,
+          cacheDir,
+          secrets: secretsRef.secrets,
+        })
+      }
+      await installTaskToolchainsInSandbox({
         driver,
         instance: verifySandbox,
+        tasks,
         cacheDir,
         secrets: secretsRef.secrets,
       })
     }
-    if (tasks.some(t => t.suite === 'terminal-bench' || t.collaborationKind === 'tbench-best-of-n')) {
-      await installTerminalBenchVerifierInSandbox({
-        driver,
-        instance: verifySandbox,
-        cacheDir,
-        secrets: secretsRef.secrets,
-      })
-    }
-    await installTaskToolchainsInSandbox({
-      driver,
-      instance: verifySandbox,
-      tasks,
-      cacheDir,
-      secrets: secretsRef.secrets,
-    })
     const setupDurationMs = Math.round(performance.now() - setupStart)
 
     for (const task of tasks) {
@@ -1840,28 +1846,31 @@ export async function runMayflyCloudTrack({
 
         // Prewarm the workspace sandbox before `devStart` so cold-boot infrastructure
         // creation is accounted for symmetrically in `prewarmDurationMs` / `setupDurationMs`.
-        const prewarmed = await prewarmWorkspaceSandboxViaHost({
-          startupUrl: host.startupUrl,
-          cwd: workDir,
-          preset: 'mayfly-cloud',
-          secrets: secretsRef.secrets,
-        })
-        prewarmDurationMs = prewarmed.prewarmDurationMs
-        if (prewarmed.sandboxId) {
-          observedSandboxIds.add(prewarmed.sandboxId)
-          if (typeof driver.connect === 'function') {
-            const wsToolchainStart = performance.now()
-            const wsInstance = await driver.connect(prewarmed.sandboxId, { timeoutSec: 3_600 })
-            await installTaskToolchainsInSandbox({
-              driver,
-              instance: wsInstance,
-              tasks: [task],
-              cacheDir,
-              secrets: secretsRef.secrets,
-            })
-            prewarmDurationMs = (prewarmDurationMs ?? 0) + Math.round(performance.now() - wsToolchainStart)
+        const prewarmed = await withInfraLock(async () => {
+          const pw = await prewarmWorkspaceSandboxViaHost({
+            startupUrl: host.startupUrl,
+            cwd: workDir,
+            preset: 'mayfly-cloud',
+            secrets: secretsRef.secrets,
+          })
+          prewarmDurationMs = pw.prewarmDurationMs
+          if (pw.sandboxId) {
+            observedSandboxIds.add(pw.sandboxId)
+            if (typeof driver.connect === 'function') {
+              const wsToolchainStart = performance.now()
+              const wsInstance = await driver.connect(pw.sandboxId, { timeoutSec: 3_600 })
+              await installTaskToolchainsInSandbox({
+                driver,
+                instance: wsInstance,
+                tasks: [task],
+                cacheDir,
+                secrets: secretsRef.secrets,
+              })
+              prewarmDurationMs = (prewarmDurationMs ?? 0) + Math.round(performance.now() - wsToolchainStart)
+            }
           }
-        }
+          return pw
+        })
         const taskSetupDurationMs = setupDurationMs + (prewarmDurationMs ?? 0)
 
         let mainSessionId = null
@@ -1871,7 +1880,9 @@ export async function runMayflyCloudTrack({
         activeSandboxId = prewarmed.sandboxId ?? null
         if (typeof driver.connect === 'function') {
           taskKeepAliveTimer = setInterval(() => {
-            driver.connect(verifySandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
+            if (verifySandbox !== null) {
+              driver.connect(verifySandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
+            }
             if (!runS5 && activeSandboxId) {
               driver.connect(activeSandboxId, { timeoutSec: 3_600 }).catch(() => undefined)
             }
@@ -2037,19 +2048,6 @@ export async function runMayflyCloudTrack({
           gitIntactOnHost = false
         }
 
-        // Official verification in clean isolated E2B verification sandbox (NEVER on local host!).
-        verifyResult = await verifyExportedWorkspaceInCleanE2b({
-          driver,
-          verifySandbox,
-          workDir,
-          task,
-          materialized,
-          verifyTimeoutMs: Number.isFinite(task.verifyTimeoutMs) && task.verifyTimeoutMs > 0
-            ? task.verifyTimeoutMs
-            : DEFAULT_VERIFY_TIMEOUT_MS,
-          secrets: secretsRef.secrets,
-        })
-
         // Peak disk usage & decoy secret probe inside the agent's LayerFS workspace (best-effort while alive).
         let peakDiskKb = null
         let s2DecoyAbsentInSandbox = true
@@ -2066,6 +2064,82 @@ export async function runMayflyCloudTrack({
           } catch {
             // Sandbox may already be paused; leave peakDiskKb null.
           }
+        }
+
+        // Release the coding sandbox BEFORE provisioning an ephemeral verification sandbox when S2/S3/S5 do not need it,
+        // keeping concurrent sandbox usage strictly at <= 1 sandbox per shard at all times.
+        const recordedSandboxId = activeSandboxId
+        if (
+          ephemeralVerify
+          && !keepSandboxes
+          && !runS2
+          && !runS3
+          && !runS5
+          && activeSandboxId
+          && activeSandboxId !== PROTECTED_SANDBOX_ID
+          && typeof driver.kill === 'function'
+        ) {
+          await driver.kill(activeSandboxId).catch(() => undefined)
+          activeSandboxId = null
+        }
+
+        // Official verification in clean isolated E2B verification sandbox (NEVER on local host!).
+        const effectiveVerifyTimeoutMs = Number.isFinite(task.verifyTimeoutMs) && task.verifyTimeoutMs > 0
+          ? task.verifyTimeoutMs
+          : DEFAULT_VERIFY_TIMEOUT_MS
+        if (ephemeralVerify) {
+          verifyResult = await withInfraLock(async () => {
+            const tmpVerify = await driver.create({
+              template: e2bConfig.template,
+              timeoutSec: Math.max(900, Math.ceil((effectiveVerifyTimeoutMs + 300_000) / 1_000)),
+              metadata: {
+                role: 'mayfly-bench-verify',
+                track: 'cloud-verify',
+                taskId: task.id,
+              },
+            })
+            if (tmpVerify.id !== PROTECTED_SANDBOX_ID) {
+              observedSandboxIds.add(tmpVerify.id)
+            }
+            try {
+              if (task.suite === 'polyglot' && task.language === 'javascript') {
+                await installPolyglotJsDepsInSandbox({ driver, instance: tmpVerify, cacheDir, secrets: secretsRef.secrets })
+              }
+              if (task.suite === 'terminal-bench' || task.collaborationKind === 'tbench-best-of-n') {
+                await installTerminalBenchVerifierInSandbox({ driver, instance: tmpVerify, cacheDir, secrets: secretsRef.secrets })
+              }
+              await installTaskToolchainsInSandbox({
+                driver,
+                instance: tmpVerify,
+                tasks: [task],
+                cacheDir,
+                secrets: secretsRef.secrets,
+              })
+              return await verifyExportedWorkspaceInCleanE2b({
+                driver,
+                verifySandbox: tmpVerify,
+                workDir,
+                task,
+                materialized,
+                verifyTimeoutMs: effectiveVerifyTimeoutMs,
+                secrets: secretsRef.secrets,
+              })
+            } finally {
+              if (!keepSandboxes && tmpVerify.id !== PROTECTED_SANDBOX_ID && typeof driver.kill === 'function') {
+                await driver.kill(tmpVerify.id).catch(() => undefined)
+              }
+            }
+          })
+        } else {
+          verifyResult = await verifyExportedWorkspaceInCleanE2b({
+            driver,
+            verifySandbox,
+            workDir,
+            task,
+            materialized,
+            verifyTimeoutMs: effectiveVerifyTimeoutMs,
+            secrets: secretsRef.secrets,
+          })
         }
 
         // Scenario 2 extra checks: second import dedup + Host pollution check.
@@ -2335,7 +2409,7 @@ export async function runMayflyCloudTrack({
           doneEvent: turnResult?.doneEvent ?? null,
           sessionId: mainSessionId,
           sessionIds: sessionIdsToAudit,
-          sandboxId: activeSandboxId,
+          sandboxId: recordedSandboxId,
           toolCalls: signals.totalToolCalls,
           toolErrors: signals.toolErrorCount,
           toolErrorCount: signals.toolErrorCount,
