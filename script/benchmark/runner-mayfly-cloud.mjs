@@ -1709,6 +1709,7 @@ export async function runMayflyCloudTrack({
   timeoutMs = DEFAULT_TASK_TIMEOUT_MS,
   timeoutOverrideMs = null,
   keepSandboxes = false,
+  skipGlobalSweep = false,
   secrets: inputSecrets = [],
   pricing = {},
   repeat = 1,
@@ -1814,6 +1815,7 @@ export async function runMayflyCloudTrack({
       let warmTurnDurationMs = null
       let devDurationMs = 0
       let taskKeepAliveTimer = null
+      let activeSandboxId = null
       let taskRecord
 
       try {
@@ -1866,7 +1868,7 @@ export async function runMayflyCloudTrack({
         let turnResult = null
         let s5Data = null
         let s6Data = null
-        let activeSandboxId = prewarmed.sandboxId ?? null
+        activeSandboxId = prewarmed.sandboxId ?? null
         if (typeof driver.connect === 'function') {
           taskKeepAliveTimer = setInterval(() => {
             driver.connect(verifySandbox.id, { timeoutSec: 3_600 }).catch(() => undefined)
@@ -2483,6 +2485,9 @@ export async function runMayflyCloudTrack({
         if (taskKeepAliveTimer !== null) {
           clearInterval(taskKeepAliveTimer)
         }
+        if (!keepSandboxes && activeSandboxId && activeSandboxId !== PROTECTED_SANDBOX_ID && typeof driver.kill === 'function') {
+          await driver.kill(activeSandboxId).catch(() => undefined)
+        }
         rmSync(workDir, { recursive: true, force: true })
       }
 
@@ -2506,14 +2511,23 @@ export async function runMayflyCloudTrack({
     if (verifySandbox !== null && !keepSandboxes && verifySandbox.id !== PROTECTED_SANDBOX_ID) {
       await driver.kill(verifySandbox.id).catch(() => undefined)
     }
-    cleanupReport = await cleanupNewCubeSandboxes({
-      apiUrl: e2bConfig.apiUrl,
-      apiKey: e2bConfig.apiKey,
-      preExistingIds: [...preExistingIds],
-      observedIds: [...observedSandboxIds],
-      keepSandboxes,
-      secrets: secretsRef.secrets,
-    }).catch(err => ({
+    cleanupReport = skipGlobalSweep
+      ? {
+        skipped: true,
+        protectedIds: [...preExistingIds],
+        killed: [],
+        failed: [],
+        remaining: [],
+        protectedIntact: true,
+      }
+      : await cleanupNewCubeSandboxes({
+        apiUrl: e2bConfig.apiUrl,
+        apiKey: e2bConfig.apiKey,
+        preExistingIds: [...preExistingIds],
+        observedIds: [...observedSandboxIds],
+        keepSandboxes,
+        secrets: secretsRef.secrets,
+      }).catch(err => ({
       skipped: false,
       error: redactText(err instanceof Error ? err.message : String(err), secretsRef.secrets),
       protectedIds: [...preExistingIds],
