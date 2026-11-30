@@ -55,6 +55,7 @@ import {
 } from '../benchmark/runner-control-e2b.mjs'
 import {
   archiveTaskTrajectory,
+  buildCloudTaskPrompt,
   buildFailedScenario3Gates,
   buildLayerFsWorkspaceProbeCommand,
   buildScenario4Prompt,
@@ -1742,7 +1743,7 @@ test('multiagent workerRoles prompts, subtest parsing, collaboration overlap tel
   assert.ok(cloudPrompt.includes('branch_diff'))
   assert.ok(cloudPrompt.includes('branch_merge'))
 
-  // Official-config multiagent task without workerRoles (autonomous decomposition, no <=5 tool calls cap)
+  // Official-config multiagent task without workerRoles: unforced Scenario 1 A/B parity
   const officialTask = {
     id: 'multi-cooper-chi-56',
     suite: 'multiagent',
@@ -1750,14 +1751,23 @@ test('multiagent workerRoles prompts, subtest parsing, collaboration overlap tel
     collaborationKind: 'cooperbench',
     title: 'Chi 5-Feature Concurrent Collision',
   }
-  const officialCtrl = buildScenario4Prompt({ task: officialTask, basePrompt: 'Implement 5 features.', mode: 'control' })
-  const officialCloud = buildScenario4Prompt({ task: officialTask, basePrompt: 'Implement 5 features.', mode: 'cloud' })
-  assert.equal(officialCtrl.includes('<=5 tool calls'), false)
-  assert.equal(officialCloud.includes('<=5 tool calls'), false)
+  const officialCtrl = buildControlTaskPrompt({
+    task: officialTask,
+    basePrompt: 'Implement 5 features.',
+    scenario4Enabled: false,
+  })
+  const officialCloud = buildCloudTaskPrompt({
+    task: officialTask,
+    basePrompt: 'Implement 5 features.',
+    activeScenarios: ['1'],
+  })
+  assert.equal(officialCtrl.includes('subagent'), false)
+  assert.equal(officialCloud.includes('subagent'), false)
+  assert.ok(officialCtrl.includes('Do NOT call `web_search` or `web_fetch`'))
+  assert.ok(officialCloud.includes('Do NOT call `web_search` or `web_fetch`'))
   assert.equal(officialCtrl.includes('sandbox_import'), false)
   assert.ok(officialCloud.includes('sandbox_import'))
-  assert.ok(officialCloud.includes('branch_merge'))
-  assert.ok(officialCloud.includes('sandbox_export({ branch: "main" })'))
+  assert.ok(officialCloud.includes('sandbox_export'))
 
   // Granular pytest subtest summary parser (single and multi-step)
   const subSingle = parseVerifySubtestStats('...F...\n2 failed, 7 passed in 1.42s\n')

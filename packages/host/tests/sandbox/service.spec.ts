@@ -1937,12 +1937,8 @@ describe('MayflySandboxService', () => {
 
     // 200-file truncation cap preserves uncapped fileCount and per-status counts (including deletions past index 200)
     const bulkRoot = await makeTempDir()
-    const bulkFiles: string[] = []
-    for (let i = 0; i < 205; i += 1) {
-      const name = `f-${String(i).padStart(3, '0')}.txt`
-      bulkFiles.push(name)
-      await writeFile(path.join(bulkRoot, name), 'x')
-    }
+    const bulkFiles = Array.from({ length: 205 }, (_, i) => `f-${String(i).padStart(3, '0')}.txt`)
+    await Promise.all(bulkFiles.map(name => writeFile(path.join(bulkRoot, name), 'x')))
     const bulkDriver = makeFakeDriver({
       onRpc: action => action === 'branchDiff'
         ? {
@@ -2388,16 +2384,10 @@ describe('MayflySandboxService', () => {
               if (archiveMatch?.[1] !== undefined && rawList !== undefined) {
                 const relList = rawList.split('\0').filter(Boolean)
                 const stage = await makeTempDir()
-                const existingRels: string[] = []
-                for (const rel of relList) {
-                  const bytes = branchFiles.get(rel)
-                  if (bytes !== undefined) {
-                    const dst = path.join(stage, rel)
-                    await mkdir(path.dirname(dst), { recursive: true })
-                    await writeFile(dst, bytes)
-                    existingRels.push(rel)
-                  }
-                }
+                const existingRels = relList.filter(rel => branchFiles.has(rel))
+                const uniqueDirs = new Set(existingRels.map(rel => path.dirname(path.join(stage, rel))))
+                await Promise.all([...uniqueDirs].map(dir => mkdir(dir, { recursive: true })))
+                await Promise.all(existingRels.map(rel => writeFile(path.join(stage, rel), branchFiles.get(rel)!)))
                 const tgz = await createImportTarGz(stage, existingRels)
                 uploadedArchives.set(archiveMatch[1], tgz)
               }
@@ -2972,11 +2962,11 @@ describe('MayflySandboxService', () => {
     const longBatchDir = path.join(hostRoot, 'batch-' + 'a'.repeat(55))
     await mkdir(longBatchDir, { recursive: true })
     const longRelPrefix = `batch-${'a'.repeat(55)}`
-    for (let i = 0; i < 360; i += 1) {
+    await Promise.all(Array.from({ length: 360 }, (_, i) => {
       const name = `file-${String(i).padStart(4, '0')}-${'b'.repeat(20)}.txt`
-      await writeFile(path.join(longBatchDir, name), `v-${String(i)}\n`)
       setBranchFile('work', `${longRelPrefix}/${name}`, `sbx-${String(i)}\n`)
-    }
+      return writeFile(path.join(longBatchDir, name), `v-${String(i)}\n`)
+    }))
     hashChunkSizes.length = 0
     symlinkCheckChunkSizes.length = 0
     tarListFileUsed = false

@@ -231,6 +231,7 @@ export function buildControlTaskPrompt({ task, basePrompt, scenario4Enabled }) {
     basePrompt,
     '',
     'Execution constraints:',
+    '- Do NOT call `web_search` or `web_fetch`; work strictly offline from the local workspace.',
     '- Work directly inside the current task workspace directory.',
     '- Inspect existing code and run tests using the available local toolchains before concluding.',
     '- Leave the repository with a clean, minimal solution patch for the problem statement.',

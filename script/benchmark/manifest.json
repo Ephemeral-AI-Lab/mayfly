@@ -246,7 +246,7 @@
         "go-chi__chi-56-3",
         "go-chi__chi-56-5"
       ],
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Implement all three independent feature specifications below in this `go-chi/chi` Go HTTP router repository (checked out at `7f280968675b`) so that every feature works both standalone and together without regressions.\n\n{{PROBLEM_STATEMENT}}",
       "verifyCommand": "go test -count=1 ./...",
       "timeoutMs": 1800000
@@ -267,7 +267,7 @@
         "pallets__jinja-1559-4",
         "pallets__jinja-1559-7"
       ],
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Implement all four independent internationalization (`jinja2.ext.i18n`) feature specifications below in this `pallets/jinja` repository (checked out at `896a62135bcc`) so that every feature works both standalone and together without regressions.\n\n{{PROBLEM_STATEMENT}}",
       "verifyCommand": "PYTHONPATH=src PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_ext.py",
       "timeoutMs": 1800000
@@ -283,7 +283,7 @@
       "commit0Id": "commit-0/marshmallow",
       "repo": "commit-0/marshmallow",
       "baseCommit": "bd290d2b49f5030a2369aedc5538cffa4815982d",
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Implement the `marshmallow` library from scratch in `src/marshmallow/` so that the official specification test suite under `tests/` passes. Source modules currently contain docstrings, signatures, and stubbed bodies; do NOT modify any file under `tests/`.\n\n{{PROBLEM_STATEMENT}}",
       "verifyCommand": "PYTHONPATH=src PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -o addopts='' --ignore=tests/test_version_attributes.py -q tests/",
       "timeoutMs": 2400000
@@ -299,7 +299,7 @@
       "commit0Id": "commit-0/sqlparse",
       "repo": "commit-0/sqlparse",
       "baseCommit": "8d73951d19d7852a8b860ff7ac93c537cac8358f",
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Implement the `sqlparse` non-validating SQL parser, lexer, grouping engine, and formatter from scratch in `sqlparse/` so that the official specification test suite under `tests/` passes. Source modules currently contain docstrings, signatures, and stubbed bodies; do NOT modify any file under `tests/`.\n\n{{PROBLEM_STATEMENT}}",
       "verifyCommand": "PYTHONPATH=. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -o addopts='' -q tests/",
       "timeoutMs": 2400000
@@ -315,7 +315,7 @@
       "instanceId": "sphinx-doc__sphinx-7590",
       "repo": "sphinx-doc/sphinx",
       "baseCommit": "2e506c5ab457cba743bb47eb5b8c8eb9dd51d23d",
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Resolve the GitHub issue below in this `sphinx-doc/sphinx` repository (checked out at `2e506c5ab457`) and verify with pytest that all C/C++ domain tests pass without regressions.\n\n## Issue Statement\n\n{{PROBLEM_STATEMENT}}",
       "verifyCommand": "PYTHONPATH=. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -o addopts='' -q tests/test_domain_cpp.py",
       "timeoutMs": 1800000
@@ -331,7 +331,7 @@
       "sweEvoId": "dask__dask_2023.6.0_2023.6.1",
       "repo": "dask/dask",
       "baseCommit": "853a6b0db11c17c6b36a54057fbd9b240b747919",
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Implement the `dask/dask` release evolution from `2023.6.0` to `2023.6.1` (checked out at `853a6b0db11c`) according to the official release specification below.\n\n## Release Specification\n\n{{PROBLEM_STATEMENT}}",
       "verifyCommand": "PYTHONPATH=. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -o addopts='' -W default -q {{FAIL_TO_PASS_ARGS}}",
       "timeoutMs": 1800000
@@ -345,7 +345,7 @@
       "title": "Black-Box RS Archive Tool Cleanroom Reimplementation 16h Tier (Terminal-Bench 2.0)",
       "source": "harbor-framework/terminal-bench@e21f92c3de3a89eddbfa3b515a2497dc655c044e",
       "taskDir": "tasks/rs-archive-clone",
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Complete the official Terminal-Bench 2.0 task in this workspace (files corresponding to `/app/` live directly in the current working directory: reference binary `./artifacts/archive-tool`, examples `./examples/`, and your target cleanroom executable script `./archive-clone`; do NOT modify `./artifacts/` or `./examples/`).\n\n{{INSTRUCTIONS}}",
       "verifyCommand": "rm -rf /app && mkdir -p /app && cp -a \"$PWD/.\" /app && chown -R 0:0 /app && chmod 0755 /app && chmod 0555 /app/artifacts && chmod 0111 /app/artifacts/archive-tool && bash /tests/test.sh && grep -q '^1$' /logs/verifier/reward.txt",
       "timeoutMs": 2400000
@@ -359,7 +359,7 @@
       "title": "WAL Storage Engine 19-Bug Concurrency & LSN Recovery 6h Tier (Terminal-Bench 2.0)",
       "source": "harbor-framework/terminal-bench@e21f92c3de3a89eddbfa3b515a2497dc655c044e",
       "taskDir": "tasks/wal-recovery-ordering",
-      "scenarios": [1, 4],
+      "scenarios": [1],
       "promptTemplate": "Complete the official Terminal-Bench 2.0 task in this workspace (files corresponding to `/app/` live directly in the current working directory: `./app.py`, `./recovery.py`, `./config.py`, `./wal.py`, `./segment_manager.py`, `./log_writer.py`, etc.; do NOT leave temporary test or scratch files inside the workspace directory).\n\n{{INSTRUCTIONS}}",
       "verifyCommand": "rm -rf /app && mkdir -p /app && cp -a \"$PWD/.\" /app && chown -R 0:0 /app && chmod 0755 /app && bash /tests/test.sh && grep -q '^1$' /logs/verifier/reward.txt",
       "timeoutMs": 2400000

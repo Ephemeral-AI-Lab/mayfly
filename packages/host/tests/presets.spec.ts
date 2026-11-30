@@ -92,6 +92,8 @@ describe('Host creative preset composition', () => {
     expect(cloudPersona).toContain('branch_rewind')
     expect(cloudPersona).toContain('cloud-sandbox-environment')
     expect(cloudPersona).toContain('layerfs-branch-workflows')
+    expect(cloudPersona).toContain('omit `cwd`')
+    expect(cloudPersona).toContain('Keep small or sequential tasks single-agent')
     expect(cloudPersona).toContain('Do not load either cloud-sandbox skill')
     const sandboxRuntime = cloudPlugins.find(row => row.id === 'sandbox-runtime')!
     expect(sandboxRuntime).toMatchObject({
@@ -165,6 +167,7 @@ describe('Host creative preset composition', () => {
     expect(branchSkill).toContain('mainHead')
     expect(branchSkill).toContain('sandbox_import')
     expect(branchSkill).toContain('branch_publish')
+    expect(branchSkill).toContain('omit `cwd`')
     expect(branchSkill).toContain('references/conflict-and-rewind-playbooks.md')
     expect(branchSkill).not.toContain('branch_diff("main"')
     expect(branchRef).toContain('SANDBOX_CONFLICT')
