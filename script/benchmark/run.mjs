@@ -27,7 +27,7 @@ import {
 import { ensureDatasetsCached, loadManifest } from './fetch-datasets.mjs'
 import { loadPricingTable } from './metrics.mjs'
 import { generateBenchmarkReport } from './report.mjs'
-import { runControlTrack } from './runner-control-e2b.mjs'
+import { ensureOfflineRuntimeTarball, runControlTrack } from './runner-control-e2b.mjs'
 import { runMayflyCloudTrack } from './runner-mayfly-cloud.mjs'
 
 const VALID_TRACKS = new Set(['control', 'cloud', 'both'])
@@ -464,6 +464,9 @@ export async function main(argv = process.argv.slice(2)) {
       process.stdout.write(
         `\n=== Running Track A + Track B in parallel${repLabel} — ${String(selectedTasks.length)} task(s) per track ===\n`,
       )
+      // Pre-stage Track A offline runtime tarball synchronously BEFORE spawning Track B's Host
+      // so cold tarball creation never blocks startDshHost's readiness timer on the shared event loop.
+      ensureOfflineRuntimeTarball({ cacheDir: CACHE_DIR, profile: options.profile })
       const preExistingSnapshot = await listCubeSandboxes({
         apiUrl: e2bConfig.apiUrl,
         apiKey: e2bConfig.apiKey,

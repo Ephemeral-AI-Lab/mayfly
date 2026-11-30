@@ -518,7 +518,7 @@ export function stageOfflineControlRuntime({
  * offline `.tar.gz` cached under `cacheDir`. Never includes `.credentials.yaml`
  * and never mutates `ROOT/node_modules`.
  */
-function ensureOfflineRuntimeTarball({ cacheDir, profile, dshHome }) {
+export function ensureOfflineRuntimeTarball({ cacheDir = CACHE_DIR, profile = DEFAULT_PROFILE, dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh') } = {}) {
   mkdirSync(cacheDir, { recursive: true })
   const fingerprint = computeRuntimeFingerprint(ROOT)
   const localPatchPath = join(dshHome, 'profiles', profile, 'cordis.patch.yml')
