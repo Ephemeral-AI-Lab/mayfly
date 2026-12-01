@@ -926,7 +926,15 @@ export class E2bCompatibleDriver implements SandboxDriver {
         const rawBytes = typeof data === 'string'
           ? Buffer.from(data, 'utf8')
           : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-        await this.#sendStdinChunks(instance, pid, rawBytes, request.user, signal)
+        try {
+          await this.#sendStdinChunks(instance, pid, rawBytes, request.user, signal)
+        } catch (err) {
+          if (err instanceof SandboxDriverError && err.statusCode === 404) {
+            isAlive = false
+            streamController.abort()
+          }
+          throw err
+        }
       }),
       closeStdin: signal => enqueueWrite(async () => {
         if (!isAlive) return

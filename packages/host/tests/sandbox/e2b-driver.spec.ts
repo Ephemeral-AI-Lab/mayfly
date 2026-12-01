@@ -746,6 +746,11 @@ describe('E2bCompatibleDriver', () => {
         if (url.pathname === '/process.Process/SendInput') {
           const b64 = ((body.input as Record<string, unknown> | undefined)?.stdin as string | undefined) ?? ''
           const text = Buffer.from(b64, 'base64').toString('utf8')
+          if (text === 'trigger-404\n') {
+            res.writeHead(404, { 'Content-Type': 'application/json' })
+            res.end('{"error":"not found"}')
+            return
+          }
           receivedInputs.push(text)
           streamRes?.write(Buffer.from(encodeConnectJsonFrame({
             event: {
@@ -831,5 +836,15 @@ describe('E2bCompatibleDriver', () => {
 
     await sess.kill()
     expect(killSignalCount).toBe(1)
+
+    // SendInput HTTP 404 immediately marks session dead and aborts a hung ConnectRPC stream
+    const sess404 = await liveDriver.startSession(instance, { command: 'exec node worker.mjs' })
+    expect(sess404.alive).toBe(true)
+    await expect(sess404.writeStdin('trigger-404\n')).rejects.toMatchObject({
+      code: 'SANDBOX_NOT_FOUND',
+      statusCode: 404,
+    })
+    await sess404.closed
+    expect(sess404.alive).toBe(false)
   })
 })

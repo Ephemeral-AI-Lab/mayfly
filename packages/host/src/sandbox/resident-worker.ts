@@ -31,6 +31,16 @@ const IDEMPOTENT_WORKER_ACTIONS = new Set([
   'fileHashBatch',
 ])
 
+const IDEMPOTENT_WORKSPACE_FILE_OPS = new Set([
+  'stat',
+  'read',
+  'batchRead',
+  'batchHash',
+])
+
+const TRANSIENT_GATEWAY_HTTP_RE = /\bHTTP (?:502|503|504)\b/u
+const DEFAULT_STARTUP_RETRY_DELAY_MS = 150
+
 function posixSingleQuote(value: string): string {
   return `'${value.replace(/'/gu, "'\\''")}'`
 }
@@ -1262,6 +1272,7 @@ class WorkerTimeoutError extends Error {
 }
 
 interface PendingRpcEntry {
+  readonly session: SandboxProcessSession
   readonly resolve: (envelope: ResidentRpcEnvelope) => void
   readonly reject: (err: unknown) => void
   readonly cleanup: () => void
@@ -1271,6 +1282,26 @@ interface PendingRpcEntry {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isIdempotentWorkerRequest(action: string, params: Record<string, unknown>): boolean {
+  if (IDEMPOTENT_WORKER_ACTIONS.has(action)) return true
+  if (action === 'workspaceFileOp' && isRecord(params['opPayload'])) {
+    const op = params['opPayload']['op']
+    return typeof op === 'string' && IDEMPOTENT_WORKSPACE_FILE_OPS.has(op)
+  }
+  return false
+}
+
+function isTransientGatewayStartupError(err: unknown): boolean {
+  if (isRecord(err)) {
+    const statusCode = err['statusCode']
+    if (statusCode === 502 || statusCode === 503 || statusCode === 504) {
+      return true
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err)
+  return TRANSIENT_GATEWAY_HTTP_RE.test(msg)
 }
 
 function ignoreError(): void {}
@@ -1286,20 +1317,22 @@ export class LayerFsResidentClient {
   readonly #env: Readonly<Record<string, string>>
   readonly #startupTimeoutMs: number
   readonly #closeGraceMs: number
+  readonly #startupRetryDelayMs: number
 
   #session: SandboxProcessSession | null = null
   #boundInstanceId: string | null = null
   #bootFlight: Promise<SandboxProcessSession> | null = null
   #nextId = 1
-  #stdoutBuffer = ''
   readonly #pending = new Map<number, PendingRpcEntry>()
+  readonly #closingSessions = new WeakMap<SandboxProcessSession, Promise<void>>()
 
-  constructor(options: LayerFsResidentClientOptions) {
+  constructor(options: LayerFsResidentClientOptions & { readonly startupRetryDelayMs?: number }) {
     this.#startSession = options.startSession
     this.#sdkPath = options.sdkPath
     this.#env = options.env
     this.#startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_WORKER_STARTUP_TIMEOUT_MS
     this.#closeGraceMs = options.closeGraceMs ?? DEFAULT_WORKER_CLOSE_GRACE_MS
+    this.#startupRetryDelayMs = options.startupRetryDelayMs ?? DEFAULT_STARTUP_RETRY_DELAY_MS
   }
 
   /** Whether an active resident worker process session is currently connected. */
@@ -1323,30 +1356,50 @@ export class LayerFsResidentClient {
   async close(): Promise<void> {
     this.#bootFlight = null
     const session = this.#session
-    this.#session = null
-    this.#boundInstanceId = null
-    this.#failPending(new WorkerDisconnectedError('LayerFS resident session closed'))
-    if (session === null) return
-
-    try {
-      if (session.alive) {
-        await session.closeStdin()
-      }
-      let timer!: ReturnType<typeof setTimeout>
-      const exitedInTime = await Promise.race([
-        session.closed.then(() => true),
-        new Promise<boolean>(resolve => {
-          timer = setTimeout(() => resolve(false), this.#closeGraceMs)
-          timer.unref?.()
-        }),
-      ])
-      clearTimeout(timer)
-      if (!exitedInTime) {
-        await session.kill()
-      }
-    } catch {
-      await session.kill().catch(ignoreError)
+    if (session === null) {
+      this.#boundInstanceId = null
+      this.#failPendingForSession(null, new WorkerDisconnectedError('LayerFS resident session closed'))
+      return
     }
+    await this.#closeSession(session)
+  }
+
+  async #closeSession(session: SandboxProcessSession): Promise<void> {
+    if (this.#session === session) {
+      this.#session = null
+      this.#boundInstanceId = null
+    }
+    this.#failPendingForSession(session, new WorkerDisconnectedError('LayerFS resident session closed'))
+
+    const existing = this.#closingSessions.get(session)
+    if (existing !== undefined) {
+      return existing
+    }
+
+    const closeTask = (async () => {
+      try {
+        if (session.alive) {
+          await session.closeStdin()
+        }
+        let timer!: ReturnType<typeof setTimeout>
+        const exitedInTime = await Promise.race([
+          session.closed.then(() => true),
+          new Promise<boolean>(resolve => {
+            timer = setTimeout(() => resolve(false), this.#closeGraceMs)
+            timer.unref?.()
+          }),
+        ])
+        clearTimeout(timer)
+        if (!exitedInTime) {
+          await session.kill()
+        }
+      } catch {
+        await session.kill().catch(ignoreError)
+      }
+    })()
+
+    this.#closingSessions.set(session, closeTask)
+    return closeTask
   }
 
   async #requestWithRetry(
@@ -1367,6 +1420,7 @@ export class LayerFsResidentClient {
 
     const id = this.#nextId++
     let writeSucceeded = false
+    const idempotent = isIdempotentWorkerRequest(action, params)
 
     try {
       const envelope = await new Promise<ResidentRpcEnvelope>((resolve, reject) => {
@@ -1420,6 +1474,7 @@ export class LayerFsResidentClient {
         }
 
         this.#pending.set(id, {
+          session,
           resolve: env => settle(() => resolve(env)),
           reject: err => settle(() => reject(err)),
           cleanup,
@@ -1446,16 +1501,16 @@ export class LayerFsResidentClient {
       }
       if (err instanceof WorkerTimeoutError) {
         if (action !== 'workspaceExec' && action !== 'workspaceFileOp') {
-          await this.close()
-          if (allowRespawn && IDEMPOTENT_WORKER_ACTIONS.has(action)) {
+          await this.#closeSession(session)
+          if (allowRespawn && idempotent) {
             return this.#requestWithRetry(action, params, options, false)
           }
         }
         return { timedOut: true }
       }
-      const canRetry = allowRespawn && (!writeSucceeded || IDEMPOTENT_WORKER_ACTIONS.has(action))
+      const canRetry = allowRespawn && (!writeSucceeded || idempotent)
       if (canRetry) {
-        await this.close()
+        await this.#closeSession(session)
         return this.#requestWithRetry(action, params, options, false)
       }
       throw err
@@ -1468,8 +1523,9 @@ export class LayerFsResidentClient {
       instance !== undefined
       && this.#boundInstanceId !== null
       && this.#boundInstanceId !== instance.id
+      && this.#session !== null
     ) {
-      await this.close()
+      await this.#closeSession(this.#session)
     }
 
     if (this.#session !== null && this.#session.alive) {
@@ -1505,7 +1561,26 @@ export class LayerFsResidentClient {
   }
 
   async #spawnWorkerSession(instance?: SandboxInstance): Promise<SandboxProcessSession> {
-    this.#stdoutBuffer = ''
+    let lastErr: unknown
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await this.#spawnWorkerSessionOnce(instance)
+      } catch (err) {
+        lastErr = err
+        if (attempt > 0 || !isTransientGatewayStartupError(err)) {
+          throw err
+        }
+        await new Promise<void>(resolve => {
+          const t = setTimeout(resolve, this.#startupRetryDelayMs)
+          t.unref?.()
+        })
+      }
+    }
+    throw lastErr
+  }
+
+  async #spawnWorkerSessionOnce(instance?: SandboxInstance): Promise<SandboxProcessSession> {
+    let stdoutBuffer = ''
     let resolveReady!: () => void
     let rejectReady!: (err: unknown) => void
     let readySettled = false
@@ -1525,6 +1600,7 @@ export class LayerFsResidentClient {
     }, this.#startupTimeoutMs)
     timer.unref?.()
 
+    let sessionRef: SandboxProcessSession | null = null
     let session: SandboxProcessSession
     try {
       session = await this.#startSession(
@@ -1533,7 +1609,7 @@ export class LayerFsResidentClient {
           env: this.#env,
           signal: startupController.signal,
           onStdout: chunk => {
-            this.#handleStdoutChunk(chunk, {
+            stdoutBuffer = this.#handleStdoutChunk(sessionRef, stdoutBuffer, chunk, {
               isReady: () => readySettled,
               onReady: () => {
                 readySettled = true
@@ -1553,6 +1629,7 @@ export class LayerFsResidentClient {
         },
         instance,
       )
+      sessionRef = session
     } catch (err) {
       clearTimeout(timer)
       throw err
@@ -1569,7 +1646,7 @@ export class LayerFsResidentClient {
         clearTimeout(timer)
         rejectReady(new WorkerDisconnectedError(`LayerFS resident worker exited during startup${suffix}`))
       }
-      this.#failPending(new WorkerDisconnectedError(`LayerFS resident worker disconnected${suffix}`))
+      this.#failPendingForSession(session, new WorkerDisconnectedError(`LayerFS resident worker disconnected${suffix}`))
     })
 
     try {
@@ -1585,18 +1662,20 @@ export class LayerFsResidentClient {
   }
 
   #handleStdoutChunk(
+    session: SandboxProcessSession | null,
+    currentBuffer: string,
     chunk: string,
     boot: {
       readonly isReady: () => boolean
       readonly onReady: () => void
       readonly onBootError: (message: string) => void
     },
-  ): void {
-    this.#stdoutBuffer += chunk
+  ): string {
+    let buf = currentBuffer + chunk
     let nl: number
-    while ((nl = this.#stdoutBuffer.indexOf('\n')) !== -1) {
-      const rawLine = this.#stdoutBuffer.slice(0, nl).replace(/\r$/u, '')
-      this.#stdoutBuffer = this.#stdoutBuffer.slice(nl + 1)
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const rawLine = buf.slice(0, nl).replace(/\r$/u, '')
+      buf = buf.slice(nl + 1)
       if (!rawLine.startsWith(LAYERFS_WORKER_SENTINEL)) continue
       const jsonText = rawLine.slice(LAYERFS_WORKER_SENTINEL.length)
       let parsed: unknown
@@ -1621,7 +1700,7 @@ export class LayerFsResidentClient {
       const id = parsed['id']
       if (typeof id !== 'number') continue
       const entry = this.#pending.get(id)
-      if (entry === undefined) continue
+      if (entry === undefined || (session !== null && entry.session !== session)) continue
 
       if (typeof parsed['stream'] === 'string' && typeof parsed['chunk'] === 'string') {
         if (parsed['stream'] === 'stdout') entry.onStdout?.(parsed['chunk'])
@@ -1638,12 +1717,13 @@ export class LayerFsResidentClient {
         })
       }
     }
+    return buf
   }
 
-  #failPending(err: unknown): void {
-    const entries = [...this.#pending.values()]
-    this.#pending.clear()
-    for (const entry of entries) {
+  #failPendingForSession(session: SandboxProcessSession | null, err: unknown): void {
+    for (const [id, entry] of [...this.#pending.entries()]) {
+      if (session !== null && entry.session !== session) continue
+      this.#pending.delete(id)
       entry.cleanup()
       entry.reject(err)
     }

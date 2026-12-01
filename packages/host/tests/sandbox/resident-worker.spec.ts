@@ -643,5 +643,134 @@ describe('LayerFsResidentClient & real UDS ws-helper integration', () => {
     const mutTimedOut = await cCtrlTimeout.request('workspaceCommit', {}, { timeoutMs: 35 })
     expect(mutTimedOut).toEqual({ timedOut: true })
     expect(cCtrlTimeout.isConnected).toBe(false)
+    await cCtrlTimeout.close()
+  })
+
+  it('prevents staggered stale-session failures from killing respawned session #2, retries read-only workspaceFileOp, and rides over transient 502/504 boot errors', async () => {
+    let sessionSeq = 0
+    let failGatewayBootOnce = true
+    let failGatewayMsgBootOnce = false
+    let dropReadMidFlightOnce = false
+    let dropMutatingFileOpMidFlightOnce = false
+    const killedPids: number[] = []
+    let resolveStaleSession1Closed!: () => void
+
+    const client = new LayerFsResidentClient({
+      startupRetryDelayMs: 10,
+      closeGraceMs: 25,
+      sdkPath: '/ok',
+      env: {},
+      startSession: async req => {
+        if (failGatewayBootOnce) {
+          failGatewayBootOnce = false
+          throw Object.assign(new Error('gateway bad'), { statusCode: 502 })
+        }
+        if (failGatewayMsgBootOnce) {
+          failGatewayMsgBootOnce = false
+          throw new Error('envd session HTTP 504: Gateway Time-out')
+        }
+        sessionSeq += 1
+        const mySeq = sessionSeq
+        const pid = 2000 + mySeq
+        let alive = true
+        let resolveClosed!: () => void
+        const closed = new Promise<void>(r => { resolveClosed = r })
+        if (mySeq === 1) {
+          resolveStaleSession1Closed = () => {
+            alive = false
+            resolveClosed()
+          }
+        }
+        req.onStdout?.(`${LAYERFS_WORKER_SENTINEL}${JSON.stringify({ ready: true })}\n`)
+        let writeCountOnSession1 = 0
+        return {
+          pid,
+          get alive() { return alive },
+          closed,
+          writeStdin: async data => {
+            const parsed = JSON.parse(String(data)) as { id: number, action?: string, params?: Record<string, unknown>, cancel?: boolean }
+            if (parsed.cancel) return
+            if (mySeq === 1) {
+              writeCountOnSession1 += 1
+              if (writeCountOnSession1 === 1) {
+                req.onStdout?.(`${LAYERFS_WORKER_SENTINEL}${JSON.stringify({ id: parsed.id, ok: true, result: { boot: 1 } })}\n`)
+                return
+              }
+              // Staggered pre-delivery failures on stale session #1: call #2 fails at 5ms, #3 at 25ms, #4 at 45ms!
+              await sleep((writeCountOnSession1 - 1) * 15)
+              throw new Error('envd session HTTP 404: {"error":"not found"}')
+            }
+            if (dropReadMidFlightOnce && parsed.action === 'workspaceFileOp') {
+              dropReadMidFlightOnce = false
+              alive = false
+              resolveClosed()
+              return
+            }
+            if (dropMutatingFileOpMidFlightOnce && parsed.action === 'workspaceFileOp') {
+              dropMutatingFileOpMidFlightOnce = false
+              alive = false
+              resolveClosed()
+              return
+            }
+            if (mySeq === 2 && resolveStaleSession1Closed !== undefined) {
+              // Trigger late close notification of session #1 WHILE session #2 has in-flight requests!
+              const finishOld = resolveStaleSession1Closed
+              resolveStaleSession1Closed = undefined as never
+              finishOld()
+              await sleep(10)
+            }
+            req.onStdout?.(`${LAYERFS_WORKER_SENTINEL}${JSON.stringify({ id: parsed.id, ok: true, result: { servedBy: mySeq } })}\n`)
+          },
+          closeStdin: async () => {
+            if (mySeq !== 1) {
+              alive = false
+              resolveClosed()
+            }
+          },
+          kill: async () => {
+            killedPids.push(pid)
+            alive = false
+            resolveClosed()
+          },
+        }
+      },
+    })
+
+    // Initial request boots session #1 (riding over transient statusCode=502!)
+    const warm = await client.request('branchList', {})
+    expect(warm.envelope?.result).toEqual({ boot: 1 })
+    expect(sessionSeq).toBe(1)
+
+    // Now fire 3 staggered concurrent calls onto broken session #1 while session #2 also hits one transient HTTP 504 message on respawn!
+    failGatewayMsgBootOnce = true
+    const [rExec, rRead, rStat] = await Promise.all([
+      client.request('workspaceExec', { workspaceKey: 'main:ws-root', shellCommand: 'echo ok' }),
+      client.request('workspaceFileOp', { workspaceKey: 'main:ws-root', opPayload: { op: 'read', filePath: '/a' } }),
+      client.request('workspaceFileOp', { workspaceKey: 'main:ws-root', opPayload: { op: 'stat', filePath: '/a' } }),
+    ])
+    expect(rExec.envelope?.result).toEqual({ servedBy: 2 })
+    expect(rRead.envelope?.result).toEqual({ servedBy: 2 })
+    expect(rStat.envelope?.result).toEqual({ servedBy: 2 })
+    // Session #2 (pid 2002) was NEVER killed by late catch handlers from session #1!
+    expect(killedPids).not.toContain(2002)
+
+    // Mid-flight stream drop on read-only workspaceFileOp (`read`) transparently respawns session #3 and succeeds!
+    dropReadMidFlightOnce = true
+    const rReadRetry = await client.request('workspaceFileOp', {
+      workspaceKey: 'main:ws-root',
+      opPayload: { op: 'read', filePath: '/b' },
+    })
+    expect(rReadRetry.envelope?.result).toEqual({ servedBy: 3 })
+
+    // Mid-flight stream drop on mutating workspaceFileOp (`writeAtomic`) does NOT double-execute!
+    dropMutatingFileOpMidFlightOnce = true
+    await expect(
+      client.request('workspaceFileOp', {
+        workspaceKey: 'main:ws-root',
+        opPayload: { op: 'writeAtomic', filePath: '/b', content: 'x' },
+      }),
+    ).rejects.toThrow(/disconnected/iu)
+
+    await client.close()
   })
 })
