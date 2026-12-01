@@ -3601,8 +3601,10 @@ export class MayflySandboxService extends Service {
         const lease = entry.leaseManager.acquireLease('tool')
         try {
           await this.commitReferencedWorkspaces(entry, binding, [trimmedSource, trimmedTarget], 'mayfly: pre-merge checkpoint', signal)
+          const inPlaceCurrentBranch = trimmedInto !== undefined && trimmedInto === entry.currentBranch
           const outcome = await entry.bridge.branchMerge(trimmedSource, trimmedTarget, {
             ...(trimmedInto === undefined ? {} : { into: trimmedInto }),
+            ...(inPlaceCurrentBranch ? { intoWorkspaceKey: entry.workspaceKey } : {}),
             signal,
           })
           if (outcome.status === 'merged') {
@@ -3610,26 +3612,6 @@ export class MayflySandboxService extends Service {
             const nextMainHead = outcome.mainHead !== undefined ? outcome.mainHead : entry.knownMainHead
             if (outcome.mainHead !== undefined) {
               entry.knownMainHead = outcome.mainHead
-            }
-            if (
-              trimmedInto === entry.currentBranch
-              && typeof outcome.branch === 'string'
-              && outcome.branch !== ''
-              && outcome.branch !== trimmedInto
-            ) {
-              const mergedTempBranch = outcome.branch
-              await this.switchMainWorkspaceBranch(entry, mergedTempBranch, signal)
-              await entry.bridge.branchDelete(trimmedInto, signal)
-              await entry.bridge.branchFork(trimmedInto, mergedTempBranch, signal)
-              await this.switchMainWorkspaceBranch(entry, trimmedInto, signal)
-              await entry.bridge.branchDelete(mergedTempBranch, signal).catch(ignoreRejection)
-              return {
-                ...outcome,
-                branch: trimmedInto,
-                mainHead: nextMainHead,
-                checkedOut: true,
-                currentBranch: entry.currentBranch,
-              }
             }
             const shouldAutoCheckout = trimmedTarget === entry.currentBranch
               && typeof outcome.branch === 'string'
@@ -3641,7 +3623,7 @@ export class MayflySandboxService extends Service {
             return {
               ...outcome,
               mainHead: nextMainHead,
-              checkedOut: shouldAutoCheckout,
+              checkedOut: (inPlaceCurrentBranch && outcome.branch === entry.currentBranch) || shouldAutoCheckout,
               currentBranch: entry.currentBranch,
             }
           }

@@ -275,6 +275,7 @@ export interface LayerFsBatchHashResult {
 /** Options for merging two LayerFS branches. */
 export interface LayerFsBranchMergeOptions {
   readonly into?: string
+  readonly intoWorkspaceKey?: string
   readonly signal?: AbortSignal
 }
 
@@ -804,13 +805,22 @@ export class LayerFsBridge {
   ): Promise<LayerFsMergeOutcome> {
     const isSignal = optionsOrSignal instanceof AbortSignal
     const signal = isSignal ? optionsOrSignal : optionsOrSignal?.signal
-    const requestedInto = isSignal ? undefined : optionsOrSignal?.into
-    const into = (requestedInto !== undefined && requestedInto !== source && requestedInto !== target)
+    const rawInto = isSignal ? undefined : optionsOrSignal?.into?.trim()
+    const requestedInto = rawInto !== undefined && rawInto !== '' ? rawInto : undefined
+    const intoWorkspaceKey = isSignal ? undefined : optionsOrSignal?.intoWorkspaceKey
+    const into = requestedInto !== undefined
       ? requestedInto
       : `merge-${sanitizeBranchToken(source)}-${sanitizeBranchToken(target)}-${Date.now().toString(36)}`
     const envelope = await this.invokeRpcRaw(
       'branchMerge',
-      { projectRef: this.projectRef, sandboxName: this.sandboxName, into, source, target },
+      {
+        projectRef: this.projectRef,
+        sandboxName: this.sandboxName,
+        into,
+        source,
+        target,
+        ...(intoWorkspaceKey === undefined ? {} : { intoWorkspaceKey }),
+      },
       optionalSignal(signal),
     )
     if (!envelope.ok) {

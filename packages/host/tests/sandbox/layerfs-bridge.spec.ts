@@ -666,9 +666,14 @@ describe('LayerFsBridge', () => {
         'import { dirname, join } from "node:path";',
         `const wsRoot = ${JSON.stringify(wsRoot)};`,
         `const binB64 = ${JSON.stringify(binPayload.toString('base64'))};`,
-        'const deletedBranches = [];',
+        'const knownBranches = new Set(["main", "work", "existing-work"]);',
         'const wsBranchMap = new Map();',
-        'const branchFiles = new Map([["main:/logo.png", Buffer.from(binB64, "base64")], ["main:/readme.txt", Buffer.from("hello\\r\\nworld\\r\\n", "utf8")]]);',
+        'const branchFiles = new Map([',
+        '  ["main:/logo.png", Buffer.from(binB64, "base64")],',
+        '  ["main:/readme.txt", Buffer.from("hello\\r\\nworld\\r\\n", "utf8")],',
+        '  ["work:/readme.txt", Buffer.from("hello\\r\\nworld\\r\\n", "utf8")],',
+        '  ["existing-work:/obsolete.txt", Buffer.from("stale\\n", "utf8")],',
+        ']);',
         'export default {',
         '  async close() {},',
         '  store: { async create() {} },',
@@ -677,22 +682,45 @@ describe('LayerFsBridge', () => {
         '  branch: {',
         '    async fork(_ref, name, from) {',
         '      if (!/^[a-z0-9][a-z0-9-]*$/u.test(name)) { const e = new Error("`" + name + "` is not a valid name"); e.code = "InvalidInput"; throw e; }',
+        '      if (knownBranches.has(name)) { const e = new Error("Branch " + name + " already exists"); e.code = "Exists"; throw e; }',
+        '      knownBranches.add(name);',
         '      for (const [k, v] of [...branchFiles.entries()]) {',
         '        if (k.startsWith(from + ":")) branchFiles.set(name + ":" + k.slice(from.length + 1), Buffer.from(v));',
         '      }',
         '      return { name, head: "c-" + name, base: from };',
         '    },',
-        '    async delete(_ref, name) { deletedBranches.push(name); },',
         '    async list() {',
         '      return { items: [{ name: "main", head: "layer-7", isMain: true }, { name: "mf-ro-leak", head: "x" }, { name: "work", head: "c-work" }], has_more: false };',
         '    },',
+        '    async diff(_ref, from, to) {',
+        '      const a = new Map(); const b = new Map();',
+        '      for (const [k, v] of branchFiles.entries()) {',
+        '        if (k.startsWith(from + ":")) a.set(k.slice(from.length + 1), v);',
+        '        if (k.startsWith(to + ":")) b.set(k.slice(to.length + 1), v);',
+        '      }',
+        '      const items = [];',
+        '      for (const p of new Set([...a.keys(), ...b.keys()])) {',
+        '        const av = a.get(p); const bv = b.get(p);',
+        '        if (!av && bv) items.push({ path: p, kind: "added" });',
+        '        else if (av && !bv) items.push({ path: p, kind: "removed" });',
+        '        else if (av && bv && Buffer.compare(av, bv) !== 0) items.push({ path: p, kind: "modified" });',
+        '      }',
+        '      return { items, has_more: false };',
+        '    },',
         '    async merge(_ref, into, src, tgt) {',
-        '      if (into === "existing-work") { const e = new Error("Branch existing-work already exists"); e.code = "Exists"; throw e; }',
+        '      if (knownBranches.has(into)) { const e = new Error("Branch " + into + " already exists"); e.code = "Exists"; throw e; }',
         '      const hasStalePyc = [...branchFiles.keys()].some(k => (k.startsWith(src + ":") || k.startsWith(tgt + ":")) && k.endsWith(".pyc"));',
         '      if (hasStalePyc) {',
         '        const e = new Error("merge conflict"); e.code = "Conflict";',
         '        e.detail = { conflicts: [{ path: "src/pkg/__pycache__/fields.cpython-311.pyc", kind: "binary" }] };',
         '        throw e;',
+        '      }',
+        '      knownBranches.add(into);',
+        '      for (const [k, v] of [...branchFiles.entries()]) {',
+        '        if (k.startsWith(tgt + ":")) branchFiles.set(into + ":" + k.slice(tgt.length + 1), Buffer.from(v));',
+        '      }',
+        '      for (const [k, v] of [...branchFiles.entries()]) {',
+        '        if (k.startsWith(src + ":")) branchFiles.set(into + ":" + k.slice(src.length + 1), Buffer.from(v));',
         '      }',
         '      return { branch: into, head: "c-m", summary: "ok" };',
         '    },',
@@ -807,11 +835,26 @@ describe('LayerFsBridge', () => {
       expect(listed.mainHead).toBe('layer-7')
       expect(listed.branches.map(b => b.name)).toEqual(['main', 'work'])
 
-      // branchMerge and branchPublish (published & head_moved) populate mainHead, update existing `into` branches, and strip `.pyc` cache conflicts
+      // branchDelete resolves safely even when LayerFS 2.0 SDK exposes neither branch.delete nor branch.rm
+      await expect(boundBridge.branchDelete('work')).resolves.toBeUndefined()
+
+      // branchMerge and branchPublish (published & head_moved) populate mainHead, update existing `into` branches (both unmounted & mounted!), and strip `.pyc` cache conflicts
+      await boundBridge.branchFork('sub-schema', 'work')
+      await boundBridge.fileWrite({ branch: 'sub-schema' }, '/src/schema.py', 'class Schema:\n  pass\n')
       const merged = await boundBridge.branchMerge('work', 'main', { into: 'm-1' })
       expect(merged).toMatchObject({ status: 'merged', mainHead: 'layer-7' })
-      const mergedExistingInto = await boundBridge.branchMerge('work', 'main', { into: 'existing-work' })
-      expect(mergedExistingInto).toMatchObject({ status: 'merged', branch: 'existing-work', mainHead: 'layer-7' })
+      const mergedExistingInto = await boundBridge.branchMerge('sub-schema', 'main', { into: 'existing-work' })
+      expect(mergedExistingInto).toMatchObject({ status: 'merged', branch: 'existing-work', commitId: 'c-binw', mainHead: 'layer-7' })
+
+      // In-place merge onto currently mounted `into === target === "work"` updates the live mounted directory directly!
+      const liveWorkWs = await boundBridge.workspaceMount('work', 'ws-live-work')
+      const mergedMountedWork = await boundBridge.branchMerge('sub-schema', 'work', {
+        into: 'work',
+        intoWorkspaceKey: liveWorkWs.workspaceKey,
+      })
+      expect(mergedMountedWork).toMatchObject({ status: 'merged', branch: 'work', commitId: 'c-binw', mainHead: 'layer-7' })
+      expect(existsSync(join(liveWorkWs.mountPath, 'src', 'schema.py'))).toBe(true)
+      await boundBridge.workspaceUnmount(liveWorkWs.workspaceKey)
 
       // Stale `.pyc` committed directly to a branch is auto-stripped on Conflict during branchMerge!
       await boundBridge.fileWrite({ branch: 'work' }, '/src/pkg/__pycache__/fields.cpython-311.pyc', 'pyc-bytes')
