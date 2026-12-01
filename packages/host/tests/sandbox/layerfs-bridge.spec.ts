@@ -647,7 +647,7 @@ describe('LayerFsBridge', () => {
 
   it('supports resident worker sessions, withInstance sharing, binary branch fallback, batch read/hash, atomic ops, and mainHead cursors', async () => {
     const { execFileSync, spawn } = await import('node:child_process')
-    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+    const { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
 
@@ -667,6 +667,7 @@ describe('LayerFsBridge', () => {
         `const wsRoot = ${JSON.stringify(wsRoot)};`,
         `const binB64 = ${JSON.stringify(binPayload.toString('base64'))};`,
         'const deletedBranches = [];',
+        'const wsBranchMap = new Map();',
         'const branchFiles = new Map([["main:/logo.png", Buffer.from(binB64, "base64")], ["main:/readme.txt", Buffer.from("hello\\r\\nworld\\r\\n", "utf8")]]);',
         'export default {',
         '  async close() {},',
@@ -685,7 +686,16 @@ describe('LayerFsBridge', () => {
         '    async list() {',
         '      return { items: [{ name: "main", head: "layer-7", isMain: true }, { name: "mf-ro-leak", head: "x" }, { name: "work", head: "c-work" }], has_more: false };',
         '    },',
-        '    async merge(_ref, into) { return { branch: into, head: "c-m", summary: "ok" }; },',
+        '    async merge(_ref, into, src, tgt) {',
+        '      if (into === "existing-work") { const e = new Error("Branch existing-work already exists"); e.code = "Exists"; throw e; }',
+        '      const hasStalePyc = [...branchFiles.keys()].some(k => (k.startsWith(src + ":") || k.startsWith(tgt + ":")) && k.endsWith(".pyc"));',
+        '      if (hasStalePyc) {',
+        '        const e = new Error("merge conflict"); e.code = "Conflict";',
+        '        e.detail = { conflicts: [{ path: "src/pkg/__pycache__/fields.cpython-311.pyc", kind: "binary" }] };',
+        '        throw e;',
+        '      }',
+        '      return { branch: into, head: "c-m", summary: "ok" };',
+        '    },',
         '    async publish(_ref, br, opts) {',
         '      if (opts?.expected_base === "old") { const e = new Error("stale"); e.code = "HeadMoved"; throw e; }',
         '      return { published_layer: { id: "layer-8", source_commit: "c-" + br } };',
@@ -694,6 +704,7 @@ describe('LayerFsBridge', () => {
         '  workspace: {',
         '    async mount(sbx, branch, opts) {',
         '      const p = join(wsRoot, opts.name); mkdirSync(p, { recursive: true });',
+        '      wsBranchMap.set(`${sbx}:${opts.name}`, branch);',
         '      for (const [k, v] of branchFiles.entries()) {',
         '        if (!k.startsWith(branch + ":")) continue;',
         '        const rel = k.slice(branch.length + 1).replace(/^\\/+/, "");',
@@ -705,6 +716,10 @@ describe('LayerFsBridge', () => {
         '    async unmount() { return {}; },',
         '    async commit(wsKey) {',
         '      const wsName = wsKey.split(":")[1]; const p = join(wsRoot, wsName);',
+        '      const branch = wsBranchMap.get(wsKey);',
+        '      if (branch) {',
+        '        for (const k of [...branchFiles.keys()]) { if (k.startsWith(branch + ":") && k.endsWith(".pyc")) branchFiles.delete(k); }',
+        '      }',
         '      if (existsSync(join(p, "bin-out.dat"))) branchFiles.set("work:/bin-out.dat", readFileSync(join(p, "bin-out.dat")));',
         '      return { commit: { id: "c-binw" } };',
         '    },',
@@ -792,9 +807,38 @@ describe('LayerFsBridge', () => {
       expect(listed.mainHead).toBe('layer-7')
       expect(listed.branches.map(b => b.name)).toEqual(['main', 'work'])
 
-      // branchMerge and branchPublish (published & head_moved) populate mainHead
+      // branchMerge and branchPublish (published & head_moved) populate mainHead, update existing `into` branches, and strip `.pyc` cache conflicts
       const merged = await boundBridge.branchMerge('work', 'main', { into: 'm-1' })
       expect(merged).toMatchObject({ status: 'merged', mainHead: 'layer-7' })
+      const mergedExistingInto = await boundBridge.branchMerge('work', 'main', { into: 'existing-work' })
+      expect(mergedExistingInto).toMatchObject({ status: 'merged', branch: 'existing-work', mainHead: 'layer-7' })
+
+      // Stale `.pyc` committed directly to a branch is auto-stripped on Conflict during branchMerge!
+      await boundBridge.fileWrite({ branch: 'work' }, '/src/pkg/__pycache__/fields.cpython-311.pyc', 'pyc-bytes')
+      const mergedCacheHealed = await boundBridge.branchMerge('work', 'main', { into: 'm-clean' })
+      expect(mergedCacheHealed).toMatchObject({ status: 'merged', branch: 'm-clean', mainHead: 'layer-7' })
+
+      // workspaceCommit prunes __pycache__, .pytest_cache, .hypothesis, and standalone *.pyc while preserving real sources and node_modules!
+      const cacheWs = await boundBridge.workspaceMount('work', 'ws-cache')
+      mkdirSync(join(cacheWs.mountPath, 'src', '__pycache__'), { recursive: true })
+      mkdirSync(join(cacheWs.mountPath, '.pytest_cache', 'v'), { recursive: true })
+      mkdirSync(join(cacheWs.mountPath, '.hypothesis'), { recursive: true })
+      mkdirSync(join(cacheWs.mountPath, 'node_modules', 'dep'), { recursive: true })
+      writeFileSync(join(cacheWs.mountPath, 'src', 'fields.py'), 'x = 1\n')
+      writeFileSync(join(cacheWs.mountPath, 'src', '__pycache__', 'fields.cpython-311.pyc'), 'pyc')
+      writeFileSync(join(cacheWs.mountPath, '.pytest_cache', 'v', 'nodeids'), '[]')
+      writeFileSync(join(cacheWs.mountPath, '.hypothesis', 'db'), 'h')
+      writeFileSync(join(cacheWs.mountPath, 'stale.pyc'), 'pyc')
+      writeFileSync(join(cacheWs.mountPath, 'node_modules', 'dep', 'keep.pyc'), 'keep')
+      await boundBridge.workspaceCommit(cacheWs.workspaceKey, 'clean commit')
+      expect(existsSync(join(cacheWs.mountPath, 'src', '__pycache__'))).toBe(false)
+      expect(existsSync(join(cacheWs.mountPath, '.pytest_cache'))).toBe(false)
+      expect(existsSync(join(cacheWs.mountPath, '.hypothesis'))).toBe(false)
+      expect(existsSync(join(cacheWs.mountPath, 'stale.pyc'))).toBe(false)
+      expect(existsSync(join(cacheWs.mountPath, 'src', 'fields.py'))).toBe(true)
+      expect(existsSync(join(cacheWs.mountPath, 'node_modules', 'dep', 'keep.pyc'))).toBe(true)
+      await boundBridge.workspaceUnmount(cacheWs.workspaceKey)
+
       const pubOk = await boundBridge.branchPublish('work')
       expect(pubOk).toMatchObject({ status: 'published', layer: 'layer-8', mainHead: 'layer-8' })
       const pubMoved = await boundBridge.branchPublish('work', 'old')

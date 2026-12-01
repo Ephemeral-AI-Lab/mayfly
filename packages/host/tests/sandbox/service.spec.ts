@@ -3693,6 +3693,10 @@ describe('MayflySandboxService', () => {
             branchFiles.set(name, new Map(branchFiles.get(from) ?? []))
             return ok({ name, head: `c-${name}`, base: `c-${from}`, isMain: false, workspace: null })
           }
+          case 'branchDelete': {
+            branchFiles.delete(String(parsed.params['name']))
+            return ok({})
+          }
           case 'branchList':
             return ok({
               branches: [...branchFiles.keys()].map(name => ({
@@ -3878,6 +3882,12 @@ describe('MayflySandboxService', () => {
     expect(degradedDiff.patch).toBe('')
 
     // 5. Chained branch_merge without target/into auto-advances currentBranch across both subagents!
+    // Also reject merging `into` an actively mounted subagent branch.
+    await expect(registeredTools.get('branch_merge')!.execute(
+      { source: sub2Binding.branchName, into: sub1Binding.branchName },
+      makeToolRunContext(mainAgent),
+    )).rejects.toThrow(/mounted by an active subagent/u)
+
     const merge1 = await registeredTools.get('branch_merge')!.execute(
       { source: sub1Binding.branchName },
       makeToolRunContext(mainAgent),
@@ -3887,14 +3897,37 @@ describe('MayflySandboxService', () => {
     expect(entry.currentBranch).toBe(merge1.branch)
     expect(merge1.currentBranch).toBe(merge1.branch)
 
-    const merge2 = await registeredTools.get('branch_merge')!.execute(
-      { source: sub2Binding.branchName },
+    // Merging from an auto-advanced merge-* branch with explicit `into: "work"` updates "work" and auto-checks it out!
+    const mergeBackToWork = await registeredTools.get('branch_merge')!.execute(
+      { source: sub2Binding.branchName, into: 'work' },
       makeToolRunContext(mainAgent),
     ) as { status: string, branch: string, checkedOut: boolean, currentBranch: string }
-    expect(merge2.checkedOut).toBe(true)
-    expect(entry.currentBranch).toBe(merge2.branch)
-    expect(branchFiles.get(merge2.branch)?.has('src/new.py')).toBe(true)
-    expect(branchFiles.get(merge2.branch)?.has('src/w2.py')).toBe(true)
+    expect(mergeBackToWork).toMatchObject({
+      status: 'merged',
+      branch: 'work',
+      checkedOut: true,
+      currentBranch: 'work',
+    })
+    expect(entry.currentBranch).toBe('work')
+    expect(branchFiles.get('work')?.has('src/new.py')).toBe(true)
+    expect(branchFiles.get('work')?.has('src/w2.py')).toBe(true)
+
+    // Merging with `into: "work"` while ALREADY on "work" updates "work" in place and keeps currentBranch === "work"!
+    branchFiles.set('extra-feat', new Map([['src/extra.py', Buffer.from('z = 3\n', 'utf8')]]))
+    const mergeInPlaceOnWork = await registeredTools.get('branch_merge')!.execute(
+      { source: 'extra-feat', into: 'work' },
+      makeToolRunContext(mainAgent),
+    ) as { status: string, branch: string, checkedOut: boolean, currentBranch: string }
+    expect(mergeInPlaceOnWork).toMatchObject({
+      status: 'merged',
+      branch: 'work',
+      checkedOut: true,
+      currentBranch: 'work',
+    })
+    expect(entry.currentBranch).toBe('work')
+    expect(branchFiles.get('work')?.has('src/new.py')).toBe(true)
+    expect(branchFiles.get('work')?.has('src/w2.py')).toBe(true)
+    expect(branchFiles.get('work')?.has('src/extra.py')).toBe(true)
 
     // 6. handleAgentDisposed unmounts subagent workspace when running, and skips remote unmount when paused!
     rpcLog.length = 0
@@ -3980,6 +4013,10 @@ describe('MayflySandboxService', () => {
             const from = String(parsed.params['from'] ?? 'main')
             branchFiles.set(name, new Map(branchFiles.get(from) ?? []))
             return ok({ name, head: `c-${name}`, base: `c-${from}`, isMain: false, workspace: null })
+          }
+          case 'branchDelete': {
+            branchFiles.delete(String(parsed.params['name']))
+            return ok({})
           }
           case 'branchList':
             return ok({

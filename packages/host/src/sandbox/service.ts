@@ -3589,6 +3589,14 @@ export class MayflySandboxService extends Service {
           ? undefined
           : assertMutableBranch(rawInto, 'merge into')
         const entry = this.requireManagedSession(binding.sessionId)
+        if (
+          trimmedInto !== undefined
+          && entry.subagents.listBindings().some(sub => sub.branchName === trimmedInto)
+        ) {
+          throw new BranchPermissionError(
+            `Cannot merge into branch "${trimmedInto}" while it is mounted by an active subagent`,
+          )
+        }
         await this.drainPendingTurnEnds(entry)
         const lease = entry.leaseManager.acquireLease('tool')
         try {
@@ -3603,8 +3611,27 @@ export class MayflySandboxService extends Service {
             if (outcome.mainHead !== undefined) {
               entry.knownMainHead = outcome.mainHead
             }
-            const shouldAutoCheckout = trimmedInto === undefined
-              && trimmedTarget === entry.currentBranch
+            if (
+              trimmedInto === entry.currentBranch
+              && typeof outcome.branch === 'string'
+              && outcome.branch !== ''
+              && outcome.branch !== trimmedInto
+            ) {
+              const mergedTempBranch = outcome.branch
+              await this.switchMainWorkspaceBranch(entry, mergedTempBranch, signal)
+              await entry.bridge.branchDelete(trimmedInto, signal)
+              await entry.bridge.branchFork(trimmedInto, mergedTempBranch, signal)
+              await this.switchMainWorkspaceBranch(entry, trimmedInto, signal)
+              await entry.bridge.branchDelete(mergedTempBranch, signal).catch(ignoreRejection)
+              return {
+                ...outcome,
+                branch: trimmedInto,
+                mainHead: nextMainHead,
+                checkedOut: true,
+                currentBranch: entry.currentBranch,
+              }
+            }
+            const shouldAutoCheckout = trimmedTarget === entry.currentBranch
               && typeof outcome.branch === 'string'
               && outcome.branch !== ''
               && outcome.branch !== entry.currentBranch

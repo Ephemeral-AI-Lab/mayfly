@@ -345,7 +345,7 @@ export function registerSandboxBranchTools(
 
   const branchMergeTool = defineTool({
     name: 'branch_merge',
-    description: 'Merge two LayerFS branches and return either the merged commit ({ branch, commitId, head, mainHead, checkedOut, currentBranch }) or structured conflict details with bounded inline unified diff (patch) and resolutionHint. Omit "target" (or pass your currentBranch) without "into" to automatically advance your active workspace onto the merged branch. Note: "into" cannot target immutable "main" or "host-base". Main Agent only.',
+    description: 'Merge two LayerFS branches and return either the merged commit ({ branch, commitId, head, mainHead, checkedOut, currentBranch }) or structured conflict details with bounded inline unified diff (patch) and resolutionHint. Omit "target" (or pass your currentBranch) to merge into your active workspace and automatically check out the merged result (passing "into" with an existing mutable branch such as "work" updates that branch in place). Note: "into" cannot target immutable "main", "host-base", or an active subagent branch. Main Agent only.',
     parameters: {
       source: {
         type: 'string',
@@ -358,7 +358,7 @@ export function registerSandboxBranchTools(
       },
       into: {
         type: 'string',
-        description: 'Optional destination branch name (defaults to a fresh merge branch; cannot be "main" or "host-base").',
+        description: 'Optional destination branch name (omit to auto-advance, or pass a mutable branch such as "work" to update it in place; cannot be "main" or "host-base").',
       },
     },
     output: {

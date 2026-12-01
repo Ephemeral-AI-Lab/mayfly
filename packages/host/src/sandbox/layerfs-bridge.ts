@@ -810,7 +810,7 @@ export class LayerFsBridge {
       : `merge-${sanitizeBranchToken(source)}-${sanitizeBranchToken(target)}-${Date.now().toString(36)}`
     const envelope = await this.invokeRpcRaw(
       'branchMerge',
-      { projectRef: this.projectRef, into, source, target },
+      { projectRef: this.projectRef, sandboxName: this.sandboxName, into, source, target },
       optionalSignal(signal),
     )
     if (!envelope.ok) {
