@@ -15,7 +15,7 @@ const LABELS: Readonly<Record<string, string>> = {
   'mayfly.windowTurns': 'Transcript window (turns)',
   'mayfly.expandTurns': 'Ctrl+O range (turns)', 'mayfly.userFoldLines': 'User fold lines', 'mayfly.userFoldChars': 'User fold chars',
   'mayfly.editorCommand': 'External editor', 'mayfly.pasteImageBackend': 'Paste backend', 'mayfly.marketIndexUrl': 'Plugin market index',
-  'mayfly.glyphs': 'Glyphs', 'mayfly.monochrome': 'Monochrome', 'mayfly.reducedMotion': 'Reduced motion', 'mayfly.quietHints': 'Quiet hints', 'mayfly.viewHistory': 'View history', 'mayfly.startup': 'On start',
+  'mayfly.glyphs': 'Glyphs', 'mayfly.monochrome': 'Monochrome', 'mayfly.reducedMotion': 'Reduced motion', 'mayfly.quietHints': 'Quiet hints', 'mayfly.viewHistory': 'View history', 'mayfly.startup': 'On start', 'mayfly.mouse': 'Mouse',
   'shell.timeoutMs': 'Shell timeout (ms)', 'shell.maxTimeoutMs': 'Shell max timeout (ms)', 'shell.maxOutputBytes': 'Shell max output (bytes)',
   'shell.maxSpillBytes': 'Shell spill budget (bytes)', 'shell.graceMs': 'Shell grace (ms)',
   'agent-loop.maxParallelToolCalls': 'Max parallel tool calls', 'agent-default-model.reasoningEffort': 'Default reasoning effort',
@@ -43,6 +43,7 @@ const HELP: Readonly<Record<string, string>> = {
   'subagent-model-selection-settings.allowedModels': 'Exact provider and model routes new sessions may give to subagents.',
   'web.searchProvider': 'Auto lets the Host pick a registered provider for each search.',
   'web.fetchProvider': 'Auto lets the Host pick a registered provider for each fetch.',
+  'mayfly.mouse': 'Mouse wheel and click handling; Off disables terminal mouse capture so native selection works without Shift.',
 }
 
 /** Strings this module adds beyond the shared interaction catalog. */
@@ -66,6 +67,11 @@ const SETTINGS_MODEL_ZH = Object.freeze({
   'Model catalog unavailable': '模型目录不可用',
   'Choose at least one subagent model before turning on model selection': '开启模型选择前请至少选择一个子代理模型',
   'Settings (read-only)': '设置（只读）',
+  'Mouse': '鼠标',
+  'Mouse wheel and click handling; Off disables terminal mouse capture so native selection works without Shift.': '终端鼠标滚轮与点击支持；关闭后停止终端鼠标捕获，无需按住 Shift 即可原生选中文本。',
+  'On': '开启',
+  'Scroll only': '仅滚轮',
+  'Off': '关闭',
 })
 
 /** Namespace of {@link SETTINGS_MODEL_LOCALE}, registered by the settings rail owner. */
@@ -92,6 +98,7 @@ const OPTION_LABELS: Readonly<Record<string, (value: string, t: MayflyTranslate)
   'mayfly.theme': themeLabel,
   'mayfly.startup': (value, t) => t(value === 'splash' ? 'Splash' : 'Conversation'),
   'mayfly.language': (value, t) => value === 'en' ? 'English' : value === 'zh' ? '简体中文' : value === 'system' ? t('Auto') : value,
+  'mayfly.mouse': (value, t) => value === 'on' ? t('On') : value === 'scroll' ? t('Scroll only') : value === 'off' ? t('Off') : value,
 }
 
 interface SettingBinding {

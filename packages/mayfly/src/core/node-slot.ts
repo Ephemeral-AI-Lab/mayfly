@@ -10,8 +10,9 @@ import { freezeWire, type MayflyTranslate, type MayflyUiEvent, type MayflyUiEven
 import { compileMayflyUiSurfaceNode, MayflyUiSurfaceRuntime, type MayflyCompiledUi, type MayflyUiViewport } from './ui-compiler.ts'
 import type { MayflyContentCache } from './ui-content-cache.ts'
 import type { MayflyUiImageSource } from './ui-images.ts'
-import { ACTION_CANCEL, ACTION_FOCUS_STREAM } from './key-actions.ts'
+import { ACTION_CANCEL, ACTION_END, ACTION_FOCUS_STREAM } from './key-actions.ts'
 import { matchesKeyId } from './key-matching.ts'
+import { normalizePointerHit, type MayflyPointerEvent, type MayflyPointerHit, type MayflyPointerTarget, type PointerRect } from './mouse.ts'
 import type { UiAnimationClock } from './ui-loader-animation.ts'
 import type { UiInteractionService } from './ui-interaction-state.ts'
 import type { UiSurfaceModel, UiSurfaceSnapshot } from './ui-interaction-surface.ts'
@@ -28,6 +29,12 @@ export interface MayflyNodeSlotOptions {
   readonly onEvent?: (event: MayflyUiEvent) => void
   /** The slot received keyboard focus (the prompt handed it over). */
   readonly onFocus?: () => void
+  /**
+   * The reader clicked a selectable row in a `'content'` slot while the slot was unfocused.
+   * Fires before focus moves to the slot so the owner can pin its cursor on `itemId` without
+   * jumping scroll to the tail.
+   */
+  readonly onPointerFocus?: (itemId: string) => void
   /** `false`: the slot draws no key-hint row; its owner shows the keys somewhere else. */
   readonly hints?: boolean
   /** The slot gained or lost keyboard focus, by any path. */
@@ -38,7 +45,7 @@ export interface MayflyNodeSlotOptions {
    */
   readonly keys?: Readonly<Record<string, string>>
   /** A list of the slot moved its cursor to another row (or lost it): the control and what the owner does with the row's item id. */
-  readonly cursor?: { readonly control: string, readonly onMove: (itemId: string | undefined) => void }
+  readonly cursor?: { readonly control: string, readonly onMove: (itemId: string | undefined, source?: 'pointer') => void }
   /** The reader asked to leave the focused slot (`Esc` or `Alt+↓`); the owner decides, typically with {@link MayflyNodeSlot.release}. */
   readonly onLeave?: () => void
 }
@@ -262,13 +269,28 @@ class SlotAttachment {
   }
 }
 
+type PointerSlotSurface = MayflyPointerTarget & {
+  hitChildId?(localX: number, localY: number, width: number, height: number): string | undefined
+  hitChildSpan?(localX: number, localY: number, width: number, height: number): { readonly id: string, readonly rect: PointerRect } | undefined
+}
+
 /** The component a screen host shows for one slot. */
-class NodeSlotSurface implements MayflyFocusable {
+class NodeSlotSurface implements MayflyFocusable, MayflyPointerTarget {
   attachment: SlotAttachment | undefined
+  handlingPointer = false
   private focusedValue = false
   private spotlit = false
 
-  constructor(private readonly leave: (() => void) | undefined, private readonly changed: ((focused: boolean) => void) | undefined, public keys: Readonly<Record<string, string>>, private readonly onKey: (actionId: string) => void) {}
+  constructor(
+    private readonly leave: (() => void) | undefined,
+    private readonly changed: ((focused: boolean) => void) | undefined,
+    public keys: Readonly<Record<string, string>>,
+    private readonly onKey: (actionId: string) => void,
+    private readonly content: boolean,
+    private readonly cursorControlId: string,
+    private readonly onPointerSelect: (itemId: string) => void,
+    private readonly canPointerFocus: () => boolean,
+  ) {}
 
   get focused(): boolean { return this.focusedValue }
   set focused(value: boolean) {
@@ -288,6 +310,44 @@ class NodeSlotSurface implements MayflyFocusable {
     this.attachment?.focus(this.shown)
     this.attachment?.applyFocus(this.shown)
     this.attachment?.invalidateSoon()
+  }
+
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    if (this.content && !this.focusedValue && !this.canPointerFocus()) return { kind: 'chrome', targetKey: 'content:blocked' }
+    const surface = this.attachment?.current(this.shown)?.component as PointerSlotSurface | undefined
+    return normalizePointerHit(surface?.hitKind?.(localX, localY, width, height))
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (this.content && !this.focusedValue && event.button === 'left' && !this.canPointerFocus()) return true
+    const surface = this.attachment?.current(this.shown)?.component as PointerSlotSurface | undefined
+    this.handlingPointer = true
+    let handled: boolean
+    try {
+      handled = surface?.handlePointer?.(event, width, height) === true
+    } finally {
+      this.handlingPointer = false
+    }
+    if (handled && this.content && !this.focusedValue && event.button === 'left' && !event.isWindowActivation) {
+      const itemId = this.attachment?.model.choice({ pagePath: [], controlId: this.cursorControlId })?.focusedId
+      if (itemId !== undefined) this.onPointerSelect(itemId)
+    }
+    return handled
+  }
+
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    const surface = this.attachment?.current(this.shown)?.component as PointerSlotSurface | undefined
+    return surface?.handleWheel?.(direction, localX, localY, width, height) === true
+  }
+
+  hitChildId(localX: number, localY: number, width: number, height: number): string | undefined {
+    const surface = this.attachment?.current(this.shown)?.component as PointerSlotSurface | undefined
+    return surface?.hitChildId?.(localX, localY, width, height)
+  }
+
+  hitChildSpan(localX: number, localY: number, width: number, height: number): { readonly id: string, readonly rect: PointerRect } | undefined {
+    const surface = this.attachment?.current(this.shown)?.component as PointerSlotSurface | undefined
+    return surface?.hitChildSpan?.(localX, localY, width, height)
   }
 
   render(width: number): string[] { return this.attachment?.current(this.shown)?.component.render(width) ?? NO_ROWS }
@@ -311,6 +371,10 @@ class NodeSlotSurface implements MayflyFocusable {
         this.onKey(actionId)
         return
       }
+    }
+    if (this.content && Object.values(this.keys).includes('bottom') && (matchesKeyId(data, 'ctrl+end') || attachment.keymap.matches(data, ACTION_END))) {
+      this.onKey('bottom')
+      return
     }
     attachment.current(this.shown)?.focusTarget?.handleInput?.(data)
   }
@@ -444,7 +508,7 @@ class NodeSlotLease implements MayflyNodeSlot {
         const next = this.cursor(watched.control)
         if (next === last) return
         last = next
-        watched.onMove(next)
+        watched.onMove(next, this.surface.handlingPointer ? 'pointer' : undefined)
       })
     }
     // The route is one object per id for as long as the owner keeps the id, so the owner hands every lease of it the one model.
@@ -489,6 +553,8 @@ export class NodeSlotHost {
     private readonly contentStartOf: (id: string) => number | undefined,
     /** Whether the screen is still the provided one; a lease that ends after it stopped is part of the screen's teardown. */
     private readonly provided: () => boolean = () => true,
+    /** Whether pointer clicks on a content slot may take focus (false while a views confirmation locks focus). */
+    private readonly canFocusContent: () => boolean = () => true,
   ) {}
 
   /** The line the slot's first row stands on among the scroll content's rows, or `undefined` when it is not in the scroll. */
@@ -541,9 +607,24 @@ export class NodeSlotHost {
   /** Claims the region's host for `id`; it throws, leaving nothing behind, when the host is unknown or taken. */
   mount(id: string, options: MayflyNodeSlotOptions): MayflyNodeSlot {
     const { region } = options
-    const surface = new NodeSlotSurface(options.onLeave, options.onFocusChange, options.keys ?? {}, actionId => { options.onEvent?.({ kind: 'activate', pagePath: [], controlId: 'keys', actionId }) })
+    let focusOnPointer: ((itemId: string) => void) | undefined
+    const surface = new NodeSlotSurface(
+      options.onLeave,
+      options.onFocusChange,
+      options.keys ?? {},
+      actionId => { options.onEvent?.({ kind: 'activate', pagePath: [], controlId: 'keys', actionId }) },
+      region === 'content',
+      options.cursor?.control ?? 'stream',
+      itemId => { focusOnPointer?.(itemId) },
+      () => this.canFocusContent(),
+    )
     const screen = this.mountScreenSlot(id, region, surface)
     const lease = new NodeSlotLease(id, surface, screen, () => this.viewport(region), this, region, options)
+    focusOnPointer = itemId => {
+      if (lease.disposed) return
+      options.onPointerFocus?.(itemId)
+      screen.focus()
+    }
     this.leases.set(id, lease)
     return lease
   }

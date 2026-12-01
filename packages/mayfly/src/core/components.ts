@@ -187,6 +187,9 @@ class EditorAdapter implements MayflyEditor {
   /** What `onTokenChange` last told the host, to speak only on a change. */
   private announcedToken: string | undefined
 
+  /** Horizontal padding applied by the most recent render pass. */
+  private lastPaddingX = 0
+
   onTokenChange: ((token: MayflyEditorToken | undefined) => void) | undefined
 
   constructor(
@@ -605,8 +608,119 @@ class EditorAdapter implements MayflyEditor {
     editor.updateAutocomplete()
   }
 
+  placeCursorAtPoint(localCol: number, localRow: number): boolean {
+    if (!Number.isFinite(localCol) || !Number.isFinite(localRow)) return false
+    const internals = this.editor as unknown as {
+      state: { lines: string[], cursorLine: number, cursorCol: number }
+      lastWidth: number
+      scrollOffset: number
+      buildVisualLineMap(width: number): Array<{ logicalLine: number, startCol: number, length: number }>
+      setCursorCol(col: number): void
+      segment(text: string, mode: 'grapheme' | 'word'): Iterable<{ segment: string, index: number }>
+    }
+    const visualLines = internals.buildVisualLineMap(Math.max(1, internals.lastWidth))
+    if (visualLines.length === 0) return false
+    const targetVisualIndex = Math.max(0, Math.min(visualLines.length - 1, internals.scrollOffset + Math.max(0, Math.floor(localRow))))
+    const vl = visualLines[targetVisualIndex]!
+    const logicalLine = internals.state.lines[vl.logicalLine] ?? ''
+    const segmentText = logicalLine.slice(vl.startCol, vl.startCol + vl.length)
+    const textCol = Math.max(0, Math.floor(localCol) - this.lastPaddingX)
+    const isLastSegmentOfLine = targetVisualIndex === visualLines.length - 1 || visualLines[targetVisualIndex + 1]?.logicalLine !== vl.logicalLine
+    let charCol = vl.startCol
+    let visCol = 0
+    let matched = false
+    let lastSegStart = vl.startCol
+    for (const seg of internals.segment(segmentText, 'grapheme')) {
+      const segStart = vl.startCol + seg.index
+      const segWidth = visibleWidth(seg.segment)
+      lastSegStart = segStart
+      if (textCol < visCol + segWidth) {
+        charCol = segStart
+        matched = true
+        break
+      }
+      visCol += segWidth
+      charCol = segStart + seg.segment.length
+    }
+    if (!matched) {
+      charCol = isLastSegmentOfLine ? vl.startCol + vl.length : vl.length > 0 ? lastSegStart : vl.startCol
+    }
+    const tokenRange = this.rangesOf(logicalLine).find(range => charCol > range.start && charCol < range.end)
+    if (tokenRange !== undefined) charCol = tokenRange.start
+    this.selectedToken = undefined
+    internals.state.cursorLine = vl.logicalLine
+    internals.setCursorCol(charCol)
+    this.closeCompletion()
+    this.announceToken()
+    this.editor.invalidate()
+    return true
+  }
+
+  acceptCompletionAt(index: number): boolean {
+    if (!this.editor.isShowingAutocomplete()) return false
+    const list = this.completions.list
+    if (list === undefined) return false
+    const view = list.view()
+    if (!Number.isInteger(index) || index < 0 || index >= view.items.length) return false
+    if (view.items[index]?.problem !== undefined) return false
+    list.setSelectedIndex(index)
+    const selected = list.getSelectedItem()
+    const internals = this.editor as unknown as {
+      autocompleteProvider?: MayflyAutocompleteProvider
+      autocompletePrefix: string
+      state: { lines: string[], cursorLine: number, cursorCol: number }
+      lastAction: unknown
+      pushUndoSnapshot(): void
+      setCursorCol(col: number): void
+      cancelAutocomplete(): void
+      onChange?: (text: string) => void
+    }
+    if (selected === null || internals.autocompleteProvider === undefined) return false
+    this.selectedToken = undefined
+    internals.pushUndoSnapshot()
+    internals.lastAction = null
+    const result = internals.autocompleteProvider.applyCompletion(
+      internals.state.lines,
+      internals.state.cursorLine,
+      internals.state.cursorCol,
+      selected,
+      internals.autocompletePrefix,
+    )
+    internals.state.lines = result.lines
+    internals.state.cursorLine = result.cursorLine
+    internals.setCursorCol(result.cursorCol)
+    internals.cancelAutocomplete()
+    internals.onChange?.(this.editor.getText())
+    this.observeMutation()
+    this.reopenAutocompleteAfterInput()
+    this.announceToken()
+    this.editor.invalidate()
+    return true
+  }
+
+  moveCompletion(direction: 'up' | 'down'): boolean {
+    if (!this.editor.isShowingAutocomplete()) return false
+    const list = this.completions.list
+    if (list === undefined) return false
+    const view = list.view()
+    if (view.items.length === 0) return false
+    const next = direction === 'up'
+      ? (view.index <= 0 ? view.items.length - 1 : view.index - 1)
+      : (view.index >= view.items.length - 1 ? 0 : view.index + 1)
+    list.setSelectedIndex(next)
+    this.editor.invalidate()
+    return true
+  }
+
+  cancelCompletion(): void {
+    this.closeCompletion()
+    this.editor.invalidate()
+  }
+
   render(width: number): string[] {
     const safeWidth = Math.max(1, width)
+    const rawPaddingX = (this.editor as unknown as { paddingX: number }).paddingX
+    this.lastPaddingX = Math.min(rawPaddingX, Math.max(0, Math.floor((safeWidth - 1) / 2)))
     // pi-tui draws its own rules around the content; the prompt's surface owns the frame, so only the content rows and
     // the completion list under them leave. The first content row carries the S14 completion polish in the kimi order:
     // the leading `/command` token paints bold+primary, then the argument-hint ghost splices in after the cursor. In

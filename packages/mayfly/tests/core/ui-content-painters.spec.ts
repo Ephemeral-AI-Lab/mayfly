@@ -130,16 +130,16 @@ describe('surface chrome', () => {
   const frame = (options: Partial<Parameters<typeof ui.surface>[0]>, width: number) => plainText(renderSurfaceHead(ui.surface({ child: ui.text('x'), chrome: 'surface', ...options }), width, palette)[0]!)
 
   it('puts a right-aligned title in the corner with the badges at the left, eliding its start', () => {
-    expect(frame({ title: 'Compose', titleAlign: 'right', badges: [{ text: 'dirty' }] }, 30)).toBe('╭ dirty ──────────── Compose ╮')
-    expect(frame({ title: '~/work/mayfly/packages/mayfly', titleAlign: 'right' }, 20)).toMatch(/^╭─+ …\S+ ╮$/u)
-    expect(frame({ title: 'Compose', titleAlign: 'right' }, 20)).toBe('╭───────── Compose ╮')
-    expect(frame({ title: 'A very long title indeed', titleAlign: 'left' }, 14)).toMatch(/^╭ A very l…/u)
+    expect(frame({ title: 'Compose', titleAlign: 'right', badges: [{ text: 'dirty' }] }, 30)).toBe('─ dirty ──────────── Compose ─')
+    expect(frame({ title: '~/work/mayfly/packages/mayfly', titleAlign: 'right' }, 20)).toMatch(/^─+ …\S+ ─$/u)
+    expect(frame({ title: 'Compose', titleAlign: 'right' }, 20)).toBe('────────── Compose ─')
+    expect(frame({ title: 'A very long title indeed', titleAlign: 'left' }, 14)).toMatch(/^─ A very l…/u)
   })
 
   it('paints the border in the named tone on the head and the tail', () => {
     const node = ui.surface({ title: 'T', chrome: 'surface', border: 'warning', child: ui.text('x') })
-    expect(renderSurfaceHead(node, 10, tag)[0]).toContain('<warning>╭</warning>')
-    expect(renderSurfaceTail(node, 10, tag)[0]).toBe('<warning>╰────────╯</warning>')
+    expect(renderSurfaceHead(node, 10, tag)[0]).toContain('<warning>─</warning>')
+    expect(renderSurfaceTail(node, 10, tag)[0]).toBe('<warning>──────────</warning>')
     expect(surfaceBorderPaint(tag)('x')).toBe('<border>x</border>')
     expect(surfaceBorderPaint(tag, 'warning')('x')).toBe('<warning>x</warning>')
   })

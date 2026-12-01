@@ -8,6 +8,7 @@
 
 import {
   Container,
+  CURSOR_MARKER,
   HStack,
   isKeyRelease,
   parseKey,
@@ -22,26 +23,50 @@ import {
   type TuiInputListener,
 } from '@earendil-works/pi-tui'
 import { decodePrintableKey } from '@earendil-works/pi-tui/dist/keys.js'
+import { getScrollViewBox, type LayoutBox, type LayoutFrame } from '@earendil-works/pi-tui/dist/layout.js'
 import { LAYOUT_NODE, type LayoutNode } from '@earendil-works/pi-tui/dist/layout-node.js'
+import { isImageLine } from '@earendil-works/pi-tui/dist/terminal-image.js'
+import { extractAnsiCode, getGraphemeSegmenter, visibleWidth } from '@earendil-works/pi-tui/dist/utils.js'
 import { clampFrame, clampFrameFrom, clampRow, createFileOverflowSink, defaultOverflowDirectory, type OverflowSink } from './frame-clamp.ts'
+import {
+  normalizePointerHit,
+  parseMouseEvent,
+  type MayflyMouseMode,
+  type MayflyPointerEvent,
+  type MayflyPointerHit,
+  type MayflyPointerTarget,
+  type PointerRect,
+} from './mouse.ts'
 import { createOutputRecovery, type AmbientOutput } from './output-recovery.ts'
 import { createOutputOptimizer } from './output-optimizer.ts'
+import {
+  PointerRouter,
+  type PointerChildSpan,
+  type PointerLayoutSnapshot,
+  type PointerOverlayComponent,
+  type PointerOverlayEntry,
+} from './pointer-router.ts'
 import {
   SURFACE_HEADER_MAX_ROWS,
   SurfaceManager,
   bottomLaneRows,
+  hitSurfaceTab,
+  hitSurfaceTabSpan,
+  layoutSurfaceTabs,
   planBottomLane,
   renderSurfaceLane,
-  renderSurfaceTabs,
   renderedSurfaceEntries,
+  surfaceFocusTarget,
   surfaceLaneTabRows,
   type BottomLanePlan,
+  type SurfaceLaneEntry,
   type SurfaceLayout,
   type SurfacePlacement,
+  type SurfaceTabSpan,
 } from './surface-manager.ts'
 import { buildTitleOsc0, copySelectionText } from './terminal-escape.ts'
 import { concatRows, isVirtualRows, mapRows, prepareRows } from './ui-rows.ts'
-import type { MayflyComponent, MayflyDockOptions, MayflyOverlayHandle, MayflyOverlayOptions, MayflySemanticColors } from './types.ts'
+import type { MayflyComponent, MayflyDockOptions, MayflyFocusable, MayflyOverlayHandle, MayflyOverlayOptions, MayflySemanticColors } from './types.ts'
 import { BarredScrollView } from './ui-scroll-region.ts'
 
 /** The runtime's own overlay options: a width cap, and an absolute cell the renderer places the overlay at. */
@@ -133,6 +158,19 @@ class FrameClampedContainer extends Container {
     return this.starts.get(child)
   }
 
+  /** Vertical spans of every child in the most recent render pass, reading live virtual lengths. */
+  getChildSpans(): readonly PointerChildSpan[] {
+    const cached = this.cached
+    if (cached === undefined) return []
+    let offset = 0
+    return cached.children.map((component, index) => {
+      const height = cached.parts[index]!.length
+      const span: PointerChildSpan = { component, start: offset, height }
+      offset += height
+      return span
+    })
+  }
+
   /**
    * Clamp one child's rows, reporting overflow at frame-relative indexes. A
    * new array at the same width is clamped against the previous one, so a
@@ -176,14 +214,50 @@ function rowsLeaf(rows: readonly string[]): Component {
 /** What a lane answers a measure nobody reads. */
 const NO_ROWS: string[] = []
 
-class SurfaceLaneContainer implements Component {
+interface SurfaceLanePaneRect {
+  readonly id: string
+  readonly entry: SurfaceLaneEntry
+  readonly y: number
+  readonly height: number
+  readonly rowOffset: number
+}
+
+type ChildHitComponent = MayflyComponent & MayflyPointerTarget & {
+  hitChildId?(localX: number, localY: number, width: number, height: number): string | undefined
+  hitChildSpan?(localX: number, localY: number, width: number, height: number): { readonly id: string, readonly rect: PointerRect } | undefined
+}
+
+function translatePaneHoverRect(
+  rect: PointerRect,
+  paneY: number,
+  rowOffset: number,
+  paneHeight: number,
+  laneWidth: number,
+): PointerRect | undefined {
+  const x = Math.max(0, rect.x)
+  const y = Math.max(paneY, rect.y + paneY - rowOffset)
+  const x2 = Math.min(laneWidth, rect.x + rect.width)
+  const y2 = Math.min(paneY + paneHeight, rect.y + paneY - rowOffset + rect.height)
+  if (x2 <= x || y2 <= y) return undefined
+  return { x, y, width: x2 - x, height: y2 - y }
+}
+
+class SurfaceLaneContainer implements Component, MayflyPointerTarget {
   private readonly tabs: Component = {
     render: width => {
       const lane = this.getLayout()[this.placement]
-      return lane === undefined || surfaceLaneTabRows(lane) === 0 ? [] : [renderSurfaceTabs(lane, width)]
+      if (lane === undefined || surfaceLaneTabRows(lane) === 0) {
+        this.lastTabSpans = []
+        return []
+      }
+      const laid = layoutSurfaceTabs(lane, width)
+      this.lastTabSpans = laid.spans
+      return [laid.text]
     },
     invalidate: () => this.manager.invalidate(),
   }
+  private lastTabSpans: readonly SurfaceTabSpan[] = []
+  private lastPaneRects: readonly SurfaceLanePaneRect[] = []
   private measured: {
     readonly width: number
     readonly layout: SurfaceLayout
@@ -199,6 +273,8 @@ class SurfaceLaneContainer implements Component {
     private readonly placement: SurfacePlacement,
     private readonly getLayout: () => SurfaceLayout,
     private readonly maxRows: () => number,
+    private readonly focusPane: (component: MayflyFocusable) => void,
+    private readonly canSwitchFocus: () => boolean,
   ) {}
 
   render(width: number): string[] {
@@ -215,6 +291,7 @@ class SurfaceLaneContainer implements Component {
         ? measured.plan!
         : planBottomLane(lane, width, maxRows)
       this.measured = { width, layout, maxRows, contentRevision, animationRevision, rows: plan.rows, plan }
+      this.recordGeometry(width, plan.rows)
       return bottomLaneRows(plan)
     }
     // The row that holds a side lane gives it its height, so pi-tui's measure of one is never used: its pane is not
@@ -222,7 +299,151 @@ class SurfaceLaneContainer implements Component {
     if (this.placement === 'left' || this.placement === 'right') return NO_ROWS
     const rows = renderSurfaceLane(lane, width, this.maxRows())
     this.measured = { width, layout, maxRows: this.maxRows(), contentRevision: this.manager.contentRevision, animationRevision: this.manager.animationRevision, rows: rows.length }
+    this.recordGeometry(width, rows.length)
     return rows
+  }
+
+  private recordGeometry(width: number, height: number): { readonly tabRow: number | undefined, readonly tabSpans: readonly SurfaceTabSpan[], readonly paneRects: readonly SurfaceLanePaneRect[] } {
+    const layout = this.getLayout()
+    const lane = layout[this.placement]
+    if (lane === undefined || height <= 0) {
+      this.lastTabSpans = []
+      this.lastPaneRects = []
+      return { tabRow: undefined, tabSpans: [], paneRects: [] }
+    }
+    if (this.placement === 'bottom') {
+      const maxRows = this.maxRows()
+      const measured = this.measured
+      const plan = measured?.layout === layout && measured.width === width && measured.maxRows === maxRows && measured.contentRevision === this.manager.contentRevision && measured.animationRevision === this.manager.animationRevision
+        ? measured.plan!
+        : planBottomLane(lane, width, maxRows)
+      let y = 0
+      if (plan.rule !== undefined) y += 1
+      let tabRow: number | undefined
+      let tabSpans: readonly SurfaceTabSpan[] = []
+      if (plan.tabs !== undefined) {
+        tabRow = y
+        tabSpans = layoutSurfaceTabs(lane, width).spans
+        y += 1
+      }
+      const paneRects: SurfaceLanePaneRect[] = []
+      for (const slot of plan.slots) {
+        if (slot.size === 0) continue
+        paneRects.push({ id: slot.entry.id, entry: slot.entry, y, height: slot.size, rowOffset: slot.rowOffset })
+        y += slot.size
+      }
+      this.lastTabSpans = tabSpans
+      this.lastPaneRects = paneRects
+      return { tabRow, tabSpans, paneRects }
+    }
+    const hasTabs = surfaceLaneTabRows(lane) > 0
+    const tabRow = hasTabs ? 0 : undefined
+    const tabSpans = hasTabs ? layoutSurfaceTabs(lane, width).spans : []
+    const paneY = hasTabs ? 1 : 0
+    const entries = renderedSurfaceEntries(lane)
+    const paneRects: SurfaceLanePaneRect[] = entries.length > 0 && height > paneY
+      ? [{ id: entries[0]!.id, entry: entries[0]!, y: paneY, height: height - paneY, rowOffset: 0 }]
+      : []
+    this.lastTabSpans = tabSpans
+    this.lastPaneRects = paneRects
+    return { tabRow, tabSpans, paneRects }
+  }
+
+  /** Last recorded tab spans on this lane (read by unit tests and hit resolution). */
+  getTabSpans(): readonly SurfaceTabSpan[] { return this.lastTabSpans }
+
+  /** Last recorded pane rects on this lane (read by unit tests and hit resolution). */
+  getPaneRects(): readonly SurfaceLanePaneRect[] { return this.lastPaneRects }
+
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    const { tabRow, tabSpans, paneRects } = this.recordGeometry(width, height)
+    if (tabRow !== undefined && localY === tabRow) {
+      const tabSpan = hitSurfaceTabSpan(tabSpans, localX)
+      return tabSpan === undefined
+        ? { kind: 'none' }
+        : {
+            kind: 'chrome',
+            targetKey: `tab:${tabSpan.id}`,
+            hoverRect: { x: tabSpan.startCol, y: tabRow, width: tabSpan.endCol - tabSpan.startCol, height: 1 },
+          }
+    }
+    const pane = paneRects.find(candidate => localY >= candidate.y && localY < candidate.y + candidate.height)
+    if (pane === undefined) return { kind: 'none' }
+    const paneLocalY = localY - pane.y + pane.rowOffset
+    const paneHeight = pane.height + pane.rowOffset
+    const component = pane.entry.component as ChildHitComponent
+    const focusTarget = surfaceFocusTarget(pane.entry)
+    if (focusTarget === null) {
+      const childHandler = this.manager.paneChildClickHandler(pane.id)
+      if (childHandler !== undefined) {
+        const span = component.hitChildSpan?.(localX, paneLocalY, width, paneHeight)
+        if (span !== undefined) {
+          const hoverRect = translatePaneHoverRect(span.rect, pane.y, pane.rowOffset, pane.height, width)
+          return {
+            kind: 'chrome',
+            targetKey: `pane:${pane.id}:child:${span.id}`,
+            ...(hoverRect === undefined ? {} : { hoverRect }),
+          }
+        }
+        const childId = component.hitChildId?.(localX, paneLocalY, width, paneHeight)
+        return childId === undefined ? { kind: 'none' } : { kind: 'chrome', targetKey: `pane:${pane.id}:child:${childId}` }
+      }
+    }
+    const hit = normalizePointerHit(component.hitKind?.(localX, paneLocalY, width, paneHeight))
+    if (hit.kind === 'none') return hit
+    const hoverRect = hit.hoverRect === undefined
+      ? undefined
+      : translatePaneHoverRect(hit.hoverRect, pane.y, pane.rowOffset, pane.height, width)
+    return {
+      kind: hit.kind,
+      targetKey: hit.targetKey === undefined ? `pane:${pane.id}` : `pane:${pane.id}:${hit.targetKey}`,
+      ...(hoverRect === undefined ? {} : { hoverRect }),
+    }
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (event.button !== 'left') return false
+    const { tabRow, tabSpans, paneRects } = this.recordGeometry(width, height)
+    if (tabRow !== undefined && event.localY === tabRow) {
+      if (event.isWindowActivation) return true
+      const tabId = hitSurfaceTab(tabSpans, event.localX)
+      if (tabId === undefined) return false
+      if (!this.canSwitchFocus()) return true
+      this.manager.activate(this.placement, tabId)
+      const active = this.getLayout()[this.placement]?.active
+      const focusTarget = active === undefined ? null : surfaceFocusTarget(active)
+      if (focusTarget !== null) this.focusPane(focusTarget)
+      return true
+    }
+    const pane = paneRects.find(candidate => event.localY >= candidate.y && event.localY < candidate.y + candidate.height)
+    if (pane === undefined) return false
+    const paneLocalY = event.localY - pane.y + pane.rowOffset
+    const paneHeight = pane.height + pane.rowOffset
+    const component = pane.entry.component as ChildHitComponent
+    const focusTarget = surfaceFocusTarget(pane.entry)
+    if (focusTarget === null) {
+      const childHandler = this.manager.paneChildClickHandler(pane.id)
+      if (childHandler !== undefined) {
+        if (event.isWindowActivation) return true
+        const childId = component.hitChildId?.(event.localX, paneLocalY, width, paneHeight)
+        return childId !== undefined && childHandler(childId)
+      }
+      return component.handlePointer?.({ ...event, localY: paneLocalY }, width, paneHeight) === true
+    }
+    if (!this.canSwitchFocus()) return true
+    this.manager.activate(this.placement, pane.id)
+    this.focusPane(focusTarget)
+    return component.handlePointer?.({ ...event, localY: paneLocalY }, width, paneHeight) === true || true
+  }
+
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    const { paneRects } = this.recordGeometry(width, height)
+    const pane = paneRects.find(candidate => localY >= candidate.y && localY < candidate.y + candidate.height)
+    if (pane === undefined) return false
+    const paneLocalY = localY - pane.y + pane.rowOffset
+    const paneHeight = pane.height + pane.rowOffset
+    const component = pane.entry.component as ChildHitComponent
+    return component.handleWheel?.(direction, localX, paneLocalY, width, paneHeight) === true
   }
 
   /**
@@ -298,6 +519,8 @@ class DockLayoutContainer extends Container {
     readonly fixed: boolean
     readonly bottom: boolean
   }>()
+  /** Vertical spans of allocated dock children in the last render pass. */
+  private lastChildren: readonly PointerChildSpan[] = []
 
   constructor(
     private readonly overflow: OverflowSink,
@@ -305,6 +528,11 @@ class DockLayoutContainer extends Container {
     private readonly onRendered?: (rows: number) => void,
   ) {
     super()
+  }
+
+  /** Allocated dock children and their vertical spans from the most recent render pass. */
+  getChildren(): readonly PointerChildSpan[] {
+    return this.lastChildren
   }
 
   addDockChild(
@@ -360,11 +588,17 @@ class DockLayoutContainer extends Container {
         || left.priority - right.priority
         || left.order - right.order
     })
+    const spans: PointerChildSpan[] = []
+    let offsetY = 0
     const rows = ordered.flatMap(entry => {
       const allocated = allocations.get(entry.component)!
       if (allocated === 0) return []
+      const rowOffset = entry.rows.length - allocated
+      spans.push({ component: entry.component, start: offsetY, height: allocated, rowOffset })
+      offsetY += allocated
       return allocated === entry.rows.length ? entry.rows : entry.rows.slice(-allocated)
     })
+    this.lastChildren = spans
     this.onRendered?.(rows.length)
     return clampFrame(rows, width, this.overflow)
   }
@@ -412,22 +646,11 @@ export function normalizeWheelInput(data: string): string | undefined {
  * @returns the wheel report, or `undefined` when the input is not a wheel report.
  */
 export function wheelReport(data: string): { readonly button: number, readonly x: number, readonly y: number } | undefined {
-  let button: number
-  let x: number
-  let y: number
-  if (data.length === 6 && data.startsWith('\x1b[M')) {
-    button = data.charCodeAt(3) - 32
-    x = data.charCodeAt(4) - 32
-    y = data.charCodeAt(5) - 32
-  } else {
-    const match = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(data)
-    if (match === null) return undefined
-    button = Number.parseInt(match[1]!, 10)
-    x = Number.parseInt(match[2]!, 10)
-    y = Number.parseInt(match[3]!, 10)
-  }
-  if ((button & 64) === 0) return undefined
-  return { button, x, y }
+  const event = parseMouseEvent(data)
+  if (event === undefined || event.kind !== 'wheel') return undefined
+  const direction = event.direction === 'up' ? 0 : event.direction === 'down' ? 1 : event.direction === 'left' ? 2 : 3
+  const modifiers = (event.modifiers.shift ? 4 : 0) | (event.modifiers.alt ? 8 : 0) | (event.modifiers.ctrl ? 16 : 0)
+  return { button: 64 | modifiers | direction, x: event.x + 1, y: event.y + 1 }
 }
 
 /**
@@ -600,7 +823,7 @@ export interface MayflyTerminalRuntime {
    * Give the content scroll's bar its palette, read at each paint; until then the bar paints plain glyphs.
    * @param colors - reads the current theme's colors.
    */
-  setContentScrollbarColors(colors: () => Pick<MayflySemanticColors, 'primary' | 'muted'> | undefined): void
+  setContentScrollbarColors(colors: () => MayflyRuntimeChromeColors | undefined): void
   followContent(): void
   /**
    * Scroll the content so `row` stands at the top of the view, on the alternate screen; a row too low for a full view
@@ -649,6 +872,11 @@ export interface MayflyTerminalRuntime {
    *   and the payload capped before the write.
    */
   setTitle(title: string): void
+  /**
+   * Switch live mouse tracking and pointer-routing mode without dropping interaction drafts.
+   * @param mode - `'on'`, `'scroll'`, or `'off'`.
+   */
+  setMouseMode(mode: MayflyMouseMode): void
   /**
    * Restore the terminal: deactivate the output guard, drain pending input,
    * then stop the renderer and the underlying terminal. Memoized: a second
@@ -804,6 +1032,237 @@ interface MayflyTerminalOptions {
    * recording streams.
    */
   readonly ambientOutput?: AmbientOutput
+  /** Initial mouse mode override; defaults to `resolveMouseMode(undefined)`. */
+  readonly mouseMode?: MayflyMouseMode | undefined
+}
+
+interface TuiOverlayInternal {
+  readonly component: Component
+  readonly options?: Parameters<TUI['showOverlay']>[1]
+  readonly hidden?: boolean
+  readonly focusOrder: number
+}
+
+interface TuiOverlayBridge {
+  readonly overlayStack: readonly TuiOverlayInternal[]
+  isOverlayVisible(entry: TuiOverlayInternal): boolean
+  resolveOverlayLayout(
+    options: TuiOverlayInternal['options'],
+    overlayHeight: number,
+    termWidth: number,
+    termHeight: number,
+  ): { readonly width: number, readonly row: number, readonly col: number, readonly maxHeight?: number }
+}
+
+/** Palette subset used for content scrollbar and post-paint hover highlight rendering. */
+export type MayflyRuntimeChromeColors = Pick<MayflySemanticColors, 'primary' | 'muted'> & {
+  readonly selectedBg?: MayflySemanticColors['selectedBg'] | undefined
+}
+
+const HOVER_FALLBACK_OPEN = '\x1b[4m'
+const HOVER_FALLBACK_CLOSE = '\x1b[24m'
+
+type HoverPalette = {
+  readonly selectedBg?: ((text: string) => string) | undefined
+  readonly primary?: ((text: string) => string) | undefined
+}
+
+function sampleStyle(paint: ((text: string) => string) | undefined): { readonly open: string, readonly close: string } | undefined {
+  const sample = paint?.('\0')
+  if (sample === undefined) return undefined
+  const pivot = sample.indexOf('\0')
+  if (pivot <= 0) return undefined
+  return { open: sample.slice(0, pivot), close: sample.slice(pivot + 1) }
+}
+
+function resolveHoverStyle(text: string, colors: HoverPalette | undefined): {
+  readonly open: string
+  readonly close: string
+} {
+  // Reverse-video chips (`\x1b[7m`, e.g. `Back to bottom · End`) swap fg and bg, so tinting
+  // them with `selectedBg` dims their text instead of lighting up the pill. Accent them with
+  // bold + `colors.primary` foreground so the pill visibly brightens in the theme's accent.
+  if (text.includes('\x1b[7m')) {
+    const primary = sampleStyle(colors?.primary)
+    if (primary !== undefined) {
+      return {
+        open: `\x1b[1m${primary.open}`,
+        close: `\x1b[22m${primary.close === '' ? '\x1b[39m' : primary.close}`,
+      }
+    }
+  }
+  const bg = sampleStyle(colors?.selectedBg)
+  if (bg !== undefined) {
+    return { open: bg.open, close: bg.close === '' ? '\x1b[49m' : bg.close }
+  }
+  return { open: HOVER_FALLBACK_OPEN, close: HOVER_FALLBACK_CLOSE }
+}
+
+/**
+ * Paint a `Ctrl+X`-style hover background across an ANSI slice, re-emitting the open
+ * escape after any inner SGR `m` sequence so inner resets never punch holes. Reverse-video
+ * pills (`\x1b[7m`) accent with bold + `colors.primary` instead of darkening under `selectedBg`.
+ * Falls back to monochrome underline (`\x1b[4m` / `\x1b[24m`) when theme colors are no-ops.
+ * @param text - visible column slice to highlight.
+ * @param colors - optional live theme palette providing `selectedBg` and `primary`.
+ */
+export function applyHoverBg(
+  text: string,
+  colors?: HoverPalette,
+): string {
+  const { open, close } = resolveHoverStyle(text, colors)
+  let result = open
+  let index = 0
+  while (index < text.length) {
+    const ansi = extractAnsiCode(text, index)
+    if (!ansi) {
+      result += text[index]!
+      index += 1
+      continue
+    }
+    result += ansi.code
+    if (ansi.code.endsWith('m')) result += open
+    index += ansi.length
+  }
+  return `${result}${close}`
+}
+
+function insertAtColumn(text: string, targetCol: number, marker: string): string {
+  if (targetCol <= 0) return `${marker}${text}`
+  const segmenter = getGraphemeSegmenter()
+  let col = 0
+  let index = 0
+  while (index < text.length) {
+    const ansi = extractAnsiCode(text, index)
+    if (ansi) {
+      index += ansi.length
+      continue
+    }
+    let textEnd = index
+    while (textEnd < text.length && !extractAnsiCode(text, textEnd)) textEnd += 1
+    let offset = index
+    for (const { segment } of segmenter.segment(text.slice(index, textEnd))) {
+      if (col >= targetCol) return `${text.slice(0, offset)}${marker}${text.slice(offset)}`
+      col += visibleWidth(segment)
+      offset += segment.length
+    }
+    index = textEnd
+  }
+  return `${text}${marker}`
+}
+
+/**
+ * Split one ANSI row at visible column range `[startCol, endCol)` in a single chronological pass
+ * so ANSI sequences at `startCol` / `endCol` stay in exact emission order (never swapped against
+ * preceding SGR resets or leaking `\x1b[7m` into the trailing slice).
+ */
+function splitRowColumns(line: string, startCol: number, endCol: number): {
+  readonly before: string
+  readonly middle: string
+  readonly after: string
+} {
+  const segmenter = getGraphemeSegmenter()
+  let before = ''
+  let middle = ''
+  let after = ''
+  let col = 0
+  let index = 0
+  let beforeWidth = 0
+  let midWidth = 0
+  const spanWidth = endCol - startCol
+
+  while (index < line.length) {
+    const ansi = extractAnsiCode(line, index)
+    if (ansi) {
+      if (col < startCol) before += ansi.code
+      else if (col < endCol) middle += ansi.code
+      else after += ansi.code
+      index += ansi.length
+      continue
+    }
+    let textEnd = index
+    while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd += 1
+    for (const { segment } of segmenter.segment(line.slice(index, textEnd))) {
+      const w = visibleWidth(segment)
+      const nextCol = col + w
+      if (nextCol <= startCol) {
+        before += segment
+        beforeWidth += w
+      } else if (col < startCol) {
+        before += ' '.repeat(startCol - beforeWidth)
+        beforeWidth = startCol
+        const spill = Math.min(nextCol, endCol) - startCol
+        middle += ' '.repeat(spill)
+        midWidth += spill
+      } else if (nextCol <= endCol) {
+        middle += segment
+        midWidth += w
+      } else if (col < endCol) {
+        const head = endCol - col
+        middle += ' '.repeat(head)
+        midWidth += head
+        after += ' '.repeat(nextCol - endCol)
+      } else {
+        after += segment
+      }
+      col = nextCol
+    }
+    index = textEnd
+  }
+  if (beforeWidth < startCol) before += ' '.repeat(startCol - beforeWidth)
+  if (midWidth < spanWidth) middle += ' '.repeat(spanWidth - midWidth)
+  return { before, middle, after }
+}
+
+/**
+ * Post-paint hover band compositor applied to freshly rendered alternate-screen rows before
+ * `TuiAltScreen.applySelection`. Pads short rows up to the band's right edge, skips Kitty/iTerm
+ * image rows, and preserves `CURSOR_MARKER` at its exact visual column.
+ * @param screen - rendered screen lines for the current frame.
+ * @param hoverRect - 0-based screen-space rectangle to highlight.
+ * @param colors - live theme palette providing `selectedBg`.
+ * @param terminalWidth - current terminal width in columns.
+ */
+export function applyHoverHighlight(
+  screen: readonly string[],
+  hoverRect: PointerRect,
+  colors: HoverPalette | undefined,
+  terminalWidth: number,
+): string[] {
+  const startRow = Math.max(0, Math.floor(hoverRect.y))
+  const endRow = Math.min(screen.length, Math.floor(hoverRect.y + hoverRect.height))
+  const startCol = Math.max(0, Math.floor(hoverRect.x))
+  const endCol = Math.min(Math.max(0, Math.floor(terminalWidth)), Math.floor(hoverRect.x + hoverRect.width))
+  if (endRow <= startRow || endCol <= startCol) return [...screen]
+
+  const result = [...screen]
+  for (let row = startRow; row < endRow; row += 1) {
+    const line = result[row]!
+    if (isImageLine(line)) continue
+    const markerIndex = line.indexOf(CURSOR_MARKER)
+    const cursorCol = markerIndex >= 0 ? visibleWidth(line.slice(0, markerIndex)) : -1
+    const clean = markerIndex >= 0 ? line.replaceAll(CURSOR_MARKER, '') : line
+    const split = splitRowColumns(clean, startCol, endCol)
+    let before = split.before
+    let highlighted = applyHoverBg(split.middle, colors)
+    let after = split.after
+    if (cursorCol >= 0) {
+      if (cursorCol < startCol) before = insertAtColumn(before, cursorCol, CURSOR_MARKER)
+      else if (cursorCol < endCol) highlighted = insertAtColumn(highlighted, cursorCol - startCol, CURSOR_MARKER)
+      else after = insertAtColumn(after, cursorCol - endCol, CURSOR_MARKER)
+    }
+    result[row] = `${before}${highlighted}${after}`
+  }
+  return result
+}
+
+function findLayoutBox(box: LayoutBox, component: Component): LayoutBox | undefined {
+  if (box.component === component) return box
+  for (const child of box.children) {
+    const match = findLayoutBox(child, component)
+    if (match !== undefined) return match
+  }
+  return undefined
 }
 
 /**
@@ -852,18 +1311,18 @@ export function startMayflyTerminal(
   const requestRender = current.requestRender.bind(current)
   let renderColumns = terminal.columns
   let renderRows = terminal.rows
+  let pointerRouter: PointerRouter | undefined
   // pi-tui routes resize through requestRender too. A new viewport must
   // preempt its streaming frame timer just as keyboard input does.
   current.requestRender = (force = false) => {
     const resized = renderColumns !== terminal.columns || renderRows !== terminal.rows
     renderColumns = terminal.columns
     renderRows = terminal.rows
+    if (resized) pointerRouter?.reset()
     requestRender(force || resized)
   }
   // TuiAltScreen registers its viewport listener in its constructor. Move it
-  // behind Mayfly's contextual content handler and wheel normalizer: the main
-  // editor then owns transcript scrolling, while a focused replacement panel
-  // still receives wheel-as-arrow and page/navigation keys. The structural
+  // behind Mayfly's contextual content handler and pointer router. The structural
   // read is deliberately confined to L0 and pinned by the terminal specs.
   const viewportInput = current instanceof TuiAltScreen
     ? [...(current as unknown as { inputListeners: Set<TuiInputListener> }).inputListeners][0]
@@ -876,39 +1335,18 @@ export function startMayflyTerminal(
     const normalized = normalizeKeyInput(data) ?? normalizeFunctionKeyInput(data)
     return normalized === undefined ? undefined : { data: normalized }
   })
-  // Track dock membership for contextual wheel routing. The editor's handler
-  // consumes its own wheel reports; a focused replacement panel receives the
-  // direction-key form, while an unfocused/empty tree keeps the raw report for
-  // TuiAltScreen's native ScrollView route.
   const bottomChildren = new Set<MayflyComponent>()
   const bottomPinned = new Set<MayflyComponent>()
   let contentScrollHandler: ((data: string) => boolean) | undefined
   const removeContentScrollHandler = current.addInputListener(data => {
     /* exercised by the real PTY input path */
-    if (contentScrollHandler?.(data) === true) return { consume: true }
+    if (contentScrollHandler?.(data) === true) {
+      if (parseMouseEvent(data) === undefined) pointerRouter?.clearHover(true)
+      return { consume: true }
+    }
     return undefined
   })
-  // Replacement panels use the same arrow semantics as their keyboard path.
-  // Keep raw wheel reports untouched for the primary AltScreen ScrollView:
-  // transforming every wheel event here prevents pi-tui from scrolling when
-  // no focused-editor handler is active.
-  const removeWheelNormalizer = current.addInputListener(data => {
-    const report = wheelReport(data)
-    if (report === undefined) return undefined
-    const direction = report.button & 3
-    if (direction !== 0 && direction !== 1) return undefined
-    const normalized = direction === 0 ? KEY_UP : KEY_DOWN
-    if (!(current instanceof TuiAltScreen)) return { data: normalized }
-    const focused = current.getFocusedComponent()
-    if (focused === null) return undefined
-    if (!bottomChildren.has(focused as MayflyComponent)) {
-      return surfaces.focusedId !== undefined ? { data: normalized } : undefined
-    }
-    /* A focused dock surface still leaves wheel reports over the content
-       region raw, so the ScrollView pages the transcript under the pointer;
-       only reports landing inside the dock become direction keys. */
-    return report.y <= terminal.rows - lastDockRows ? undefined : { data: normalized }
-  })
+  const removePointerRouter = current.addInputListener(data => pointerRouter?.handleInput(data))
   const removeViewportInput = viewportInput === undefined
     ? () => {}
     : current.addInputListener(data => {
@@ -945,7 +1383,7 @@ export function startMayflyTerminal(
     const bottomRows = Math.min(surfaceBudget, surfaceBottomRows())
     return terminal.rows - headerRows - bottomRows
   }, rows => { lastDockRows = rows }) : undefined
-  let scrollbarColors: () => Pick<MayflySemanticColors, 'primary' | 'muted'> | undefined = () => undefined
+  let scrollbarColors: () => MayflyRuntimeChromeColors | undefined = () => undefined
   const scrollView = contentContainer === undefined ? undefined : new TailScrollView(contentContainer, {
     follow: 'end',
     primary: true,
@@ -991,11 +1429,15 @@ export function startMayflyTerminal(
     },
     invalidate: () => surfaces.invalidate(),
   })
+  const focusPane = (component: MayflyFocusable): void => {
+    runtime.setFocus(component)
+  }
+  const canSwitchFocus = (): boolean => !surfaces.views.blocksPointerLeave()
   const alternateLanes: Record<SurfacePlacement, SurfaceLaneContainer> = {
-    header: new SurfaceLaneContainer(surfaces, 'header', () => surfaces.layout(terminal.columns, terminal.rows), () => SURFACE_HEADER_MAX_ROWS),
-    left: new SurfaceLaneContainer(surfaces, 'left', () => surfaces.layout(terminal.columns, terminal.rows), () => Number.MAX_SAFE_INTEGER),
-    right: new SurfaceLaneContainer(surfaces, 'right', () => surfaces.layout(terminal.columns, terminal.rows), () => Number.MAX_SAFE_INTEGER),
-    bottom: new SurfaceLaneContainer(surfaces, 'bottom', () => surfaces.layout(terminal.columns, terminal.rows), bottomLaneBudget),
+    header: new SurfaceLaneContainer(surfaces, 'header', () => surfaces.layout(terminal.columns, terminal.rows), () => SURFACE_HEADER_MAX_ROWS, focusPane, canSwitchFocus),
+    left: new SurfaceLaneContainer(surfaces, 'left', () => surfaces.layout(terminal.columns, terminal.rows), () => Number.MAX_SAFE_INTEGER, focusPane, canSwitchFocus),
+    right: new SurfaceLaneContainer(surfaces, 'right', () => surfaces.layout(terminal.columns, terminal.rows), () => Number.MAX_SAFE_INTEGER, focusPane, canSwitchFocus),
+    bottom: new SurfaceLaneContainer(surfaces, 'bottom', () => surfaces.layout(terminal.columns, terminal.rows), bottomLaneBudget, focusPane, canSwitchFocus),
   }
   const linearLanes: Record<SurfacePlacement, Component> = {
     header: linearLaneComponent('header'),
@@ -1130,13 +1572,135 @@ export function startMayflyTerminal(
     ]
   }
   const background = options.background
-  current.start()
-  outputRecovery?.activate()
-  current.setTerminalColorSchemeNotifications(true)
-  if (onSchemeChange !== undefined) current.onTerminalColorSchemeChange(onSchemeChange)
   let stopped = false
   let suspended = false
   let stopping: Promise<void> | undefined
+  const getOverlays = (): readonly PointerOverlayEntry[] => {
+    const bridge = current as unknown as TuiOverlayBridge
+    if (bridge.overlayStack.length === 0) return []
+    const termWidth = Math.max(1, terminal.columns)
+    const termHeight = Math.max(1, terminal.rows)
+    const visible = bridge.overlayStack
+      .filter(entry => bridge.isOverlayVisible(entry))
+      .toSorted((left, right) => left.focusOrder - right.focusOrder)
+    return visible.map(entry => {
+      const { width, maxHeight } = bridge.resolveOverlayLayout(entry.options, 0, termWidth, termHeight)
+      const lines = entry.component.render(width)
+      const height = maxHeight !== undefined && lines.length > maxHeight ? maxHeight : lines.length
+      const { row, col } = bridge.resolveOverlayLayout(entry.options, height, termWidth, termHeight)
+      return {
+        component: entry.component as PointerOverlayComponent,
+        rect: { x: col, y: row, width, height },
+        capturing: entry.options?.nonCapturing !== true,
+      }
+    })
+  }
+  const snapshotLayout = (frame: LayoutFrame | undefined): PointerLayoutSnapshot | undefined => {
+    if (!(current instanceof TuiAltScreen) || frame === undefined) return undefined
+    const lanes: Array<{ readonly id: string, readonly rect: PointerRect, readonly target: MayflyPointerTarget }> = []
+    for (const placement of ['header', 'left', 'right', 'bottom'] as const) {
+      const lane = alternateLanes[placement]
+      const box = findLayoutBox(frame.root, lane)
+      if (box !== undefined && box.clip.width > 0 && box.clip.height > 0) {
+        lanes.push({ id: placement, rect: box.rect, target: lane })
+      }
+    }
+    const dockBox = dockContainer === undefined ? undefined : findLayoutBox(frame.root, dockContainer)
+    const dockChildren = dockContainer?.getChildren() ?? []
+    let editorOverlay: PointerLayoutSnapshot['editorOverlay']
+    if (dockBox !== undefined) {
+      const lineOffset = dockBox.lineOffset ?? 0
+      for (const span of dockChildren) {
+        const replacement = (span.component as { getEditorReplacement?(): MayflyComponent | null }).getEditorReplacement?.()
+        if (replacement !== undefined && replacement !== null) {
+          editorOverlay = {
+            component: replacement as PointerOverlayComponent,
+            rect: {
+              x: dockBox.rect.x,
+              y: dockBox.rect.y + span.start - lineOffset,
+              width: dockBox.rect.width,
+              height: span.height,
+            },
+          }
+          break
+        }
+      }
+    }
+    const scrollBox = scrollView === undefined ? undefined : getScrollViewBox(frame, scrollView)
+    return {
+      viewport: { width: frame.width, height: frame.height },
+      lanes,
+      ...(dockBox === undefined ? {} : {
+        dock: {
+          rect: dockBox.rect,
+          lineOffset: dockBox.lineOffset ?? 0,
+          children: dockChildren,
+        },
+      }),
+      ...(scrollBox === undefined || scrollView === undefined || contentContainer === undefined ? {} : {
+        content: {
+          rect: scrollBox.rect,
+          scrollTop: scrollView.scrollTop,
+          barColumns: scrollView.barColumns,
+          contentWidth: scrollView.barColumns > 0 && scrollBox.rect.width > scrollView.barColumns
+            ? scrollBox.rect.width - scrollView.barColumns
+            : scrollBox.rect.width,
+          children: contentContainer.getChildSpans(),
+        },
+      }),
+      ...(editorOverlay === undefined ? {} : { editorOverlay }),
+    }
+  }
+  const getLayout = (): PointerLayoutSnapshot | undefined =>
+    snapshotLayout((current as unknown as { currentLayout?: LayoutFrame }).currentLayout)
+  const altSelection = current instanceof TuiAltScreen
+    ? current as unknown as {
+        selectionAnchor?: unknown
+        selectionFocus?: unknown
+        selectionInitialRange?: unknown
+        selectionPressActive?: boolean
+        getSelectionBounds(): unknown
+        applySelection(screen: string[], layout?: LayoutFrame): string[]
+      }
+    : undefined
+  pointerRouter = new PointerRouter({
+    alternate,
+    initialMode: options.mouseMode,
+    writeTerminal: sequence => { if (!stopped && !suspended) terminal.write(sequence) },
+    forwardToViewport: data => viewportInput?.(data),
+    scrollContent: (direction, amount) => runtime.scrollContent(direction, amount),
+    requestRender: () => { current.requestRender() },
+    getOverlays,
+    getLayout,
+    ...(altSelection === undefined ? {} : {
+      clearSelection: () => {
+        const hadBounds = altSelection.getSelectionBounds() !== undefined
+        altSelection.selectionAnchor = undefined
+        altSelection.selectionFocus = undefined
+        altSelection.selectionInitialRange = undefined
+        altSelection.selectionPressActive = false
+        return hadBounds
+      },
+    }),
+  })
+  if (altSelection !== undefined) {
+    const baseApplySelection = altSelection.applySelection.bind(current)
+    altSelection.applySelection = (screen: string[], layout?: LayoutFrame): string[] => {
+      let nextScreen = screen
+      if (altSelection.selectionPressActive !== true && altSelection.getSelectionBounds() === undefined && pointerRouter !== undefined) {
+        const hoverRect = pointerRouter.resolveHover(snapshotLayout(layout))
+        if (hoverRect !== undefined) {
+          nextScreen = applyHoverHighlight(nextScreen, hoverRect, scrollbarColors(), current.terminal.columns)
+        }
+      }
+      return baseApplySelection(nextScreen, layout)
+    }
+  }
+  current.start()
+  pointerRouter.applyTerminalMode()
+  outputRecovery?.activate()
+  current.setTerminalColorSchemeNotifications(true)
+  if (onSchemeChange !== undefined) current.onTerminalColorSchemeChange(onSchemeChange)
   const runtime: MayflyTerminalRuntime = {
     mode: alternate ? 'alternate' : 'main',
     get columns() {
@@ -1342,6 +1906,7 @@ export function startMayflyTerminal(
       if (suspended) throw new Error('mayfly terminal suspend is already in flight')
       if (stopped) throw new Error('mayfly terminal is stopped; suspend refused')
       suspended = true
+      pointerRouter.reset()
       outputRecovery?.deactivate()
       // Main-screen mode: the child appends below the content in the
       // scrollback tail, so stop() takes no preserveScreen option — the
@@ -1368,6 +1933,7 @@ export function startMayflyTerminal(
         // renderer must not restart; the settlement propagates as-is.
         if (!stopped) {
           current.start()
+          pointerRouter.applyTerminalMode()
           outputRecovery?.activate()
           // stop() disabled OSC 2031 notifications; re-arm them, then force
           // a full repaint — start()'s self-SIGWINCH (Unix) has already
@@ -1383,11 +1949,15 @@ export function startMayflyTerminal(
       // instance, and the sequence itself is the pure core helper's.
       terminal.write(buildTitleOsc0(title))
     },
+    setMouseMode(mode) {
+      pointerRouter.setMouseMode(mode)
+    },
     async stop() {
       // Memoized single-shot: every caller receives the first caller's
       // promise and so settles only once the terminal is restored.
       stopping ??= (async () => {
         stopped = true
+        pointerRouter.reset()
         // The guard leaves first so the drain below never repaints into a
         // screen that is about to be left.
         outputRecovery?.deactivate()
@@ -1402,7 +1972,7 @@ export function startMayflyTerminal(
           // tty — draining would steal the child's input and a second tui
           // stop would replay the teardown sequences.
         } finally {
-          removeWheelNormalizer()
+          removePointerRouter()
           removeViewportInput()
           removeContentScrollHandler()
           removeNavigationNormalizer()

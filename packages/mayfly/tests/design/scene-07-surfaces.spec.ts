@@ -70,7 +70,7 @@ describe('scene 7 Surfaces and scroll', () => {
     const S1 = (text: string, tone?: Tone) => S(text, tone)
     const body = ui.stack.column([
       caption('overlay: rounded, focus border color'), ui.surface({ title: 'Approve bash?', chrome: 'overlay', subtitle: 'optional subtitle (muted)', badges: [S1('1 of 3 waiting', 'muted')], child: ui.text('Runs: pnpm build'), footer: ui.richText([mu('optional custom footer')]) }),
-      caption('surface: rounded, quiet border color'), ui.surface({ title: 'Select a model', chrome: 'surface', child: ui.text('→ DeepSeek/DeepSeek-V4-Pro') }),
+      caption('surface: top and bottom rules, quiet border color'), ui.surface({ title: 'Select a model', chrome: 'surface', child: ui.text('→ DeepSeek/DeepSeek-V4-Pro') }),
       caption('lane: rules only (the queue pane head)'), ui.surface({ title: 'Queued (2) · ↑ recall newest', chrome: 'lane', child: ui.text('Queued: also update the footer') }),
       caption('none: a bare bold title (the todo pane)'), ui.surface({ title: 'Todo', chrome: 'none', child: ui.text('  ✓ read the config') }),
     ])

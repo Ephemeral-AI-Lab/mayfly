@@ -388,7 +388,7 @@ describe('mountRemoteEditor', () => {
     expect(help).toHaveBeenCalledOnce()
   })
 
-  it('keeps focused wheel reports at the boundary and routes page, marker and tail actions through core', async () => {
+  it('leaves wheel reports for pointer routing and routes page, marker and tail actions through core', async () => {
     const { ctx, editor, screen, components, offScroll } = await fixture()
     const handle = mountRemoteEditor(ctx, screen, components, colors, { submit: vi.fn(), onError: vi.fn(), cancel: vi.fn(), exit: vi.fn() })
     const scroll = vi.mocked(screen.setContentScrollHandler).mock.calls[0]![0]!
@@ -396,10 +396,8 @@ describe('mountRemoteEditor', () => {
     expect(scroll('\x1b[5~')).toBe(false)
     expect(screen.scrollContent).not.toHaveBeenCalled()
     dock.focused = true
-    expect(scroll('\x1b[<64;2;3M')).toBe(true)
-    expect(screen.scrollContent).toHaveBeenLastCalledWith('up', 3)
-    expect(scroll('\x1b[<65;2;3M')).toBe(true)
-    expect(screen.scrollContent).toHaveBeenLastCalledWith('down', 3)
+    expect(scroll('\x1b[<64;2;3M')).toBe(false)
+    expect(scroll('\x1b[<65;2;3M')).toBe(false)
     expect(scroll('\x1b[5~')).toBe(false)
     expect(screen.scrollContent).toHaveBeenLastCalledWith('up', 26)
     vi.mocked(screen.scrollContent).mockReturnValue(true)
@@ -410,16 +408,20 @@ describe('mountRemoteEditor', () => {
     ctx.on('mayfly/request-new-messages', newMessages)
     expect(scroll('\x1b[F')).toBe(false)
     expect(newMessages).not.toHaveBeenCalled()
+    // Ctrl+End always jumps to new messages / bottom even while a prompt draft is present.
+    expect(scroll('\x1b[1;5F')).toBe(true)
+    expect(newMessages).toHaveBeenCalledTimes(1)
     editor.getText = vi.fn(() => '')
     expect(scroll('\x1b[F')).toBe(true)
-    expect(newMessages).toHaveBeenCalledOnce()
+    expect(newMessages).toHaveBeenCalledTimes(2)
     expect(scroll('x')).toBe(false)
     expect(editor.setText).not.toHaveBeenCalled()
     handle.dispose()
     expect(offScroll).toHaveBeenCalledOnce()
     expect(scroll('\x1b[<64;2;3M')).toBe(false)
+    expect(scroll('\x1b[1;5F')).toBe(false)
     expect(scroll('\x1b[F')).toBe(false)
-    expect(newMessages).toHaveBeenCalledOnce()
+    expect(newMessages).toHaveBeenCalledTimes(2)
   })
 
   it('honors scroll rebindings and clamps page movement on a short terminal', async () => {
@@ -430,8 +432,6 @@ describe('mountRemoteEditor', () => {
     dock.focused = true
     scroll('\x1b[5~')
     expect(screen.scrollContent).toHaveBeenLastCalledWith('up', 1)
-    ctx.mayflyKeymap.bind('ui.up', 'ctrl+up')
-    expect(scroll('\x1b[<64;2;3M')).toBe(false)
     ctx.mayflyKeymap.bind('ui.page-up', 'ctrl+pageUp')
     vi.mocked(screen.scrollContent).mockClear()
     expect(scroll('\x1b[5~')).toBe(false)

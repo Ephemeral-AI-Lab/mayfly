@@ -32,8 +32,8 @@ describe('paintDrawer', () => {
     const rows = plain(paintDrawer(paint({ view: commands(3, 1) })))
     expect(rows).toHaveLength(3)
     for (const row of rows) expect(visibleWidth(row)).toBe(60)
-    expect(rows[0]).toMatch(/^ {2}  \/mod0 /u)
-    expect(rows[1]).toMatch(/^ {2}→ \/mod1 /u)
+    expect(rows[0]).toMatch(/^  \/mod0 /u)
+    expect(rows[1]).toMatch(/^→ \/mod1 /u)
   })
 
   it('shows a window of the list that keeps the focused row in view', () => {
@@ -47,14 +47,14 @@ describe('paintDrawer', () => {
     const view = { ...commands(2), items: [{ label: '/bad', value: '/bad', problem: 'the source timed out' }, { label: '/ok', value: '/ok' }] }
     const rows = plain(paintDrawer(paint({ view })))
     expect(rows[0]).toContain('!')
-    expect(rows[1]).toContain('the source timed out')
+    expect(rows[1]).toMatch(/^  the source timed out/u)
     expect(rows).toHaveLength(3)
   })
 
   it('gives the last row to the wait, and takes its place out of the list', () => {
     const rows = plain(paintDrawer(paint({ view: commands(9, 0), wait: 'Waiting for wiki…' })))
     expect(rows).toHaveLength(DRAWER_ROWS)
-    expect(rows.at(-1)).toContain('Waiting for wiki…')
+    expect(rows.at(-1)).toMatch(/^  Waiting for wiki…/u)
   })
 
   it('shows a source tag at the right edge of an extension row, cut when long', () => {
@@ -93,8 +93,9 @@ describe('paintDrawer', () => {
       ],
     }
     const [file, folder] = plain(paintDrawer(paint({ view, width: 60 })))
-    expect(file).toContain('src/core/ui-prompt.ts')
+    expect(file).toMatch(/^→ src\/core\/ui-prompt\.ts/u)
     expect(file).toContain('↗ Ctrl+G')
+    expect(folder).toMatch(/^  src\/core\//u)
     expect(folder).not.toContain('↗ Ctrl+G')
   })
 

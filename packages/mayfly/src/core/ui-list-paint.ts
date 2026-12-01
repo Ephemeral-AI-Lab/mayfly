@@ -7,8 +7,10 @@
  * @module @ephemeral-ai/mayfly/core/ui-list-paint
  */
 
+import { stripVTControlCharacters } from 'node:util'
 import { fitSpans, hasMotion } from './ui-motion-text.ts'
 import type { MayflyInlineSpan, MayflyListCell, MayflyListItem, MayflyListNode } from '@ephemeral-ai/mayfly-ui'
+import type { PointerRect } from './mouse.ts'
 import type { MayflySemanticColors } from './types.ts'
 import { scanContentLines, type ContentLineScan } from './content-segments.ts'
 import { paintSpan, paintTone } from './ui-paint.ts'
@@ -79,9 +81,19 @@ interface RowFlags {
 }
 
 type Entry =
-  | { readonly kind: 'group' | 'rule' | 'gap', readonly lines: readonly string[] }
-  | ({ readonly kind: 'body', readonly lines: readonly string[] } & RowFlags)
-  | ({ readonly kind: 'item', readonly id: string, readonly lines: readonly string[] } & RowFlags)
+  | { readonly kind: 'group' | 'rule' | 'gap' | 'filter', readonly lines: readonly string[] }
+  | ({ readonly kind: 'body', readonly id: string, readonly spec: ListRowSpec, readonly lines: readonly string[] } & RowFlags)
+  | ({ readonly kind: 'item', readonly id: string, readonly spec: ListRowSpec, readonly lines: readonly string[] } & RowFlags)
+
+/** The 0-based start column of a row's native disclosure glyph (`▸`/`▾`), matching {@link prefixOf}. */
+function disclosureStartCol(item: MayflyListItem, depth: number): number {
+  return 2 + (item.indent ?? 0) + (depth === 0 ? 0 : depth * 2)
+}
+
+/** The 0-based start column of a row's label text, matching {@link prefixOf}. */
+function labelStartCol(item: MayflyListItem, spec: ListRowSpec, numbered: boolean, digits: number, hasCheck: boolean): number {
+  return disclosureStartCol(item, spec.depth) + (spec.expandable ? 2 : 0) + (numbered ? digits + 2 : 0) + (hasCheck ? 2 : 0)
+}
 
 const strong = (text: string): string => `\x1b[1m${text}\x1b[22m`
 const DEFAULT_METER_WIDTH = 8
@@ -574,13 +586,13 @@ function paintItemEntries(context: ListPaintContext, spec: ListRowSpec, group: s
   // arrow. The band keeps a column free at each edge of the list.
   const banded = node.marker === 'band' && options.focused && options.cursorId !== undefined && (on || within(item, options.cursorId, parents))
   const block = options.cursorId !== undefined && (on || within(item, options.cursorId, parents))
-  entries.push({ kind: 'item', id: item.id, lines: painted, banded, block })
+  entries.push({ kind: 'item', id: item.id, spec, lines: painted, banded, block })
   if (!leaded && spec.open && item.body !== undefined) {
     const counters = options.memo?.counters
     const body = options.memo === undefined || moves
       ? bodyLines(spec, available, colors, options.body, counters)
       : options.memo.cache.readLines(colors, item, `body\x01${String(available)}\x01${options.flow === true ? 1 : 0}\x01${node.highlight?.current === undefined ? 0 : 1}`, () => bodyLines(spec, available, colors, options.body, counters), counters)
-    if (body.length > 0) entries.push({ kind: 'body', lines: body, banded, block })
+    if (body.length > 0) entries.push({ kind: 'body', id: item.id, spec, lines: body, banded, block })
   }
   return { entries, group, focusedWithout, footerFor }
 }
@@ -600,11 +612,25 @@ function applyBand(entries: readonly Entry[], available: number, colors: MayflyS
     : entry.banded ? { ...entry, lines: mapRows(entry.lines, line => bandRow(line, available, colors)) } : entry)
 }
 
-/**
- * The lines of a list, windowed to `height`. `node` carries the list's presentation fields; `options.rows` are the
- * materialized visible rows in order. The painted rows come from the memo when an item's state bits are unchanged.
- */
-export function paintList(node: ListNodeView, width: number, height: number, colors: MayflySemanticColors, options: ListPaintOptions): string[] {
+interface ListLayout {
+  readonly available: number
+  readonly shown: readonly Entry[]
+  readonly starts: readonly number[]
+  readonly lineCount: number
+  readonly limit: number
+  readonly begin: number
+  readonly lines: string[]
+  readonly hiddenAbove: number
+  readonly hiddenBelow: number
+  readonly marked: boolean
+  readonly segmentInfo: { readonly label: string | undefined } | null
+  readonly needsFooter: boolean
+  readonly footerFor: SegmentView | undefined
+  readonly focusedWithout: boolean
+}
+
+/** Shared entry-building and windowing math for {@link paintList} and {@link hitListAt}. */
+function computeListLayout(node: ListNodeView, width: number, height: number, colors: MayflySemanticColors, options: ListPaintOptions, emitLocate: boolean): ListLayout {
   // The wrapper hands over a finite width; the floor of one column keeps every ladder total.
   const available = Math.max(1, Math.floor(width))
   const numbered = node.numbered !== undefined && node.numbered !== false
@@ -614,7 +640,7 @@ export function paintList(node: ListNodeView, width: number, height: number, col
   const entries: Entry[] = []
   let group: string | undefined
   let footerFor: SegmentView | undefined
-  if (options.lead !== undefined) entries.push({ kind: 'group', lines: [options.lead] })
+  if (options.lead !== undefined) entries.push({ kind: 'filter', lines: [options.lead] })
   // The line is reserved while any row of the list carries a segment, so focus never moves a row.
   const segmentInfo = segmentOf(node.items)
   const needsFooter = segmentInfo !== null
@@ -663,7 +689,7 @@ export function paintList(node: ListNodeView, width: number, height: number, col
   const starts: number[] = []
   let lineCount = 0
   for (const entry of shown) { starts.push(lineCount); lineCount += entry.lines.length }
-  if (options.locate !== undefined) {
+  if (emitLocate && options.locate !== undefined) {
     // Only flow content is painted whole: a windowed list's lines are relative to its window.
     const at = options.flow === true && shown === laid ? shown.findIndex(entry => entry.kind === 'item' && entry.id === options.locate!.id) : -1
     options.locate.found(at < 0 ? undefined : starts[at])
@@ -688,31 +714,148 @@ export function paintList(node: ListNodeView, width: number, height: number, col
     hiddenAbove += begin
     hiddenBelow += lineCount - begin - limit
   }
-  // Rows past either edge are marked in the gutter of the edge row (`↑`, `↓`) and counted in a muted row under the list.
   const marked = hiddenAbove + hiddenBelow > 0
-  if (marked) {
-    const last = Math.min(lineCount, limit) - 1
+  return { available, shown, starts, lineCount, limit, begin, lines, hiddenAbove, hiddenBelow, marked, segmentInfo, needsFooter, footerFor, focusedWithout }
+}
+
+/**
+ * The lines of a list, windowed to `height`. `node` carries the list's presentation fields; `options.rows` are the
+ * materialized visible rows in order. The painted rows come from the memo when an item's state bits are unchanged.
+ */
+export function paintList(node: ListNodeView, width: number, height: number, colors: MayflySemanticColors, options: ListPaintOptions): string[] {
+  const layout = computeListLayout(node, width, height, colors, options, true)
+  let lines = layout.lines
+  // Rows past either edge are marked in the gutter of the edge row (`↑`, `↓`) and counted in a muted row under the list.
+  if (layout.marked) {
+    const last = Math.min(layout.lineCount, layout.limit) - 1
     lines = mapRows(lines, (line, index) => {
-      const glyph = index === 0 && hiddenAbove > 0 ? '↑' : index === last && hiddenBelow > 0 ? '↓' : undefined
+      const glyph = index === 0 && layout.hiddenAbove > 0 ? '↑' : index === last && layout.hiddenBelow > 0 ? '↓' : undefined
       return glyph === undefined || !line.startsWith(' ') ? line : `${colors.muted(glyph)}${line.slice(1)}`
     })
   }
   const tail: string[] = []
-  if (marked) {
-    const count = hiddenAbove + hiddenBelow
+  if (layout.marked) {
+    const count = layout.hiddenAbove + layout.hiddenBelow
     const text = options.translate?.('… +{count} more', { count }) ?? `… +${String(count)} more`
     tail.push(`   ${colors.muted(text)}`)
   }
-  if (needsFooter) {
+  if (layout.needsFooter) {
     // A focused row without a segment says so on the same line, so the line is never an unexplained gap.
     const absent = (): string => {
-      const label = segmentInfo.label ?? options.segmentLabel ?? 'Options'
+      const label = layout.segmentInfo!.label ?? options.segmentLabel ?? 'Options'
       const reason = options.translate?.('no choice') ?? 'no choice'
       return `  ${colors.muted(`○ ${label}: ${reason}`)}`
     }
-    tail.push('', footerFor !== undefined ? segmentLine(footerFor, available, colors, footerFor.segment.label ?? options.segmentLabel ?? 'Options') : focusedWithout ? clipRow(absent(), available) : '')
+    tail.push('', layout.footerFor !== undefined ? segmentLine(layout.footerFor, layout.available, colors, layout.footerFor.segment.label ?? options.segmentLabel ?? 'Options') : layout.focusedWithout ? clipRow(absent(), layout.available) : '')
   }
   return tail.length === 0 ? lines : concatRows(lines, tail)
+}
+
+/** Full-row band rectangle matching {@link bandRow} (`Ctrl+X` 1-column left/right margin). */
+function listBandRect(available: number, y: number, height: number): PointerRect {
+  return available > 2
+    ? { x: 1, y, width: available - 2, height }
+    : { x: 0, y, width: available, height }
+}
+
+/** Semantic hit target inside a windowed `list` rendered by {@link paintList}, carrying its control-local hover rect. */
+export type ListHit =
+  | {
+    readonly kind: 'row'
+    readonly itemId: string
+    readonly onDisclosure: boolean
+    readonly onSegment: boolean
+    readonly segmentDelta?: -1 | 1
+    readonly isInputRow: boolean
+    readonly rect: PointerRect
+  }
+  | { readonly kind: 'more', readonly direction: 'up' | 'down', readonly rect: PointerRect }
+  | { readonly kind: 'filter', readonly rect: PointerRect }
+
+/**
+ * Hit-test a windowed `list` in 0-based local coordinates, sharing exact entry-building, windowing,
+ * disclosure column, overflow indicator, and segment footer math with {@link paintList}.
+ */
+export function hitListAt(
+  node: ListNodeView,
+  width: number,
+  height: number,
+  colors: MayflySemanticColors,
+  options: ListPaintOptions,
+  localX: number,
+  localY: number,
+): ListHit | undefined {
+  if (!Number.isFinite(localX) || !Number.isFinite(localY)) return undefined
+  const available = Math.max(1, Math.floor(width))
+  const col = Math.floor(localX)
+  const row = Math.floor(localY)
+  if (col < 0 || col >= available || row < 0) return undefined
+  const layout = computeListLayout(node, width, height, colors, options, false)
+  const visibleLines = Math.min(layout.lineCount, layout.limit)
+  if (row < visibleLines) {
+    if (col === 0 && row === 0 && layout.hiddenAbove > 0 && layout.lines[0]?.startsWith(' ') === true) {
+      return { kind: 'more', direction: 'up', rect: { x: 0, y: 0, width: 1, height: 1 } }
+    }
+    if (col === 0 && row === visibleLines - 1 && layout.hiddenBelow > 0 && layout.lines[visibleLines - 1]?.startsWith(' ') === true) {
+      return { kind: 'more', direction: 'down', rect: { x: 0, y: visibleLines - 1, width: 1, height: 1 } }
+    }
+    const absoluteLine = layout.begin + row
+    let entryIndex = -1
+    for (let index = 0; index < layout.shown.length; index += 1) {
+      const start = layout.starts[index]!
+      if (absoluteLine >= start && absoluteLine < start + layout.shown[index]!.lines.length) {
+        entryIndex = index
+        break
+      }
+    }
+    if (entryIndex < 0) return undefined
+    const entry = layout.shown[entryIndex]!
+    if (entry.kind === 'filter') return { kind: 'filter', rect: listBandRect(available, row, 1) }
+    if (entry.kind !== 'item' && entry.kind !== 'body') return undefined
+    const spec = entry.spec
+    const item = spec.item
+    if (item.disabled === true || item.rule !== undefined || item.gap === true) return undefined
+    const entryStart = layout.starts[entryIndex]!
+    const entryEnd = entryStart + entry.lines.length
+    const visStart = Math.max(layout.begin, entryStart) - layout.begin
+    const visEnd = Math.min(layout.begin + visibleLines, entryEnd) - layout.begin
+    const rowOffset = absoluteLine - entryStart
+    const discCol = disclosureStartCol(item, spec.depth)
+    const onDisclosure = entry.kind === 'item' && rowOffset === 0 && spec.expandable && col >= discCol && col < discCol + 2
+    return {
+      kind: 'row',
+      itemId: item.id,
+      onDisclosure,
+      onSegment: false,
+      isInputRow: item.input !== undefined,
+      rect: listBandRect(available, visStart, Math.max(1, visEnd - visStart)),
+    }
+  }
+  if (layout.marked && row === visibleLines) {
+    return { kind: 'more', direction: layout.hiddenBelow > 0 ? 'down' : 'up', rect: listBandRect(available, row, 1) }
+  }
+  if (layout.needsFooter) {
+    const segmentRowY = visibleLines + (layout.marked ? 1 : 0) + 1
+    if (row === segmentRowY && layout.footerFor !== undefined && options.cursorId !== undefined) {
+      const enabledCount = layout.footerFor.segment.options.filter(option => option.disabled !== true).length
+      if (enabledCount < 2) return undefined
+      const line = segmentLine(layout.footerFor, layout.available, colors, layout.footerFor.segment.label ?? options.segmentLabel ?? 'Options')
+      const segWidth = Math.min(layout.available, visibleWidth(line))
+      if (col >= 2 && col < segWidth) {
+        const midpoint = 2 + Math.floor((segWidth - 2) / 2)
+        return {
+          kind: 'row',
+          itemId: options.cursorId,
+          onDisclosure: false,
+          onSegment: true,
+          segmentDelta: col < midpoint ? -1 : 1,
+          isInputRow: false,
+          rect: listBandRect(available, segmentRowY, 1),
+        }
+      }
+    }
+  }
+  return undefined
 }
 
 /** Prefix sums over per-row block heights: a row costs a binary search, and a height change a point update. */
@@ -767,6 +910,8 @@ interface FlowListPaintInput {
 /** One item's materialized entries: its group heading, head lines, and open body. */
 interface FlowBlock {
   readonly item: MayflyListItem
+  readonly spec: ListRowSpec
+  readonly labelCol: number
   readonly entries: readonly Entry[]
   /** The rows the entries reported when the block was built. */
   readonly height: number
@@ -780,6 +925,30 @@ interface FlowBlock {
   readonly groupAfter: string | undefined
   /** A body with a motion span must paint on every clock frame, as in a whole paint. */
   readonly motion: boolean
+}
+
+/** Semantic hit result inside a {@link FlowListPainter} (e.g. `TranscriptView`). */
+export interface FlowListHit {
+  /** Owner item id (resolving `disabled: true` sub-items that carry `under` back to their owner). */
+  readonly itemId: string
+  /** Exact raw list item id at the clicked row before `under` resolution. */
+  readonly rawItemId: string
+  /** 0-based row offset within the raw item's own rows (excluding group heading). */
+  readonly rowOffsetInItem: number
+  /** True when the click landed on the owner item's first row. */
+  readonly isHeadRow: boolean
+  /** True when the click landed directly on a `▸`/`▾` disclosure glyph. */
+  readonly onDisclosure: boolean
+  /** True when the hit block/header is currently folded/collapsed. */
+  readonly isCollapsed: boolean
+  /** True when the hit item supports expand/collapse disclosure. */
+  readonly isExpandable: boolean
+  /** True when the click landed on a truncation/overflow row (`▸ N more lines`, `… +N more`, `.more`, `.hint`). */
+  readonly isMoreRow: boolean
+  /** True when the resolved owner item is disabled/non-interactive. */
+  readonly disabled: boolean
+  /** Control-local 0-based hover band rectangle spanning the owner's full Ctrl+X block (1-column margin). */
+  readonly rect: PointerRect
 }
 
 const recordKey = (values: Readonly<Record<string, string>> | undefined): string => values === undefined
@@ -895,8 +1064,10 @@ export class FlowListPainter implements RowSource {
         if (source?.revision !== undefined) sources.push(source)
       }
       const item = spec.item
+      const selected = options.selectedIds.includes(item.id)
+      const labelCol = labelStartCol(item, spec, numbered, digits, checkOf(node, spec, selected, options.selectedIds) !== '')
       return {
-        item, entries, height, sources, stamp: stampOf(sources),
+        item, spec, labelCol, entries, height, sources, stamp: stampOf(sources),
         lead: entries[0]?.kind === 'group' ? entries[0].lines.length : 0,
         groupBefore: group,
         groupAfter: painted.group,
@@ -1064,6 +1235,93 @@ export class FlowListPainter implements RowSource {
     if (index === undefined) return undefined
     this.settle()
     return this.tree.sum(index - 1) + this.blocks[index]!.lead
+  }
+
+  /** Whether `candidate` is `ownerId` or sits under it via `under` (matching {@link within} for `bandRow`). */
+  private belongsToBlock(candidate: MayflyListItem, ownerId: string): boolean {
+    if (candidate.id === ownerId) return true
+    let parent = candidate.under
+    for (let depth = 0; parent !== undefined && depth < 4; depth += 1) {
+      if (parent === ownerId) return true
+      const parentIndex = this.byId.get(parent)
+      if (parentIndex === undefined) break
+      parent = this.blocks[parentIndex]!.item.under
+    }
+    return false
+  }
+
+  /**
+   * Hit-test a flow list at 0-based `(localX, localY)` in O(log N) via {@link RowFenwick.locate}.
+   * Resolves `disabled: true` sub-items carrying `under` back to their owner id, computes the full
+   * contiguous `Ctrl+X` block band matching {@link within}, and distinguishes disclosure/collapsed
+   * headers and `… +N more` rows from selectable block text.
+   */
+  hitAt(localX: number, localY: number): FlowListHit | undefined {
+    this.settle()
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) return undefined
+    const col = Math.floor(localX)
+    const row = Math.floor(localY)
+    if (this.blocks.length === 0 || row < 0 || row >= this.itemTotal || col < 0 || col >= this.declared) return undefined
+    const at = this.tree.locate(row)
+    const block = this.blocks[at]
+    if (block === undefined) return undefined
+    const offsetInBlock = row - this.tree.sum(at - 1)
+    let remaining = offsetInBlock
+    let entryIndex = 0
+    while (entryIndex < block.entries.length && remaining >= block.entries[entryIndex]!.lines.length) {
+      remaining -= block.entries[entryIndex]!.lines.length
+      entryIndex += 1
+    }
+    const entry = block.entries[entryIndex]
+    if (entry === undefined || (entry.kind !== 'item' && entry.kind !== 'body')) return undefined
+    const item = block.item
+    const rawItemId = item.id
+    let owner = item
+    let ownerIndex = at
+    for (let depth = 0; owner.disabled === true && owner.under !== undefined && depth < 4; depth += 1) {
+      const parentIndex = this.byId.get(owner.under)
+      if (parentIndex === undefined) break
+      ownerIndex = parentIndex
+      owner = this.blocks[parentIndex]!.item
+    }
+    const itemId = owner.id
+    const disabled = owner.disabled === true || owner.gap === true || owner.rule !== undefined
+    const rowOffsetInItem = offsetInBlock - block.lead
+    const isHeadRow = rawItemId === itemId && entry.kind === 'item' && rowOffsetInItem === 0
+    const isWrapMore = entry.kind === 'item' && item.wrapMax !== undefined && rowOffsetInItem === item.wrapMax && entry.lines.length > item.wrapMax
+    const isSubMore = rawItemId !== itemId && (rawItemId.endsWith('.more') || rawItemId.endsWith('.before') || rawItemId.endsWith('.earlier') || rawItemId.endsWith('.hint'))
+    const isMoreText = (rawItemId !== itemId || entry.kind === 'body')
+      && /^[\s│╰⎿]*…\s*\+/u.test(stripVTControlCharacters(entry.lines[remaining] ?? ''))
+    const isMoreRow = isWrapMore || isSubMore || isMoreText
+    let isExpandable = false
+    let isCollapsed = false
+    let onDisclosure = false
+    if (block.spec.expandable) {
+      isExpandable = true
+      isCollapsed = !block.spec.open
+      const discCol = disclosureStartCol(item, block.spec.depth)
+      onDisclosure = isHeadRow && col >= discCol && col < discCol + 2
+    } else if (isHeadRow && (item.label.startsWith('▸') || item.label.startsWith('▾'))) {
+      isExpandable = true
+      isCollapsed = item.label.startsWith('▸')
+      onDisclosure = col >= block.labelCol && col < block.labelCol + 2
+    } else if (isWrapMore) {
+      isExpandable = true
+      isCollapsed = true
+    }
+    let rect: PointerRect
+    if (disabled) {
+      rect = listBandRect(this.declared, row, 1)
+    } else {
+      let firstIdx = Math.min(at, ownerIndex)
+      let lastIdx = Math.max(at, ownerIndex)
+      while (firstIdx > 0 && this.belongsToBlock(this.blocks[firstIdx - 1]!.item, itemId)) firstIdx -= 1
+      while (lastIdx + 1 < this.blocks.length && this.belongsToBlock(this.blocks[lastIdx + 1]!.item, itemId)) lastIdx += 1
+      const blockTop = this.tree.sum(firstIdx - 1) + this.blocks[firstIdx]!.lead
+      const blockBottom = this.tree.sum(lastIdx)
+      rect = listBandRect(this.declared, blockTop, Math.max(1, blockBottom - blockTop))
+    }
+    return { itemId, rawItemId, rowOffsetInItem, isHeadRow, onDisclosure, isCollapsed, isExpandable, isMoreRow, disabled, rect }
   }
 
   private reindex(): void {

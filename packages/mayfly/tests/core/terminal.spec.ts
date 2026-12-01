@@ -1287,12 +1287,15 @@ describe('alternate-screen runtime', () => {
   it('routes wheel reports by pointer position over a focused dock surface', async () => {
     const terminal = new AltScreenTerminal(40, 10)
     const runtime = startMayflyTerminal(terminal, { screenMode: 'alternate' })
-    const received: string[] = []
-    const dock: MayflyFocusable & { handleInput(data: string): void } = {
+    const wheels: Array<{ direction: 'up' | 'down', localX: number, localY: number }> = []
+    const dock: MayflyFocusable & { handleWheel(direction: 'up' | 'down', localX: number, localY: number): boolean } = {
       focused: false,
       render: () => ['dock'],
       invalidate: () => {},
-      handleInput: data => received.push(data),
+      handleWheel: (direction, localX, localY) => {
+        wheels.push({ direction, localX, localY })
+        return true
+      },
     }
     runtime.addBottomChild(dock)
     runtime.addChild({
@@ -1308,17 +1311,17 @@ describe('alternate-screen runtime', () => {
     terminal.sendInput('\x1b[<64;1;1M')
     await waitForRender()
     expect((runtime.tui as TUI & { viewportTop?: number }).viewportTop).toBe(before - 3)
-    expect(received).toEqual([])
+    expect(wheels).toEqual([])
 
     terminal.sendInput('\x1b[<64;1;10M')
     await waitForRender()
-    expect(received).toEqual(['\x1b[A'])
+    expect(wheels).toEqual([{ direction: 'up', localX: 0, localY: 0 }])
     expect((runtime.tui as TUI & { viewportTop?: number }).viewportTop).toBe(before - 3)
 
-    // Horizontal wheel reports never normalize into direction keys.
+    // Horizontal wheel reports are dropped cleanly without scrolling.
     terminal.sendInput('\x1b[<66;1;10M')
     await waitForRender()
-    expect(received).toEqual(['\x1b[A'])
+    expect(wheels).toEqual([{ direction: 'up', localX: 0, localY: 0 }])
 
     await runtime.stop()
     terminal.dispose()
@@ -1573,11 +1576,16 @@ describe('alternate-screen runtime', () => {
     const terminal = new FakeTerminal(40, 10)
     const runtime = startMayflyTerminal(terminal, { screenMode: 'alternate' })
     const received: string[] = []
-    const panel: MayflyFocusable & { handleInput(data: string): void } = {
+    const wheels: ('up' | 'down')[] = []
+    const panel: MayflyFocusable & {
+      handleInput(data: string): void
+      handleWheel(direction: 'up' | 'down'): boolean
+    } = {
       focused: false,
       render: () => ['panel'],
       invalidate: () => {},
       handleInput: data => received.push(data),
+      handleWheel: direction => { wheels.push(direction); return true },
     }
     runtime.addBottomChild(panel)
     runtime.setFocus(panel)
@@ -1600,9 +1608,9 @@ describe('alternate-screen runtime', () => {
     terminal.sendInput('\x1b[57425;1:1u')
     terminal.sendInput('\x1b[57426;1:1u')
 
+    expect(wheels).toEqual(['down'])
     expect(received).toEqual([
       '\x1b[A',
-      '\x1b[B',
       '\x1b[B',
       '\x1b[6~',
       '\x1b[A',
@@ -2023,22 +2031,30 @@ describe('input listeners on the stable reference', () => {
     await runtime.stop()
   })
 
-  it('normalizes wheel input for a focused surface pane', async () => {
-    const terminal = new FakeTerminal()
+  it('routes wheel input pointer-first to a hovered surface pane', async () => {
+    const terminal = new FakeTerminal(80, 12)
     const runtime = startMayflyTerminal(terminal, { screenMode: 'alternate' })
-    const received: string[] = []
-    const focused: MayflyFocusable & { handleInput(data: string): void } = {
+    const wheels: ('up' | 'down')[] = []
+    const pane: MayflyFocusable & { handleWheel(direction: 'up' | 'down'): boolean } = {
       focused: false,
       render: () => ['pane'],
       invalidate: () => {},
-      handleInput: data => received.push(data),
+      handleWheel: direction => { wheels.push(direction); return true },
     }
-    runtime.surfaces.register({ id: 'focused-pane', placement: 'right', component: focused })
-    runtime.addChild(focused)
-    runtime.setFocus(focused)
+    runtime.surfaces.register({ id: 'focused-pane', placement: 'right', component: pane })
+    runtime.addChild({ render: () => Array.from({ length: 20 }, (_, i) => `row-${i}`), invalidate: () => {} })
+    runtime.addBottomChild(textComponent('dock'))
+    runtime.requestRender(true)
+    await waitForRender()
 
-    terminal.sendInput('\x1b[<64;1;1M')
-    expect(received).toEqual(['\x1b[A'])
+    // Wheel over the right lane routes to the pane even without focusing it.
+    terminal.sendInput('\x1b[<64;70;2M')
+    expect(wheels).toEqual(['up'])
+    // Wheel over the left content area scrolls the primary transcript instead.
+    const before = (runtime.tui as TUI & { viewportTop?: number }).viewportTop ?? 0
+    terminal.sendInput('\x1b[<64;2;2M')
+    expect(wheels).toEqual(['up'])
+    expect((runtime.tui as TUI & { viewportTop?: number }).viewportTop).toBe(before - 3)
     await runtime.stop()
   })
 

@@ -24,9 +24,27 @@ import { ThemeModelService } from '../frontend/theme.ts'
 
 export { MayflyComponentsService, type MayflyComponentsDeps } from './components.ts'
 export { GutterComponent } from './gutter.ts'
-export { CompletionDrawer } from './completion-drawer.ts'
+export { CompletionDrawer, hitDrawerRow } from './completion-drawer.ts'
 export type { CompletionDrawerSource } from './completion-drawer.ts'
 export { MayflyKeymapError, MayflyKeymapService, type MayflyKeymapErrorCode } from './keymap.ts'
+export {
+  FOCUS_IN_SEQUENCE,
+  FOCUS_OUT_SEQUENCE,
+  containsPoint,
+  isMalformedMouseSequence,
+  normalizePointerHit,
+  parseMouseEvent,
+  resolveMouseMode,
+  type MayflyMouseButton,
+  type MayflyMouseEvent,
+  type MayflyMouseMode,
+  type MayflyMouseModifiers,
+  type MayflyPointerEvent,
+  type MayflyPointerHit,
+  type MayflyPointerHitKind,
+  type MayflyPointerTarget,
+  type PointerRect,
+} from './mouse.ts'
 export { MayflyScreenService } from './screen.ts'
 export { normalizeWheelInput } from './terminal.ts'
 export { sanitizeShellOutput } from './shell-output.ts'

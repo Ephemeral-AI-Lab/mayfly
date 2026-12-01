@@ -42,11 +42,13 @@ export type UiPromptIntent =
   | { readonly kind: 'edit', readonly value: string }
   /** `Backspace` on an empty buffer: the first press selects the last token, the second removes it. */
   | { readonly kind: 'backspace' }
+  /** Direct removal of one token by id (e.g. clicking its chip). */
+  | { readonly kind: 'token-remove', readonly tokenId: string }
   /** Any other key leaves a selected token alone again. */
   | { readonly kind: 'deselect' }
   | { readonly kind: 'recall', readonly direction: 'older' | 'newer' }
   | { readonly kind: 'complete-move', readonly delta: -1 | 1 }
-  | { readonly kind: 'complete-accept' }
+  | { readonly kind: 'complete-accept', readonly itemId?: string }
   | { readonly kind: 'complete-dismiss' }
   | { readonly kind: 'submit' }
 
@@ -157,6 +159,12 @@ export function reducePrompt(model: UiPromptModel, intent: UiPromptIntent): UiPr
       if (selected === undefined) return { model: freezeWire({ ...model, selectedToken: tokens.at(-1)!.id }), effects: [] }
       return { model: freezeWire({ ...model, selectedToken: undefined }), effects: [{ kind: 'token-remove', tokenId: selected.id }] }
     }
+    case 'token-remove': {
+      const target = tokens.find(token => token.id === intent.tokenId)
+      if (target === undefined) return none
+      const next = model.selectedToken === target.id ? freezeWire({ ...model, selectedToken: undefined }) : model
+      return { model: next, effects: [{ kind: 'token-remove', tokenId: target.id }] }
+    }
     case 'recall': {
       if (!promptRecallActive(model)) return none
       const entries = model.definition.recall!
@@ -183,7 +191,8 @@ export function reducePrompt(model: UiPromptModel, intent: UiPromptIntent): UiPr
       return index === model.completion.index ? none : { model: freezeWire({ ...model, completion: { ...model.completion, index } }), effects: [] }
     }
     case 'complete-accept': {
-      const item = model.definition.completions?.items[model.completion.index]
+      const items = model.definition.completions?.items ?? []
+      const item = intent.itemId === undefined ? items[model.completion.index] : items.find(candidate => candidate.id === intent.itemId)
       if (!promptCompletionsOpen(model) || item === undefined) return none
       return { model, effects: [{ kind: 'completion-accept', itemId: item.id }] }
     }

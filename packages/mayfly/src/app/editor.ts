@@ -4,8 +4,8 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { ACTION_CANCEL, ACTION_END, ACTION_FOCUS_STREAM, ACTION_INTERRUPT, ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_PAGE_DOWN, ACTION_PAGE_UP } from '../core/key-actions.ts'
-import { normalizeWheelInput } from '../core/terminal.ts'
+import { ACTION_CANCEL, ACTION_END, ACTION_FOCUS_STREAM, ACTION_INTERRUPT, ACTION_MOVE_DOWN, ACTION_PAGE_DOWN, ACTION_PAGE_UP } from '../core/key-actions.ts'
+import { matchesKeyId } from '../core/key-matching.ts'
 import type { MayflyComponents, MayflyEditor, MayflySemanticColors } from '../core/types.ts'
 import type { MayflyScreenService } from '../core/screen.ts'
 import { memoizedLocaleTranslator } from '../frontend/locale.ts'
@@ -153,17 +153,13 @@ export function mountRemoteEditor(
   slot.focus()
   const offScroll = screen.setContentScrollHandler(data => {
     if (disposed || !extensions.focused) return false
-    const wheel = normalizeWheelInput(data)
-    if (wheel !== undefined) {
-      const direction = ctx.mayflyKeymap.matches(wheel, ACTION_MOVE_UP)
-        ? 'up' : ctx.mayflyKeymap.matches(wheel, ACTION_MOVE_DOWN) ? 'down' : undefined
-      if (direction === undefined) return false
-      screen.scrollContent(direction, 3)
-      return true
-    }
     const pageUp = ctx.mayflyKeymap.matches(data, ACTION_PAGE_UP)
     const pageDown = ctx.mayflyKeymap.matches(data, ACTION_PAGE_DOWN)
     if (pageUp || pageDown) return screen.scrollContent(pageUp ? 'up' : 'down', Math.max(1, screen.rows - 4))
+    if (matchesKeyId(data, 'ctrl+end')) {
+      ctx.emit('mayfly/request-new-messages')
+      return true
+    }
     if (editor.getText().length > 0) return false
     if (ctx.mayflyKeymap.matches(data, ACTION_END)) {
       ctx.emit('mayfly/request-new-messages')

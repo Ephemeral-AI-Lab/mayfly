@@ -75,12 +75,13 @@ function strongTitle(title: string, colors: MayflySemanticColors): string {
 }
 
 /**
- * The inset title rule of a framed surface, `╭ Title ─── badge ╮`: the title bold in text color, the badges at the
- * right of the rule, everything else in the border paint. A narrow width drops the badges first, then ellipsises the
- * title, then drops it; the corners and at least one dash always stay.
+ * The top rule of a double-rule `surface` chrome, `─ Title ─── badge ─`: the title bold in text color, the badges at
+ * the right of the rule, everything else in the border paint. A narrow width drops the badges first, then ellipsises
+ * the title, then drops it; without title or badges, draws a plain horizontal rule.
  */
 function framedTopRule(title: string, badges: string, width: number, paint: (text: string) => string, colors: MayflySemanticColors, align: 'left' | 'right' = 'left', cut: 'start' | 'end' = align === 'right' ? 'start' : 'end'): string {
-  if (width < 2) return paint('╭')
+  if (width < 2) return paint('─')
+  if (title.length === 0 && badges.length === 0) return paint('─'.repeat(width))
   const inner = width - 2
   const titleWidth = title.length === 0 ? 0 : visibleWidth(title) + 2
   const badgeWidth = badges.length === 0 ? 0 : visibleWidth(badges) + 2
@@ -89,17 +90,19 @@ function framedTopRule(title: string, badges: string, width: number, paint: (tex
   // A title that cuts its start keeps its distinguishing end (a path); one that cuts its end keeps its name.
   const elided = (): string => cut === 'start' ? truncateMiddle(title, titleRoom, 'start') : `${sliceByColumn(title, 0, titleRoom - ELLIPSIS_WIDTH, true)}${ELLIPSIS}`
   const fitted = title.length === 0 || titleRoom < 2 ? '' : visibleWidth(title) <= titleRoom ? title : elided()
+  if (fitted.length === 0 && !showBadges) return paint('─'.repeat(width))
   const titleSegment = fitted.length === 0 ? '' : `${paint(' ')}${strongTitle(fitted, colors)}${paint(' ')}`
   const badgeSegment = showBadges ? `${paint(' ')}${badges}${paint(' ')}` : ''
   const fill = paint('─'.repeat(Math.max(0, inner - (fitted.length === 0 ? 0 : visibleWidth(fitted) + 2) - (showBadges ? badgeWidth : 0))))
-  return align === 'right' ? `${paint('╭')}${badgeSegment}${fill}${titleSegment}${paint('╮')}` : `${paint('╭')}${titleSegment}${fill}${badgeSegment}${paint('╮')}`
+  const cap = paint('─')
+  return align === 'right' ? `${cap}${badgeSegment}${fill}${titleSegment}${cap}` : `${cap}${titleSegment}${fill}${badgeSegment}${cap}`
 }
 
 /**
  * The rows a surface paints above its child. A panel (`overlay`) is borderless: a full-width heavy rule (`━`) in the
  * brand ink, the title bold in the same ink with its badges after it, the muted description (`subtitle`), and a blank
- * row, all but the rule inside the panel gutter. The framed `surface` (the editor) returns its top rule `╭ Title ─╮`,
- * and its subtitle sits inside the frame. `lane` is a muted rule carrying the title (`── Title ───`);
+ * row, all but the rule inside the panel gutter. The double-rule `surface` (the editor) returns its top rule `─ Title ─`,
+ * and its subtitle sits under the rule. `lane` is a muted rule carrying the title (`── Title ───`);
  * `none` is the bold title alone.
  */
 export function renderSurfaceHead(node: SurfaceChromeNode, width: number, colors: MayflySemanticColors): string[] {
@@ -144,11 +147,10 @@ export function renderSurfaceHead(node: SurfaceChromeNode, width: number, colors
   return rows
 }
 
-/** The bottom rule of the framed `surface` chrome; every other chrome has none. */
+/** The bottom rule of the double-rule `surface` chrome; every other chrome has none. */
 export function renderSurfaceTail(node: SurfaceChromeNode, width: number, colors: MayflySemanticColors): string[] {
   if (node.chrome !== 'surface') return []
-  const available = safeWidth(width)
-  return [surfaceBorderPaint(colors, node.border)(available < 2 ? '╰' : `╰${'─'.repeat(available - 2)}╯`)]
+  return [surfaceBorderPaint(colors, node.border)('─'.repeat(safeWidth(width)))]
 }
 
 /**
@@ -191,23 +193,85 @@ export function renderList(node: ListNode, width: number, height: number, focus:
   })
 }
 
-/** One action as the kit's `actionTokens` writes it: `[ Label ]` primary, `! Label` danger, a declared key as `(c)`. */
-function actionToken(item: ActionsNode['items'][number], focus: PatternFocus, colors: MayflySemanticColors): { readonly plain: string, readonly value: string, readonly focused: boolean } {
+/** One action's plain text and focus bit, shared by {@link renderActions} and {@link measureActionSpans}. */
+function actionSpec(item: ActionsNode['items'][number], focus: PatternFocus): { readonly plain: string, readonly focused: boolean, readonly busy: boolean, readonly disabled: boolean } {
   const busy = item.busy === true
   const disabled = item.disabled === true
   const focused = focus.focused && focus.key === item.id && !disabled
   const reason = disabled && item.disabledReason !== undefined ? ` — ${item.disabledReason}` : ''
   const label = `${item.label}${item.key === undefined || busy || disabled ? '' : ` (${hintNotation([item.key])})`}`
   const plain = busy ? `… ${label}` : disabled ? `${label}${reason}` : item.intent === 'primary' ? `[ ${label} ]` : item.intent === 'danger' ? `! ${label}` : label
+  return { plain, focused, busy, disabled }
+}
+
+/** One action as the kit's `actionTokens` writes it: `[ Label ]` primary, `! Label` danger, a declared key as `(c)`. */
+function actionToken(item: ActionsNode['items'][number], focus: PatternFocus, colors: MayflySemanticColors): { readonly plain: string, readonly value: string, readonly focused: boolean } {
+  const { plain, focused, busy, disabled } = actionSpec(item, focus)
   // The focused token is inverted with a space either side; the cursor marker takes the column before it.
   if (focused) return { plain, value: `\x1b[7m ${plain} \x1b[27m`, focused }
   const paint = disabled || busy ? colors.muted : item.intent === 'danger' ? colors.error : item.intent === 'primary' ? colors.primary : colors.text
   return { plain, value: paint(plain), focused }
 }
 
+/** How many horizontal action tokens fit on one row before folding behind `+N`. */
+function actionShownCount(widths: readonly number[], width: number): number {
+  if (widths.length === 0) return 0
+  if (widths.reduce((sum, each) => sum + each, 0) + 3 * (widths.length - 1) <= width - 4) return widths.length
+  let used = 0
+  let shown = 0
+  for (const each of widths) {
+    if (used + each + 3 > width - 6) break
+    used += each + 3
+    shown += 1
+  }
+  return Math.max(1, shown)
+}
+
 /** The columns before a token: the row's indent or the gap, whose last column the cursor marker takes on the focused one. */
 function tokenLead(lead: string, focused: boolean, focus: PatternFocus): string {
   return focused ? `${lead.slice(0, -1)}${focus.marker}` : lead
+}
+
+/** 0-based cell span (`[startCol, endCol)`) of one rendered action item. */
+export interface ActionSpan {
+  readonly id: string
+  readonly row: number
+  readonly startCol: number
+  readonly endCol: number
+}
+
+/**
+ * Measure the exact 0-based row and `[startCol, endCol)` spans of every rendered action item,
+ * sharing layout and folding math with {@link renderActions}.
+ */
+export function measureActionSpans(node: ActionsNode, width: number, focus: PatternFocus, vertical: boolean): readonly ActionSpan[] {
+  if (node.items.length === 0) return []
+  const available = safeWidth(width)
+  const specs = node.items.map(item => actionSpec(item, focus))
+  if (vertical) {
+    const spans: ActionSpan[] = []
+    specs.forEach((spec, index) => {
+      const drawnWidth = visibleWidth(spec.plain) + (spec.focused ? 2 : 0)
+      const startCol = 1
+      const endCol = Math.min(available, startCol + drawnWidth)
+      if (endCol > startCol) spans.push({ id: node.items[index]!.id, row: index, startCol, endCol })
+    })
+    return spans
+  }
+  const plainWidths = specs.map(spec => visibleWidth(spec.plain))
+  const shown = actionShownCount(plainWidths, width)
+  const spans: ActionSpan[] = []
+  let col = 0
+  for (let index = 0; index < shown; index += 1) {
+    const spec = specs[index]!
+    const lead = index === 0 ? 1 : 3
+    const startCol = col + lead
+    const drawnWidth = plainWidths[index]! + (spec.focused ? 2 : 0)
+    const endCol = Math.min(available, startCol + drawnWidth)
+    col = startCol + drawnWidth
+    if (startCol < available && endCol > startCol) spans.push({ id: node.items[index]!.id, row: 0, startCol, endCol })
+  }
+  return spans
 }
 
 /**
@@ -219,17 +283,7 @@ export function renderActions(node: ActionsNode, width: number, focus: PatternFo
   if (tokens.length === 0) return []
   if (vertical) return tokens.map(token => fit(`${tokenLead(' ', token.focused, focus)}${token.value}`, width))
   const widths = tokens.map(token => visibleWidth(token.plain))
-  let shown = tokens.length
-  if (widths.reduce((sum, each) => sum + each, 0) + 3 * (tokens.length - 1) > width - 4) {
-    let used = 0
-    shown = 0
-    for (const each of widths) {
-      if (used + each + 3 > width - 6) break
-      used += each + 3
-      shown++
-    }
-    shown = Math.max(1, shown)
-  }
+  const shown = actionShownCount(widths, width)
   const folded = shown < tokens.length ? `   ${colors.muted(`+${String(tokens.length - shown)}`)}` : ''
   return [fit(`${tokens.slice(0, shown).map((token, index) => `${tokenLead(index === 0 ? ' ' : '   ', token.focused, focus)}${token.value}`).join('')}${folded}`, width)]
 }
@@ -240,13 +294,39 @@ export interface HintPart {
   readonly label?: string
 }
 
+/** 0-based column span (`[startCol, endCol)`) of one rendered hint fragment. */
+export interface HintSpan {
+  readonly index: number
+  readonly startCol: number
+  readonly endCol: number
+}
+
+const HINT_SEPARATOR = ' · '
+const HINT_SEPARATOR_WIDTH = visibleWidth(HINT_SEPARATOR)
+
+/**
+ * Measure the exact 0-based `[startCol, endCol)` column spans of every fragment rendered by {@link renderHintRow}.
+ */
+export function measureHintSpans(parts: readonly HintPart[], indent = 2): readonly HintSpan[] {
+  const spans: HintSpan[] = []
+  let col = Math.max(0, indent)
+  for (let index = 0; index < parts.length; index += 1) {
+    if (index > 0) col += HINT_SEPARATOR_WIDTH
+    const part = parts[index]!
+    const partWidth = visibleWidth(part.keys) + (part.label === undefined ? 0 : 1 + visibleWidth(part.label))
+    spans.push({ index, startCol: col, endCol: col + partWidth })
+    col += partWidth
+  }
+  return spans
+}
+
 /**
  * The hint row (spec §3.2): indented two columns (none inside a panel, whose gutter already indents it), each fragment `Keys label` with the key in text color and its label
  * muted, joined by a muted ` · `, so the eye lands on the key.
  */
 export function renderHintRow(parts: readonly HintPart[], colors: MayflySemanticColors, indent = 2): string {
   const fragments = parts.map(part => `${colors.text(part.keys)}${part.label === undefined ? '' : ` ${colors.textMuted(part.label)}`}`)
-  return `${colors.textMuted(' '.repeat(indent))}${fragments.join(colors.textMuted(' · '))}`
+  return `${colors.textMuted(' '.repeat(indent))}${fragments.join(colors.textMuted(HINT_SEPARATOR))}`
 }
 
 /**

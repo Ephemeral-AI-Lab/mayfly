@@ -240,6 +240,7 @@ vi.mock('../../src/core/index.ts', () => ({
       mountDockSlot: vi.fn(() => ({ dispose: vi.fn(), focus: vi.fn() })),
       mountContentSlot: vi.fn(() => ({ dispose: vi.fn() })),
       requestRender: vi.fn(),
+      setMouseMode: vi.fn(),
     })
     ctx.provide('mayflyComponents', {})
     ctx.provide('mayflyKeymap', { register: vi.fn(() => vi.fn()) })

@@ -34,6 +34,7 @@ export class RemoteStartupController {
   private disposed = false
   private loading = false
   private loaded = false
+  private resuming = false
   private recent: readonly SplashSession[] | undefined
   private focus: number | undefined
   private flyInStart: number | undefined
@@ -102,10 +103,30 @@ export class RemoteStartupController {
     return true
   }
 
+  /** Click-resume a recent Session row by index, fenced against disposal, splash departure, and concurrent resumes. */
+  selectRecent(index: number): boolean {
+    if (this.disposed || !this.isSplash() || this.resuming || this.recent === undefined) return false
+    if (!Number.isInteger(index) || index < 0 || index >= this.recent.length) return false
+    const id = this.recent[index]!.id
+    this.focus = undefined
+    this.screen.requestRender()
+    const epoch = this.epoch
+    const pending = this.options.resume(id)
+    if (pending !== undefined) {
+      this.resuming = true
+      const settle = (): void => {
+        if (!this.disposed && epoch === this.epoch) this.resuming = false
+      }
+      void pending.then(settle, settle)
+    }
+    return true
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
     this.epoch += 1
+    this.resuming = false
     for (const off of this.off) off()
     this.catalogOff?.()
     this.stateOff?.()
@@ -137,6 +158,7 @@ export class RemoteStartupController {
       this.connected = connected
       this.loading = false
       this.loaded = false
+      this.resuming = false
       this.recent = undefined
       this.focus = undefined
     }
@@ -165,6 +187,7 @@ export class RemoteStartupController {
       if (this.catalogOff !== undefined) {
         this.epoch += 1
         this.loading = false
+        this.resuming = false
         this.recent = undefined
       }
       this.catalogOff?.()

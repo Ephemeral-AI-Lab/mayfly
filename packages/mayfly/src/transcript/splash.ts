@@ -19,6 +19,7 @@
  */
 
 import { FLY_IN_TOTAL_MS, markColumns, scaleRows, stageRows } from '../core/quad-mark.ts'
+import type { PointerRect } from '../core/mouse.ts'
 import type { MayflyColorFn, MayflySemanticColors } from '../core/types.ts'
 import { MARK_BEAT, MARK_ROWS } from './banner-art.ts'
 
@@ -138,6 +139,115 @@ function listBlock(deps: SplashDeps, content: SplashContent, width: number, rows
   return [heading, ...recent.slice(0, room).map((session, index) => sessionRow(deps, session, width, content.focus === index))]
 }
 
+/** Pure geometry shared by rendering and pointer hit-testing so row math never drifts. */
+interface SplashLayout {
+  readonly listWidth: number
+  readonly leadCols: number
+  readonly withMark: boolean
+  readonly withList: boolean
+  readonly scale: 1 | 2
+  readonly budget: number
+  readonly room: number
+  readonly top: number
+  readonly recentStartRow: number | undefined
+  readonly recentCount: number
+}
+
+function splashLayout(
+  ascii: boolean,
+  recent: readonly SplashSession[] | undefined,
+  width: number,
+  rows: number,
+): SplashLayout | undefined {
+  if (width <= 0 || rows <= 0) return undefined
+  const listWidth = Math.min(width - 4, SPLASH_LIST_MAX)
+  const withMark = !ascii && width >= SPLASH_MIN_WIDTH
+  const withList = width >= SPLASH_MIN_WIDTH && listWidth >= 20
+  const scale: 1 | 2 = withMark && width >= SPLASH_WIDE_WIDTH && rows >= WIDE_ROWS ? 2 : 1
+  const stageLength = withMark ? Math.ceil((MARK_ROWS.length * scale) / 2) : 0
+  const headerLength = stageLength + (stageLength === 0 ? 0 : 1) + 2
+  const budget = Math.max(1, rows)
+  const room = budget - headerLength - 1
+  const leadCols = Math.max(0, Math.floor((width - listWidth) / 2))
+  let listLength = 0
+  let recentCount = 0
+  if (withList && recent !== undefined) {
+    if (recent.length === 0) {
+      listLength = Math.min(2, Math.max(0, room))
+    } else {
+      const shown = Math.min(recent.length, SPLASH_RECENT_MAX, room - 1)
+      if (shown > 0) {
+        recentCount = shown
+        listLength = 1 + shown
+      }
+    }
+  }
+  const bodyLength = headerLength + (listLength > 0 ? 1 + listLength : 0)
+  const headerWithoutSlogan = headerLength - 1
+  const outLength = bodyLength <= budget ? bodyLength : headerWithoutSlogan <= budget ? headerWithoutSlogan : 1
+  const top = Math.max(0, Math.floor((budget - outLength) / 2))
+  const recentStartRow = recentCount > 0 ? top + headerLength + 2 : undefined
+  return { listWidth, leadCols, withMark, withList, scale, budget, room, top, recentStartRow, recentCount }
+}
+
+/** One hit recent-session row inside a splash layout: its index and splash-local 0-based rectangle. */
+export interface SplashRecentHit {
+  readonly index: number
+  readonly rect: PointerRect
+}
+
+/**
+ * Resolve which recent session row (`0..N-1`) and splash-local rectangle, if any,
+ * sit at `localY` (and optional `localX`) inside a splash composed for `(width, rows)`.
+ * @param deps - glyph mode (`ascii`).
+ * @param content - splash content carrying the `recent` session list.
+ * @param width - the splash content width in columns (matching `composeSplashLines`).
+ * @param rows - the rows above the editor (matching `composeSplashLines`).
+ * @param localY - 0-based row relative to the splash's top.
+ * @param localX - optional 0-based column relative to the splash's left edge.
+ * @returns the matched recent session index and 1-row rectangle, or `undefined` when outside recent rows.
+ */
+export function hitSplashRecentRectAt(
+  deps: Pick<SplashDeps, 'ascii'>,
+  content: Pick<SplashContent, 'recent'>,
+  width: number,
+  rows: number,
+  localY: number,
+  localX?: number,
+): SplashRecentHit | undefined {
+  const layout = splashLayout(deps.ascii === true, content.recent, width, rows)
+  if (layout === undefined || layout.recentStartRow === undefined) return undefined
+  if (localX !== undefined && (localX < layout.leadCols || localX >= layout.leadCols + layout.listWidth)) return undefined
+  const index = localY - layout.recentStartRow
+  if (index < 0 || index >= layout.recentCount) return undefined
+  return {
+    index,
+    rect: { x: layout.leadCols, y: localY, width: layout.listWidth, height: 1 },
+  }
+}
+
+/**
+ * Resolve which recent session row (`0..N-1`), if any, sits at `localY` (and optional `localX`)
+ * inside a splash composed for `(width, rows)`.
+ * @param deps - glyph mode (`ascii`).
+ * @param content - splash content carrying the `recent` session list.
+ * @param width - the splash content width in columns (matching `composeSplashLines`).
+ * @param rows - the rows above the editor (matching `composeSplashLines`).
+ * @param localY - 0-based row relative to the splash's top.
+ * @param localX - optional 0-based column relative to the splash's left edge.
+ * @returns the 0-based index into `content.recent`, or `undefined` when outside recent session rows.
+ */
+export function hitSplashRecentAt(
+  deps: Pick<SplashDeps, 'ascii'>,
+  content: Pick<SplashContent, 'recent'>,
+  width: number,
+  rows: number,
+  localY: number,
+  localX?: number,
+): number | undefined {
+  return hitSplashRecentRectAt(deps, content, width, rows, localY, localX)?.index
+}
+
 /**
  * Compose the launch screen's rows for one size.
  * @param deps - colors plus the measure/truncate primitives and the glyph mode.
@@ -148,39 +258,34 @@ function listBlock(deps: SplashDeps, content: SplashContent, width: number, rows
  * @returns the rows, centered vertically in `rows` and horizontally in `width`.
  */
 export function composeSplashLines(deps: SplashDeps, content: SplashContent, width: number, rows: number, flyInAt?: number): string[] {
-  if (width <= 0 || rows <= 0) return []
+  const layout = splashLayout(deps.ascii === true, content.recent, width, rows)
+  if (layout === undefined) return []
   const { colors } = deps
   const brand: MayflyColorFn = text => deps.strong(colors.primary(text))
   const wordmark = center(deps, deps.truncate(`${brand('mayfly')} ${colors.textMuted(versionLabel(content.version))}`, width), width)
   const slogan = center(deps, colors.accent(deps.truncate(content.labels.slogan, width)), width)
-  const listWidth = Math.min(width - 4, SPLASH_LIST_MAX)
-  const withMark = deps.ascii !== true && width >= SPLASH_MIN_WIDTH
-  const withList = width >= SPLASH_MIN_WIDTH && listWidth >= 20
 
   // Draw the richest tier that fits the rows, then drop pieces bottom-first.
-  const scale = withMark && width >= SPLASH_WIDE_WIDTH && rows >= WIDE_ROWS ? 2 : 1
-  const markRows = scale === 2 ? scaleRows(MARK_ROWS, 2) : [...MARK_ROWS]
-  const markBeat = scale === 2 ? scaleRows(MARK_BEAT, 2) : [...MARK_BEAT]
-  const stage = withMark
+  const markRows = layout.scale === 2 ? scaleRows(MARK_ROWS, 2) : [...MARK_ROWS]
+  const markBeat = layout.scale === 2 ? scaleRows(MARK_BEAT, 2) : [...MARK_BEAT]
+  const stage = layout.withMark
     ? stageRows({ rows: markRows, beat: markBeat, inks: colors.logoInks, width, left: Math.max(0, Math.floor((width - markColumns(markRows)) / 2)) }, flyInAt)
     : []
   // The wordmark and slogan appear once the mark is most of the way in.
   const shown = flyInAt === undefined || flyInAt >= FLY_IN_TOTAL_MS * 0.55
   const brandRows = shown ? [wordmark, slogan] : ['', '']
 
+  const { listWidth } = layout
   const lead = ' '.repeat(Math.max(0, Math.floor((width - listWidth) / 2)))
   const body: string[] = []
-  const budget = Math.max(1, rows)
   const header = [...stage, ...(stage.length === 0 ? [] : ['']), ...brandRows]
-  const room = budget - header.length - 1
-  const list = withList ? listBlock(deps, content, listWidth, room) : []
+  const list = layout.withList ? listBlock(deps, content, listWidth, layout.room) : []
   body.push(...header)
   if (list.length > 0) body.push('', ...list.map(line => lead + line))
 
   let out = body
   // Too tall: the list went first above; now the slogan, then the mark.
-  if (out.length > budget) out = [...stage, ...(stage.length === 0 ? [] : ['']), brandRows[0]!]
-  if (out.length > budget) out = [brandRows[0]!]
-  const top = Math.max(0, Math.floor((budget - out.length) / 2))
-  return [...Array.from({ length: top }, () => ''), ...out]
+  if (out.length > layout.budget) out = [...stage, ...(stage.length === 0 ? [] : ['']), brandRows[0]!]
+  if (out.length > layout.budget) out = [brandRows[0]!]
+  return [...Array.from({ length: layout.top }, () => ''), ...out]
 }

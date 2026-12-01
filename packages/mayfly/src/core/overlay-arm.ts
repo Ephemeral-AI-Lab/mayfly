@@ -49,6 +49,9 @@ export class OverlayArm {
   /** True when the key must not reach the surface: anything but `Esc` while armed. */
   swallows(data: string): boolean { return this.armed && !matchesKeyAction(this.keymap, data, ACTION_CANCEL) }
 
+  /** True when pointer clicks must not reach the surface: every click while armed. */
+  swallowsPointer(): boolean { return this.armed }
+
   /** The hint row names the arm state until the window closes. */
   hints(): readonly OverlayArmHint[] { return this.armed ? ARMED_HINT : [] }
 

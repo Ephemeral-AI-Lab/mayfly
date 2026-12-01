@@ -61,6 +61,7 @@ export const Config: z<Record<string, unknown>> = z.object({
   quietHints: z.union([z.const('full'), z.const('off')]).default('full').volatile(),
   viewHistory: z.boolean().default(false).volatile(),
   startup: z.union([z.const('conversation'), z.const('splash')]).default('conversation').volatile(),
+  mouse: z.union([z.const('on'), z.const('scroll'), z.const('off')]).default('on').volatile(),
   sandbox: SANDBOX.default({}).volatile(),
 })
 

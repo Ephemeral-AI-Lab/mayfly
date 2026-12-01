@@ -107,7 +107,7 @@ describe('node slot test host', () => {
     tree.state.editor!.focus()
     expect(tree.terminal.focused()).toBe(before)
     const rows = (component: MayflyComponent): string[] => component.render(60).map(row => row.replaceAll('\x1b_pi:c\x07', ''))
-    expect(rows(before)[1]).toMatch(/^│ > \[Image #1 84 KB ×\] /u)
+    expect(rows(before)[1]).toMatch(/^> \[Image #1 84 KB ×\] /u)
     for (const key of ['h', 'i']) before.handleInput!(key)
     expect(draft()).toBe('hi')
     expect(rows(before)[1]).toContain('hi')

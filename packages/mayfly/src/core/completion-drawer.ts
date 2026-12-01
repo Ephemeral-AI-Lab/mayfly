@@ -9,6 +9,7 @@
  * @module @ephemeral-ai/mayfly/core/completion-drawer
  */
 import { glyphRows, type MayflyGlyphMode } from './glyphs.ts'
+import type { MayflyPointerEvent, MayflyPointerHit, MayflyPointerTarget } from './mouse.ts'
 import type { MayflyCompletionView, MayflyComponent, MayflyComponents, MayflySemanticColors } from './types.ts'
 
 type Measure = Pick<MayflyComponents, 'visibleWidth' | 'truncateToWidth'>
@@ -19,11 +20,11 @@ export const DRAWER_ROWS = 6
 /** The widest name column: a longer name is cut with `…`. */
 const MAX_NAME_COLUMN = 24
 
-/** The cells before the arrow, in line with the prompt symbol of the frame (`│ > `). */
-const ARROW_COLUMN = 2
+/** The cells before the arrow, in line with the prompt symbol of the frame (`> `). */
+const ARROW_COLUMN = 0
 
 /** The cells before a name: the arrow column, the arrow, and its space, so names start where the buffer's text does. */
-const NAME_COLUMN = 4
+const NAME_COLUMN = 2
 
 /** The widest source tag; a longer extension id is cut with `…`. */
 const MAX_SOURCE_COLUMN = 16
@@ -144,6 +145,26 @@ function layoutOf(view: MayflyCompletionView, wait: string | undefined): DrawerL
 
 const rowCount = (layout: DrawerLayout): number => layout.shown + (layout.problem ? 1 : 0) + (layout.wait ? 1 : 0)
 
+/**
+ * Resolve a 0-based row inside the painted completion drawer to its item index in `view.items`,
+ * or `undefined` when `localY` hits a problem note row, wait row, or out-of-bounds row.
+ */
+export function hitDrawerRow(view: MayflyCompletionView, wait: string | undefined, localY: number): number | undefined {
+  if (view.items.length === 0 || !Number.isFinite(localY) || localY < 0) return undefined
+  const target = Math.floor(localY)
+  const layout = layoutOf(view, wait)
+  let row = 0
+  for (let index = layout.start; index < layout.start + layout.shown; index += 1) {
+    if (row === target) return index
+    row += 1
+    if (index === view.index && view.items[index]?.problem !== undefined) {
+      if (row === target) return undefined
+      row += 1
+    }
+  }
+  return undefined
+}
+
 /** A line under the names: the problem's reason or the wait, lined up with the names. */
 function noteRow(paint: DrawerPaint, text: string, paintText: (text: string) => string): string {
   const { width, components: c } = paint
@@ -186,10 +207,16 @@ export interface CompletionDrawerSource {
   readonly glyphs: MayflyGlyphMode | undefined
   /** What the prompt waits for now, or `undefined`. */
   readonly wait: () => string | undefined
+  /** Accept the completion item at `index` on pointer click. */
+  readonly onSelect?: (index: number) => boolean
+  /** Move completion selection up or down on pointer wheel. */
+  readonly onMove?: (direction: 'up' | 'down') => boolean
+  /** Dismiss the completion popup when clicking outside the drawer. */
+  readonly onDismiss?: () => void
 }
 
 /** The overlay component: it paints the rows while the editor shows a list and nothing otherwise. */
-export class CompletionDrawer implements MayflyComponent {
+export class CompletionDrawer implements MayflyComponent, MayflyPointerTarget {
   constructor(private readonly source: CompletionDrawerSource) {}
 
   /** The palette's width: the frame's; the overlay's width option reads it. */
@@ -206,6 +233,41 @@ export class CompletionDrawer implements MayflyComponent {
   /** Whether the palette shows: a list with at least one item is open. */
   get open(): boolean {
     return this.rows > 0
+  }
+
+  hitKind(_localX: number, localY: number, width = this.width): MayflyPointerHit {
+    const view = this.source.view()
+    if (view === undefined || view.items.length === 0) return { kind: 'none' }
+    const index = hitDrawerRow(view, this.source.wait(), localY)
+    if (index === undefined || view.items[index]?.problem !== undefined) return { kind: 'chrome', targetKey: 'drawer:inert' }
+    const row = Math.floor(localY)
+    const drawerWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : this.width
+    return {
+      kind: 'chrome',
+      targetKey: `drawer:${String(index)}`,
+      hoverRect: { x: 0, y: row, width: drawerWidth, height: 1 },
+    }
+  }
+
+  handlePointer(event: MayflyPointerEvent): boolean {
+    if (event.button !== 'left' || event.isWindowActivation) return true
+    const view = this.source.view()
+    if (view === undefined || view.items.length === 0) return false
+    const index = hitDrawerRow(view, this.source.wait(), event.localY)
+    if (index === undefined || view.items[index]?.problem !== undefined) return true
+    return this.source.onSelect?.(index) === true
+  }
+
+  handleWheel(direction: 'up' | 'down'): boolean {
+    const view = this.source.view()
+    if (view === undefined || view.items.length === 0) return false
+    return this.source.onMove?.(direction) === true
+  }
+
+  requestBackdropClose(): boolean {
+    if (!this.open) return false
+    this.source.onDismiss?.()
+    return true
   }
 
   render(width: number): string[] {

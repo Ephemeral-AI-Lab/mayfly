@@ -16,6 +16,8 @@ import {
   SPLASH_ROW_PROJECT_WIDTH,
   SPLASH_WIDE_WIDTH,
   composeSplashLines,
+  hitSplashRecentAt,
+  hitSplashRecentRectAt,
   type SplashContent,
   type SplashDeps,
   type SplashLabels,
@@ -326,5 +328,44 @@ describe('composeSplashLines', () => {
         assertWidths(composeSplashLines(deps(), content(), width, rows), width)
       }
     }
+  })
+
+  it('hit-tests every rendered recent session row accurately across wide, medium, narrow, ascii, and short viewports', () => {
+    const cases = [
+      { width: 100, rows: 22, ascii: false },
+      { width: 70, rows: 14, ascii: false },
+      { width: SPLASH_MIN_WIDTH, rows: 14, ascii: false },
+      { width: 70, rows: 10, ascii: false },
+      { width: 70, rows: 16, ascii: true },
+    ]
+    const data = content()
+    for (const { width, rows, ascii } of cases) {
+      const rendered = composeSplashLines(deps({ ascii }), data, width, rows)
+      const listWidth = Math.min(width - 4, SPLASH_LIST_MAX)
+      const lead = Math.max(0, Math.floor((width - listWidth) / 2))
+      for (let y = 0; y < rows; y += 1) {
+        const line = rendered[y] ?? ''
+        const expected = data.recent!.findIndex(item => line.includes(item.title))
+        expect(hitSplashRecentAt({ ascii }, data, width, rows, y), `${width}x${rows} ascii=${ascii} y=${y}`).toBe(expected === -1 ? undefined : expected)
+        expect(hitSplashRecentRectAt({ ascii }, data, width, rows, y)).toEqual(
+          expected === -1 ? undefined : { index: expected, rect: { x: lead, y, width: listWidth, height: 1 } },
+        )
+        if (expected !== -1) {
+          expect(hitSplashRecentAt({ ascii }, data, width, rows, y, lead)).toBe(expected)
+          expect(hitSplashRecentAt({ ascii }, data, width, rows, y, lead + listWidth - 1)).toBe(expected)
+          expect(hitSplashRecentRectAt({ ascii }, data, width, rows, y, lead)).toEqual({ index: expected, rect: { x: lead, y, width: listWidth, height: 1 } })
+          expect(hitSplashRecentAt({ ascii }, data, width, rows, y, lead - 1)).toBeUndefined()
+          expect(hitSplashRecentAt({ ascii }, data, width, rows, y, lead + listWidth)).toBeUndefined()
+          expect(hitSplashRecentRectAt({ ascii }, data, width, rows, y, lead - 1)).toBeUndefined()
+        }
+      }
+    }
+    // Non-positive, narrow, unread, empty, and row-starved screens hit no recent session.
+    expect(hitSplashRecentAt({}, data, 0, 20, 5)).toBeUndefined()
+    expect(hitSplashRecentAt({}, data, 70, 0, 0)).toBeUndefined()
+    expect(hitSplashRecentAt({}, data, SPLASH_MIN_WIDTH - 1, 20, 5)).toBeUndefined()
+    expect(hitSplashRecentAt({}, content({ recent: undefined }), 70, 20, 10)).toBeUndefined()
+    expect(hitSplashRecentAt({}, content({ recent: [] }), 70, 20, 10)).toBeUndefined()
+    expect(hitSplashRecentAt({}, data, 70, 9, 8)).toBeUndefined()
   })
 })

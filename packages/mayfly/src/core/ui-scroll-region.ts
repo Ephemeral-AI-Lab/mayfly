@@ -9,6 +9,7 @@
 
 import { ScrollView, type Component, type ScrollViewOptions } from '@earendil-works/pi-tui'
 import { isImageLine } from '@earendil-works/pi-tui/dist/terminal-image.js'
+import type { PointerRect } from './mouse.ts'
 import type { MayflyComponents, MayflySemanticColors } from './types.ts'
 import type { UiDocumentAnchor, UiDocumentState } from './ui-interaction-document.ts'
 import type { UiScrollControl } from './ui-surface-state.ts'
@@ -124,6 +125,12 @@ interface ScrollRegionOptions {
   readonly counters?: MayflyWorkCounters | undefined
 }
 
+/** Semantic hit target inside a scroll region's painted chrome, carrying its control-local hover rect. */
+export type ScrollRegionHit =
+  | { readonly kind: 'pill', readonly rect: PointerRect }
+  | { readonly kind: 'more', readonly rect: PointerRect }
+  | { readonly kind: 'scrollbar', readonly ratio: number, readonly rect: PointerRect }
+
 export class ScrollRegion implements Component, UiScrollControl {
   /** The compiler lays this region out itself, so it never takes the layout-driven frame. */
   readonly inline = true
@@ -131,6 +138,10 @@ export class ScrollRegion implements Component, UiScrollControl {
   private rows = 0
   private viewport: number
   private width = 1
+  private lastColumns = 1
+  private lastBarred = false
+  private lastPillWidth = 0
+  private lastHasMore = false
   private readonly bar: BarVisibility
 
   constructor(private readonly options: ScrollRegionOptions) {
@@ -148,6 +159,9 @@ export class ScrollRegion implements Component, UiScrollControl {
   private set away(value: number) { this.memory.away = value }
 
   get viewportHeight(): number { return this.viewport }
+  get scrollChild(): Component { return this.options.child }
+  get contentOffset(): number { return this.offset }
+  get contentWidth(): number { return this.width }
 
   get expandable(): boolean { return this.options.expanded() || (this.options.expandedHeight > this.viewport && this.rows > this.viewport) }
 
@@ -164,7 +178,7 @@ export class ScrollRegion implements Component, UiScrollControl {
   /** Show the bar when a move changed the window. */
   private moved(before: number): void { if (this.offset !== before) this.bar.moved() }
 
-  scrollBy(amount: number): void {
+  scrollBy(amount: number): boolean {
     const before = this.offset
     const wasFollowing = this.following
     const start = this.following ? this.max : this.offset
@@ -173,6 +187,57 @@ export class ScrollRegion implements Component, UiScrollControl {
     if (wasFollowing && !this.following) this.away = this.rows
     this.sync()
     this.moved(before)
+    return this.offset !== before
+  }
+
+  /** Jump proportionally along the scrollbar track (`ratio` in `[0, 1]`). */
+  jumpToRatio(ratio: number): boolean {
+    if (this.max <= 0) return false
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0))
+    const before = this.offset
+    const wasFollowing = this.following
+    this.offset = Math.round(clamped * this.max)
+    this.following = this.options.follow && this.offset === this.max
+    if (wasFollowing && !this.following) this.away = this.rows
+    this.sync()
+    this.moved(before)
+    return this.offset !== before
+  }
+
+  /** Jump directly to the tail and resume following (clearing the new-rows pill). */
+  jumpToTail(): boolean {
+    const before = this.offset
+    const wasFollowing = this.following
+    const wasAway = this.away
+    this.offset = this.max
+    this.following = this.options.follow
+    this.away = this.rows
+    this.sync()
+    this.moved(before)
+    return this.offset !== before || this.following !== wasFollowing || this.away !== wasAway
+  }
+
+  /** Hit-test scroll chrome (scrollbar column, tail pill, or `↓ N more` row) in 0-based region-local coordinates. */
+  hitAt(localX: number, localY: number): ScrollRegionHit | undefined {
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) return undefined
+    const col = Math.floor(localX)
+    const row = Math.floor(localY)
+    if (row < 0 || row >= this.viewport || col < 0 || col >= this.lastColumns) return undefined
+    if (this.lastBarred && this.rows > this.viewport && col >= this.width) {
+      const ratio = this.viewport <= 1 ? 0 : Math.max(0, Math.min(1, row / (this.viewport - 1)))
+      return { kind: 'scrollbar', ratio, rect: { x: Math.max(0, this.lastColumns - 1), y: 0, width: 1, height: Math.max(1, this.viewport) } }
+    }
+    if (this.lastPillWidth > 0 && row === this.viewport - 1 && col >= Math.max(0, this.width - this.lastPillWidth) && col < this.width) {
+      const pillStart = Math.max(0, this.width - this.lastPillWidth)
+      return { kind: 'pill', rect: { x: pillStart, y: this.viewport - 1, width: Math.max(1, this.width - pillStart), height: 1 } }
+    }
+    if (this.lastHasMore && row === this.viewport - 1 && col < this.width) {
+      const rect: PointerRect = this.width > 2
+        ? { x: 1, y: this.viewport - 1, width: this.width - 2, height: 1 }
+        : { x: 0, y: this.viewport - 1, width: Math.max(1, this.width), height: 1 }
+      return { kind: 'more', rect }
+    }
+    return undefined
   }
 
   scrollToStart(): void {
@@ -233,9 +298,14 @@ export class ScrollRegion implements Component, UiScrollControl {
     const view = lines.slice(this.offset, this.offset + this.viewport)
     while (view.length < this.viewport) view.push('')
     // The last row names what is still below; the end of the content shows the row itself again.
-    if (this.options.more && this.offset < max && this.viewport > 1) view[this.viewport - 1] = colors.muted(this.options.moreText(lines.length - (this.offset + this.viewport - 1)))
+    const hasMore = this.options.more && this.offset < max && this.viewport > 1
+    if (hasMore) view[this.viewport - 1] = colors.muted(this.options.moreText(lines.length - (this.offset + this.viewport - 1)))
     const pill = this.options.pill && this.offset < max && lines.length > this.away ? `\x1b[7m ${this.options.pillText(lines.length - this.away)} \x1b[27m` : ''
     const pillWidth = components.visibleWidth(pill)
+    this.lastColumns = columns
+    this.lastBarred = barred
+    this.lastPillWidth = pillWidth
+    this.lastHasMore = hasMore
     const thumb = Math.max(1, Math.round((this.viewport * this.viewport) / Math.max(this.viewport, lines.length)))
     const thumbAt = max === 0 ? 0 : Math.round((this.offset / max) * (this.viewport - thumb))
     countWork(this.options.counters, 'rowsPainted', view.length)
@@ -280,6 +350,7 @@ export class BarredScrollView extends ScrollView {
   private readonly bar: { overflowing: boolean, readonly visibility: BarVisibility, source?: readonly string[] }
   private readonly barred: boolean
   private quiet = false
+  private lastContentHeight = 0
 
   constructor(component: Component, options: BarredScrollViewOptions) {
     const bar: { overflowing: boolean, readonly visibility: BarVisibility, source?: readonly string[] } = { overflowing: false, visibility: new BarVisibility(options.focusGated, options.repaint) }
@@ -376,6 +447,28 @@ export class BarredScrollView extends ScrollView {
 
   override updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void {
     super.updateLayout(contentHeight, viewportHeight, requestRender)
+    this.lastContentHeight = contentHeight
     this.bar.overflowing = this.barred && contentHeight > viewportHeight
+  }
+
+  /** Hit-test the layout-driven scrollbar gutter in 0-based scroll-box coordinates. */
+  hitAt(localX: number, localY: number, width: number, height: number): ScrollRegionHit | undefined {
+    if (!this.barred || !this.bar.overflowing || width <= BAR_COLUMNS || height <= 0) return undefined
+    const col = Math.floor(localX)
+    const row = Math.floor(localY)
+    if (row < 0 || row >= height || col < width - BAR_COLUMNS || col >= width) return undefined
+    const ratio = height <= 1 ? 0 : Math.max(0, Math.min(1, row / (height - 1)))
+    return { kind: 'scrollbar', ratio, rect: { x: width - 1, y: 0, width: 1, height } }
+  }
+
+  /** Jump proportionally along the scrollbar track (`ratio` in `[0, 1]`). */
+  jumpToRatio(ratio: number): boolean {
+    const max = Math.max(0, this.lastContentHeight - this.viewportHeight)
+    if (max <= 0) return false
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0))
+    const before = this.scrollTop
+    const target = Math.round(clamped * max)
+    this.scrollTo(target, { disableFollow: target < max })
+    return this.scrollTop !== before
   }
 }

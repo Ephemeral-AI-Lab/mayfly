@@ -8,8 +8,9 @@
  */
 
 import type { MayflyFormField } from '@ephemeral-ai/mayfly-ui'
+import type { PointerRect } from './mouse.ts'
 import type { MayflySemanticColors } from './types.ts'
-import type { PatternFocus } from './ui-patterns.ts'
+import { measureActionSpans, type PatternFocus } from './ui-patterns.ts'
 import { sliceByColumn, truncateToWidth, visibleWidth } from './width.ts'
 
 /** What the draft adds to a field's own node: the pieces of its reading the node cannot know. */
@@ -65,10 +66,12 @@ const clip = (value: string, width: number): string => {
   return truncateToWidth(value, width, '…').replace(/(?:\x1b\[0m)+$/u, '')
 }
 
+const textareaRuleWidth = (width: number): number => Math.max(2, Math.min(BOX_WIDTH, width - 4))
+
 /** The cells the editor of a text field gets: the value column, or the whole row under a stacked label, or the textarea box. */
 export function editorWidth(field: MayflyFormField, width: number, labelWidth: number): number {
   const available = safe(width)
-  if (field.kind === 'textarea') return Math.max(1, Math.max(2, Math.min(BOX_WIDTH, available - 6)) - 1)
+  if (field.kind === 'textarea') return textareaRuleWidth(available)
   const valueColumn = labelWidth + 4
   return available - valueColumn < Math.min(MIN_VALUE_CELLS, available) ? Math.max(1, available - 4) : available - valueColumn
 }
@@ -134,18 +137,18 @@ function valueText(paint: FormFieldPaint, focused: boolean): string {
   }
 }
 
-/** The box a focused textarea opens: its lines in a muted frame, at least three rows tall. */
+/** The box a focused textarea opens: its lines between muted top and bottom rules, at least three rows tall. */
 function textareaBox(paint: FormFieldPaint, width: number, value: string): string[] {
   const { colors } = paint
-  const inner = Math.max(2, Math.min(BOX_WIDTH, width - 6))
+  const ruleWidth = textareaRuleWidth(width)
   const lines = paint.editing !== undefined ? [...paint.editing] : value.split('\n')
   const shown = paint.editing === undefined && lines.length > BOX_PREVIEW_ROWS ? [...lines.slice(0, BOX_PREVIEW_ROWS - 1), '…'] : lines
-  const bar = colors.muted('│')
+  const rule = `    ${colors.muted('─'.repeat(ruleWidth))}`
   const body = Array.from({ length: Math.max(BOX_ROWS, shown.length) }, (_, index) => {
-    const line = clip(shown[index] ?? '', inner - 1)
-    return `    ${bar} ${line}${' '.repeat(Math.max(0, inner - 1 - visibleWidth(line)))}${bar}`
+    const line = clip(shown[index] ?? '', ruleWidth)
+    return `    ${line}${' '.repeat(Math.max(0, ruleWidth - visibleWidth(line)))}`
   })
-  return [`    ${colors.muted(`┌${'─'.repeat(inner)}┐`)}`, ...body, `    ${colors.muted(`└${'─'.repeat(inner)}┘`)}`]
+  return [rule, ...body, rule]
 }
 
 /**
@@ -211,4 +214,211 @@ export function paintFormField(paint: FormFieldPaint): string[] {
     paint.suggestions.slice(0, SUGGESTION_ROWS).forEach((suggestion, index) => rows.push(clip(`    ${colors.muted(`${index === 0 ? '⇥' : ' '} ${suggestion}`)}`, width)))
   }
   return rows
+}
+
+/** Full-row band rectangle matching `Ctrl+X` 1-column left/right margin. */
+function formBandRect(width: number, y: number, height: number): PointerRect {
+  return width > 2 ? { x: 1, y, width: width - 2, height } : { x: 0, y, width, height }
+}
+
+/** Semantic hit target inside one painted form field, carrying its control-local hover rect. */
+export type FormFieldHit =
+  | { readonly kind: 'field', readonly fieldId: string, readonly rect: PointerRect }
+  | { readonly kind: 'select-chevron', readonly fieldId: string, readonly delta: -1 | 1, readonly rect: PointerRect }
+  | { readonly kind: 'number-chevron', readonly fieldId: string, readonly delta: -1 | 1, readonly rect: PointerRect }
+  | { readonly kind: 'picker-option', readonly fieldId: string, readonly optionId: string, readonly disabled: boolean, readonly rect: PointerRect }
+  | { readonly kind: 'suggestion', readonly fieldId: string, readonly index: number, readonly value: string, readonly rect: PointerRect }
+  | { readonly kind: 'text-box', readonly fieldId: string, readonly col: number, readonly row: number, readonly rect: PointerRect }
+
+/** Semantic hit target across a whole form (including conflict actions and optional submit button). */
+export type FormHit =
+  | FormFieldHit
+  | { readonly kind: 'conflict-action', readonly fieldId: string, readonly actionId: string, readonly rect: PointerRect }
+  | { readonly kind: 'submit', readonly rect: PointerRect }
+
+/** Entry describing one rendered form field (and any inline conflict actions beneath it) for {@link hitFormAt}. */
+export interface FormHitEntry {
+  readonly paint: FormFieldPaint
+  readonly heading?: string
+  readonly conflictActions?: readonly { readonly id: string, readonly label: string }[]
+  readonly conflictFocus?: PatternFocus
+}
+
+/** Layout dimensions of one form field, shared by {@link hitFormFieldAt} and {@link hitFormAt}. */
+function fieldLayoutOf(paint: FormFieldPaint): {
+  readonly width: number
+  readonly focused: boolean
+  readonly picking: boolean
+  readonly editingText: boolean
+  readonly valueColumn: number
+  readonly stacked: boolean
+  readonly textareaBodyRows: number
+  readonly mainRows: number
+  readonly hasError: boolean
+  readonly hasHelp: boolean
+  readonly suggestionCount: number
+  readonly totalRows: number
+} {
+  const { field, focus } = paint
+  const width = safe(paint.width)
+  const focused = focus.focused && focus.key === field.id && field.disabled !== true
+  const choice = field.kind === 'select' || field.kind === 'multiselect' ? field : undefined
+  const picking = focused && focus.editing === true && choice !== undefined && choice.options.length > 0
+  const editingText = paint.editing !== undefined && field.kind !== 'select' && field.kind !== 'multiselect' && field.kind !== 'toggle'
+  const labelColumn = paint.labelWidth + 2
+  const valueColumn = 2 + labelColumn
+  const stacked = width - valueColumn < Math.min(MIN_VALUE_CELLS, width)
+  let textareaBodyRows = 0
+  let mainRows: number
+  if (field.kind === 'textarea' && (focused || editingText)) {
+    const lines = paint.editing !== undefined ? paint.editing : field.value.split('\n')
+    const shownCount = paint.editing === undefined && lines.length > BOX_PREVIEW_ROWS ? BOX_PREVIEW_ROWS : lines.length
+    textareaBodyRows = Math.max(BOX_ROWS, shownCount)
+    mainRows = 1 + textareaBodyRows + 2
+  } else if (picking) {
+    mainRows = 1 + choice!.options.length
+  } else {
+    const extraCount = editingText ? Math.max(0, paint.editing!.length - 1) : 0
+    mainRows = (stacked ? 2 : 1) + extraCount
+  }
+  const hasError = field.error !== undefined
+  const hasHelp = focused && field.help !== undefined && !picking && width >= HELP_MIN_WIDTH
+  const suggestionCount = editingText && paint.suggestions !== undefined ? Math.min(SUGGESTION_ROWS, paint.suggestions.length) : 0
+  const totalRows = mainRows + (hasError ? 1 : 0) + (hasHelp ? 1 : 0) + suggestionCount
+  return { width, focused, picking, editingText, valueColumn, stacked, textareaBodyRows, mainRows, hasError, hasHelp, suggestionCount, totalRows }
+}
+
+/**
+ * Hit-test one painted form field in 0-based local coordinates, sharing exact stacked/inline,
+ * chevron, picker-option, textarea-box, and suggestion geometry with {@link paintFormField}.
+ */
+export function hitFormFieldAt(paint: FormFieldPaint, localX: number, localY: number, heading?: string): FormFieldHit | undefined {
+  if (!Number.isFinite(localX) || !Number.isFinite(localY)) return undefined
+  const layout = fieldLayoutOf(paint)
+  const col = Math.floor(localX)
+  const rawRow = Math.floor(localY)
+  if (col < 0 || col >= layout.width || rawRow < 0) return undefined
+  const { field, decor } = paint
+  if (field.disabled === true) return undefined
+  const topY = heading === undefined ? 0 : 1
+  const y = rawRow - topY
+  if (y < 0 || y >= layout.totalRows) return undefined
+
+  if (y < layout.mainRows) {
+    if (field.kind === 'textarea' && (layout.focused || layout.editingText)) {
+      if (y >= 2 && y < 2 + layout.textareaBodyRows) {
+        const ruleWidth = textareaRuleWidth(layout.width)
+        return { kind: 'text-box', fieldId: field.id, col: Math.max(0, Math.min(ruleWidth, col - 4)), row: y - 2, rect: formBandRect(layout.width, rawRow, 1) }
+      }
+      return { kind: 'field', fieldId: field.id, rect: formBandRect(layout.width, topY, layout.mainRows) }
+    }
+    if (layout.picking) {
+      if (y === 0) return { kind: 'field', fieldId: field.id, rect: formBandRect(layout.width, topY, 1) }
+      const options = (field as Extract<MayflyFormField, { readonly kind: 'select' | 'multiselect' }>).options
+      const option = options[y - 1]
+      return option === undefined ? undefined : { kind: 'picker-option', fieldId: field.id, optionId: option.id, disabled: option.disabled === true, rect: formBandRect(layout.width, rawRow, 1) }
+    }
+    const valueRowY = layout.stacked ? 1 : 0
+    const valueStartCol = layout.stacked ? 4 : layout.valueColumn
+    const room = Math.max(1, layout.width - valueStartCol)
+    if (!layout.editingText && y === valueRowY) {
+      if (field.kind === 'select') {
+        const label = field.value === null ? undefined : field.options.find(option => option.id === field.value)?.label ?? field.value
+        const cycles = layout.focused && field.options.filter(option => option.disabled !== true).length > (field.value === null ? 0 : 1)
+        if (cycles) {
+          const plainWidth = visibleWidth(`‹ ${label ?? paint.text('Choose…')} ›`)
+          if (col >= valueStartCol && col < valueStartCol + 2) {
+            return { kind: 'select-chevron', fieldId: field.id, delta: -1, rect: { x: valueStartCol, y: rawRow, width: 1, height: 1 } }
+          }
+          if (plainWidth <= room && col >= valueStartCol + plainWidth - 2 && col < valueStartCol + plainWidth) {
+            return { kind: 'select-chevron', fieldId: field.id, delta: 1, rect: { x: valueStartCol + plainWidth - 1, y: rawRow, width: 1, height: 1 } }
+          }
+        }
+      } else if (field.kind === 'number' && layout.focused) {
+        const shown = decor.draft ?? (field.value === null ? '' : String(field.value))
+        const chevronWidth = visibleWidth(`‹ ${shown} ›`)
+        if (col >= valueStartCol && col < valueStartCol + 2) {
+          return { kind: 'number-chevron', fieldId: field.id, delta: -1, rect: { x: valueStartCol, y: rawRow, width: 1, height: 1 } }
+        }
+        if (chevronWidth <= room && col >= valueStartCol + chevronWidth - 2 && col < valueStartCol + chevronWidth) {
+          return { kind: 'number-chevron', fieldId: field.id, delta: 1, rect: { x: valueStartCol + chevronWidth - 1, y: rawRow, width: 1, height: 1 } }
+        }
+      }
+    }
+    if (layout.editingText && y >= valueRowY) {
+      return { kind: 'text-box', fieldId: field.id, col: Math.max(0, col - valueStartCol), row: y - valueRowY, rect: formBandRect(layout.width, rawRow, 1) }
+    }
+    return { kind: 'field', fieldId: field.id, rect: formBandRect(layout.width, topY, layout.mainRows) }
+  }
+
+  let row = layout.mainRows
+  if (layout.hasError) {
+    if (y === row) return undefined
+    row += 1
+  }
+  if (layout.hasHelp) {
+    if (y === row) return undefined
+    row += 1
+  }
+  if (layout.suggestionCount > 0 && y >= row && y < row + layout.suggestionCount) {
+    const index = y - row
+    return { kind: 'suggestion', fieldId: field.id, index, value: paint.suggestions![index]!, rect: formBandRect(layout.width, rawRow, 1) }
+  }
+  return undefined
+}
+
+/**
+ * Hit-test a full form (all fields, inline conflict choices, and an optional trailing submit button)
+ * in 0-based form-local coordinates.
+ */
+export function hitFormAt(
+  entries: readonly FormHitEntry[],
+  width: number,
+  localX: number,
+  localY: number,
+  submit?: { readonly label: string, readonly focus?: PatternFocus },
+): FormHit | undefined {
+  if (!Number.isFinite(localX) || !Number.isFinite(localY)) return undefined
+  const available = safe(width)
+  const col = Math.floor(localX)
+  const row = Math.floor(localY)
+  if (col < 0 || col >= available || row < 0) return undefined
+  let y = 0
+  for (const entry of entries) {
+    const fieldRows = fieldLayoutOf(entry.paint).totalRows + (entry.heading === undefined ? 0 : 1)
+    if (row >= y && row < y + fieldRows) {
+      const hit = hitFormFieldAt(entry.paint, col, row - y, entry.heading)
+      return hit === undefined ? undefined : { ...hit, rect: { ...hit.rect, y: hit.rect.y + y } }
+    }
+    y += fieldRows
+    if (entry.conflictActions !== undefined && entry.conflictActions.length > 0) {
+      if (row === y) {
+        const spans = measureActionSpans(
+          { kind: 'actions', id: entry.paint.field.id, items: entry.conflictActions.map(action => ({ id: action.id, label: action.label })) },
+          available,
+          entry.conflictFocus ?? { key: '', focused: false, marker: ' ' },
+          false,
+        )
+        const hit = spans.find(span => span.row === 0 && col >= span.startCol && col < span.endCol)
+        return hit === undefined ? undefined : {
+          kind: 'conflict-action',
+          fieldId: entry.paint.field.id,
+          actionId: hit.id,
+          rect: { x: hit.startCol, y, width: Math.max(1, hit.endCol - hit.startCol), height: 1 },
+        }
+      }
+      y += 1
+    }
+  }
+  if (submit !== undefined && row === y) {
+    const spans = measureActionSpans(
+      { kind: 'actions', id: 'submit', items: [{ id: 'submit', label: submit.label, intent: 'primary' }] },
+      available,
+      submit.focus ?? { key: '', focused: false, marker: ' ' },
+      false,
+    )
+    const hit = spans.find(span => span.row === 0 && col >= span.startCol && col < span.endCol)
+    if (hit !== undefined) return { kind: 'submit', rect: { x: hit.startCol, y, width: Math.max(1, hit.endCol - hit.startCol), height: 1 } }
+  }
+  return undefined
 }

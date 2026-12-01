@@ -57,6 +57,8 @@ export interface MayflySettings {
   readonly viewHistory: boolean
   /** What a start without a session shows: the splash (mark, recent sessions) or the conversation screen. No session exists until the first message either way. */
   readonly startup: 'conversation' | 'splash'
+  /** Terminal mouse support: `on` enables wheel and clicks, `scroll` enables wheel only, `off` disables terminal mouse capture so native selection works without Shift. */
+  readonly mouse: 'on' | 'scroll' | 'off'
 }
 
 /** One saved key override: the keys that replace an action's defaults, and its label for when it is not loaded. */
@@ -100,6 +102,7 @@ export const DEFAULT_SETTINGS: MayflySettings = {
   quietHints: 'full',
   viewHistory: false,
   startup: 'conversation',
+  mouse: 'on',
 }
 
 /**
@@ -109,8 +112,8 @@ export const DEFAULT_SETTINGS: MayflySettings = {
  * @returns the resolved Mayfly settings.
  */
 export function currentMayflySettings(ctx: Pick<Context, 'get'>): MayflySettings {
-  const state = ctx.get('mayflyInteractionState') as { settingsSource(): MayflySettings }
-  return state.settingsSource()
+  const state = ctx.get('mayflyInteractionState') as { settingsSource(): MayflySettings } | undefined
+  return state === undefined ? DEFAULT_SETTINGS : state.settingsSource()
 }
 
 /** Unwrap a volatile config cell, or pass an ordinary value through. */

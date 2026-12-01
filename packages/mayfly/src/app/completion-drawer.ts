@@ -27,6 +27,23 @@ export function mountRemoteCompletionDrawer(
     components,
     glyphs: components.presentation?.glyphs,
     wait: () => waiting,
+    onSelect: index => {
+      if (disposed) return false
+      const accepted = editor.acceptCompletionAt?.(index) === true
+      if (accepted) screen.requestRender()
+      return accepted
+    },
+    onMove: direction => {
+      if (disposed) return false
+      const moved = editor.moveCompletion?.(direction) === true
+      if (moved) screen.requestRender()
+      return moved
+    },
+    onDismiss: () => {
+      if (disposed) return
+      editor.cancelCompletion?.()
+      screen.requestRender()
+    },
   })
   const handle = screen.showOverlay(drawer, {
     anchor: 'bottom-left',

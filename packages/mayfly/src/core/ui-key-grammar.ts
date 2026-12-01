@@ -660,14 +660,20 @@ export function hintNotation(keys: readonly string[]): string {
   return shown.join('/')
 }
 
-/** The first hint for each id and displayed key, in binding order. */
-export function grammarHints(
+/** One hint fragment paired with the exact grammar binding (and intent) that produced it. */
+export interface GrammarHintBinding {
+  readonly hint: GrammarHint
+  readonly binding: GrammarBinding
+}
+
+/** The first hint+binding pair for each id and displayed key, in binding order. */
+export function grammarHintBindings(
   bindings: readonly GrammarBinding[],
   actionKeys: (actionId: string) => readonly string[] = id => DEFAULT_ACTION_KEYS[id] ?? [],
-): readonly GrammarHint[] {
+): readonly GrammarHintBinding[] {
   const seenIds = new Set<string>()
   const seenKeys = new Set<string>()
-  const hints: GrammarHint[] = []
+  const result: GrammarHintBinding[] = []
   for (const binding of bindings) {
     const hint = binding.hint
     if (hint === undefined || seenIds.has(hint.id)) continue
@@ -675,9 +681,17 @@ export function grammarHints(
     if (key.length > 0 && seenKeys.has(key)) continue
     seenIds.add(hint.id)
     if (key.length > 0) seenKeys.add(key)
-    hints.push(hint)
+    result.push({ hint, binding })
   }
-  return hints
+  return result
+}
+
+/** The first hint for each id and displayed key, in binding order. */
+export function grammarHints(
+  bindings: readonly GrammarBinding[],
+  actionKeys: (actionId: string) => readonly string[] = id => DEFAULT_ACTION_KEYS[id] ?? [],
+): readonly GrammarHint[] {
+  return grammarHintBindings(bindings, actionKeys).map(entry => entry.hint)
 }
 
 /**

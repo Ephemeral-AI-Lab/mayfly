@@ -7,11 +7,12 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { GutterComponent } from './gutter.ts'
+import { normalizePointerHit, type MayflyMouseMode, type MayflyPointerEvent, type MayflyPointerHit, type MayflyPointerTarget, type PointerRect } from './mouse.ts'
 import { NodeSlotHost, type MayflyNodeSlot, type MayflyNodeSlotCompiler, type MayflyNodeSlotOptions } from './node-slot.ts'
 import { SearchLine, type MayflySearchLine, type MayflySearchLineOptions } from './search-line.ts'
 import { concatRows } from './ui-rows.ts'
 import type { MayflyContentTail, MayflyTerminalRuntime } from './terminal.ts'
-import type { MayflyViewsSource } from './views-lane.ts'
+import type { MayflyViewsSource, ViewsLane } from './views-lane.ts'
 import type { MayflyComponent, MayflyFocusable, MayflyKeyScope, MayflyOverlayHandle, MayflyOverlayOptions, MayflyScreen, MayflyScreenSlot } from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -26,12 +27,17 @@ declare module '@deepseek-ai/cordis' {
  */
 const NO_ROWS = Object.freeze([]) as unknown as string[]
 
-class StableSlotHost implements MayflyFocusable {
-  private active = true
+type ChildHitTarget = MayflyPointerTarget & {
+  hitChildId?(localX: number, localY: number, width: number, height: number): string | undefined
+  hitChildSpan?(localX: number, localY: number, width: number, height: number): { readonly id: string, readonly rect: PointerRect } | undefined
+}
+
+class StableSlotHost implements MayflyFocusable, MayflyPointerTarget {
+  protected active = true
   private focusedValue = false
   private replacement: MayflyComponent | null = null
   /** A hidden host paints no rows (the status footer stands aside while a panel is open); its target is untouched. */
-  private hiddenValue = false
+  protected hiddenValue = false
 
   constructor(
     readonly id: string,
@@ -46,6 +52,7 @@ class StableSlotHost implements MayflyFocusable {
     this.runtime.requestRender()
   }
   get editorReplaced(): boolean { return this.active && this.replacement !== null }
+  getEditorReplacement(): MayflyComponent | null { return this.active ? this.replacement : null }
   set focused(value: boolean) {
     this.focusedValue = this.active && this.currentTarget() !== null && value
     const target = this.focusTarget()
@@ -78,6 +85,30 @@ class StableSlotHost implements MayflyFocusable {
     this.runtime.setFocus(this)
   }
 
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    if (!this.active || this.hiddenValue) return { kind: 'none' }
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return normalizePointerHit(target?.hitKind?.(localX, localY, width, height))
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (!this.active || this.hiddenValue) return false
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return target?.handlePointer?.(event, width, height) === true
+  }
+
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    if (!this.active || this.hiddenValue) return false
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return target?.handleWheel?.(direction, localX, localY, width, height) === true
+  }
+
+  swallowsPointer(): boolean {
+    if (!this.active || this.hiddenValue) return false
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return target?.swallowsPointer?.() === true
+  }
+
   render(width: number): string[] { return this.hiddenValue ? NO_ROWS : this.currentTarget()?.render(width) ?? NO_ROWS }
   invalidate(): void { this.currentTarget()?.invalidate() }
   handleInput(data: string): void { this.currentTarget()?.handleInput?.(data) }
@@ -104,7 +135,55 @@ class StableSlotHost implements MayflyFocusable {
       : null
   }
 
-  private currentTarget(): MayflyComponent | null { return this.replacement ?? this.target }
+  protected currentTarget(): MayflyComponent | null { return this.replacement ?? this.target }
+}
+
+/** Editor slot host that restores prompt focus before routing clicks to the native editor. */
+class EditorSlotHost extends StableSlotHost {
+  constructor(runtime: MayflyTerminalRuntime, private readonly onFocusEditor: () => boolean) {
+    super('editor.prompt', null, runtime)
+  }
+
+  override handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (!this.active || this.hiddenValue) return false
+    if (this.editorReplaced) return super.handlePointer(event, width, height)
+    if (!this.onFocusEditor()) return true
+    return super.handlePointer(event, width, height)
+  }
+}
+
+/** Footer slot host that routes `views/<id>` AdmissionRow clicks to the views lane. */
+class StatusFooterSlotHost extends StableSlotHost {
+  constructor(
+    runtime: MayflyTerminalRuntime,
+    private readonly canClickView: (viewId: string) => boolean,
+    private readonly onClickView: (viewId: string) => boolean,
+  ) {
+    super('status.footer', null, runtime)
+  }
+
+  override hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    if (!this.active || this.hiddenValue) return { kind: 'none' }
+    const target = this.currentTarget() as ChildHitTarget | null
+    const span = target?.hitChildSpan?.(localX, localY, width, height)
+    const childId = span?.id ?? target?.hitChildId?.(localX, localY, width, height)
+    if (childId === undefined || !childId.startsWith('views/')) return { kind: 'none' }
+    const viewId = childId.slice('views/'.length)
+    if (!this.canClickView(viewId)) return { kind: 'none' }
+    return {
+      kind: 'chrome',
+      targetKey: `footer:${childId}`,
+      ...(span === undefined ? {} : { hoverRect: span.rect }),
+    }
+  }
+
+  override handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (!this.active || this.hiddenValue || event.button !== 'left') return false
+    if (event.isWindowActivation) return true
+    const childId = (this.currentTarget() as ChildHitTarget | null)?.hitChildId?.(event.localX, event.localY, width, height)
+    if (childId === undefined || !childId.startsWith('views/')) return false
+    return this.onClickView(childId.slice('views/'.length))
+  }
 }
 
 class ScreenSlotLease implements MayflyScreenSlot {
@@ -134,9 +213,10 @@ class ScreenSlotLease implements MayflyScreenSlot {
  * concatenated rows keep their identity while every child returns the same
  * array, so a quiet region never invalidates the content frame above it.
  */
-class LocalActivityRegion implements MayflyComponent {
+class LocalActivityRegion implements MayflyComponent, MayflyPointerTarget {
   private readonly children = new Map<string, StableSlotHost>()
   private cached: { readonly width: number, readonly parts: readonly string[][], readonly rows: string[] } | undefined
+  private lastSpans: readonly { readonly host: StableSlotHost, readonly start: number, readonly height: number }[] = []
 
   add(id: string, child: StableSlotHost): void { this.children.set(id, child) }
   remove(id: string): void { this.children.delete(id) }
@@ -145,8 +225,44 @@ class LocalActivityRegion implements MayflyComponent {
     return false
   }
 
+  hitKind(localX: number, localY: number, width: number): MayflyPointerHit {
+    const span = this.lastSpans.find(entry => localY >= entry.start && localY < entry.start + entry.height)
+    if (span === undefined) return { kind: 'none' }
+    const hit = span.host.hitKind(localX, localY - span.start, width, span.height)
+    if (hit.kind === 'none') return hit
+    const hoverRect = hit.hoverRect === undefined
+      ? undefined
+      : { x: hit.hoverRect.x, y: hit.hoverRect.y + span.start, width: hit.hoverRect.width, height: hit.hoverRect.height }
+    return {
+      kind: hit.kind,
+      targetKey: hit.targetKey === undefined ? `local:${span.host.id}` : `local:${span.host.id}:${hit.targetKey}`,
+      ...(hoverRect === undefined ? {} : { hoverRect }),
+    }
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number): boolean {
+    const span = this.lastSpans.find(entry => event.localY >= entry.start && event.localY < entry.start + entry.height)
+    if (span === undefined) return false
+    return span.host.handlePointer({ ...event, localY: event.localY - span.start }, width, span.height)
+  }
+
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number): boolean {
+    const span = this.lastSpans.find(entry => localY >= entry.start && localY < entry.start + entry.height)
+    if (span === undefined) return false
+    return span.host.handleWheel(direction, localX, localY - span.start, width, span.height)
+  }
+
   render(width: number): string[] {
-    const parts = [...this.children.values()].map(child => child.render(width))
+    const hosts = [...this.children.values()]
+    const parts = hosts.map(child => child.render(width))
+    const spans: Array<{ readonly host: StableSlotHost, readonly start: number, readonly height: number }> = []
+    let offset = 0
+    for (let index = 0; index < hosts.length; index += 1) {
+      const height = parts[index]!.length
+      spans.push({ host: hosts[index]!, start: offset, height })
+      offset += height
+    }
+    this.lastSpans = spans
     const cached = this.cached
     if (cached !== undefined && cached.width === width && cached.parts.length === parts.length
       && parts.every((part, index) => cached.parts[index] === part)) return cached.rows
@@ -164,6 +280,38 @@ class ViewsPanelHost implements MayflyComponent {
 
   render(width: number): string[] { return (this.lane.panel(width) ?? NO_ROWS) as string[] }
   invalidate(): void {}
+}
+
+/** One-column guttered views panel host translating pointer coordinates to the inner panel. */
+class ViewsGutterPanel extends GutterComponent implements MayflyPointerTarget {
+  constructor(private readonly lane: ViewsLane) {
+    super(new ViewsPanelHost(lane), 1)
+  }
+
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    const innerWidth = Math.max(1, width - 2)
+    const innerX = localX - 1
+    if (innerX < 0 || innerX >= innerWidth) return { kind: 'none' }
+    const hit = this.lane.hitPanelKind(innerX, localY, innerWidth, height)
+    if (hit.kind === 'none' || hit.hoverRect === undefined) return hit
+    return {
+      ...hit,
+      hoverRect: { x: hit.hoverRect.x + 1, y: hit.hoverRect.y, width: hit.hoverRect.width, height: hit.hoverRect.height },
+    }
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    const innerWidth = Math.max(1, width - 2)
+    const innerX = event.localX - 1
+    if (innerX < 0 || innerX >= innerWidth) return false
+    return this.lane.handlePanelPointer({ ...event, localX: innerX }, innerWidth, height)
+  }
+
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    const innerWidth = Math.max(1, width - 2)
+    const innerX = Math.max(0, Math.min(innerWidth - 1, localX - 1))
+    return this.lane.handlePanelWheel(direction, innerX, localY, innerWidth, height)
+  }
 }
 
 const CONTENT_HOSTS = ['transcript.prelude', 'transcript.conversation'] as const
@@ -190,6 +338,7 @@ export class MayflyScreenService extends Service implements MayflyScreen {
     () => { this.fixed.get('editor.prompt')?.focus() },
     id => { const host = this.fixed.get(id); return host === undefined ? undefined : this.runtime.contentStart(host) },
     () => this.ctx.get('mayflyScreen') !== undefined,
+    () => this.runtime.surfaces.views.blocksPointerLeave?.() !== true,
   )
 
   /**
@@ -206,13 +355,17 @@ export class MayflyScreenService extends Service implements MayflyScreen {
       runtime.addChild(host)
     }
     runtime.addChild(this.local)
-    const editor = new StableSlotHost('editor.prompt', null, runtime)
-    const footer = new StableSlotHost('status.footer', null, runtime)
+    const editor = new EditorSlotHost(runtime, () => this.focusEditor())
+    const footer = new StatusFooterSlotHost(
+      runtime,
+      viewId => runtime.surfaces.views.canEnter(viewId) || (runtime.surfaces.views.isEntered && runtime.surfaces.views.active === viewId),
+      viewId => this.clickViewSummary(viewId),
+    )
     this.fixed.set('editor.prompt', editor)
     this.fixed.set('status.footer', footer)
     runtime.addBottomChild(editor)
     runtime.addBottomChild(footer, 'bottom')
-    this.viewsPanel = new GutterComponent(new ViewsPanelHost(runtime.surfaces.views))
+    this.viewsPanel = new ViewsGutterPanel(runtime.surfaces.views)
     runtime.addBottomChild(this.viewsPanel, 'bottom')
     // The conversation stream's bar takes the palette the slots compile with, like a panel's scroll.
     runtime.setContentScrollbarColors(() => this.nodeSlots.compiler?.colors)
@@ -320,6 +473,26 @@ export class MayflyScreenService extends Service implements MayflyScreen {
   /** Leave the entered view and hand focus back to where it was (the prompt); nothing happens while none is entered. */
   leaveViews(): void {
     this.runtime.surfaces.views.leave()
+  }
+
+  /**
+   * Focus the main prompt editor, leaving views and focused surface panes unless a capturing
+   * overlay is open or the active view blocks leaving (e.g. open confirmation or edit mode).
+   * @returns whether focus moved to (or remained on) the editor.
+   */
+  focusEditor(): boolean {
+    if (this.capturesInput) return false
+    if (this.runtime.surfaces.views.isEntered && !this.runtime.surfaces.views.leaveIfAllowed()) return false
+    if (this.runtime.surfaces.focusedId !== undefined) this.runtime.releaseSurfaceFocus(this.runtime.surfaces.focusedId)
+    this.abandonSearch()
+    this.fixed.get('editor.prompt')?.focus()
+    return true
+  }
+
+  private clickViewSummary(viewId: string): boolean {
+    const views = this.runtime.surfaces.views
+    if (!views.isEntered && views.canEnter(viewId)) this.abandonSearch()
+    return views.clickSummary(viewId)
   }
 
   /** A registered editor-presentation overlay takes the prompt's place. */
@@ -531,5 +704,24 @@ export class MayflyScreenService extends Service implements MayflyScreen {
    */
   setTitle(title: string): void {
     this.runtime.setTitle(title)
+  }
+
+  /**
+   * Switch live terminal mouse tracking and pointer routing mode without dropping interaction drafts.
+   * @param mode - `'on'`, `'scroll'`, or `'off'`.
+   */
+  setMouseMode(mode: MayflyMouseMode): void {
+    this.runtime.setMouseMode(mode)
+  }
+
+  /**
+   * Register a pointer click handler for named child spans (`MayflyUiChild.id`) inside a
+   * passive, non-focusable pane (such as `mayfly.pane.notification`).
+   * @param paneId - registered pane id.
+   * @param handler - receives the clicked semantic child id; returns true when handled.
+   * @returns a disposer removing this exact registration.
+   */
+  registerPaneChildClick(paneId: string, handler: (childId: string) => boolean): () => void {
+    return this.runtime.surfaces.registerPaneChildClick(paneId, handler)
   }
 }

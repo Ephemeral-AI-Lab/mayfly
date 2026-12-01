@@ -7,9 +7,17 @@
 import type { Context, Events } from '@deepseek-ai/cordis'
 import { ACTIVITY_LOCALE, mountTranscriptLocale } from '../transcript/locale.ts'
 import { NotificationLine, type NotificationFacts, type NotificationKeyPart, type NotificationRowFacts } from '../components/notification-line.ts'
+import { STREAM } from '../components/transcript-view.ts'
 import { memoizedLocaleTranslator } from '../frontend/locale.ts'
 
 import type { MayflyFeedback, MayflyFeedbackRecord, MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** The notification row's conversation toggle cue was clicked. */
+    'mayfly/request-toggle-agent-view'(): void
+  }
+}
 
 /** Transient command and operation feedback owned by the remote editor. */
 export interface RemoteNotice {
@@ -45,25 +53,54 @@ function visibleNotice(records: readonly MayflyFeedbackRecord[], sessionId: stri
   }
 }
 
+const STREAM_KEY_ACTIONS: Readonly<Record<string, string>> = {
+  'notification.key.queued-edit': STREAM.queuedEdit,
+  'notification.key.queued-steer': STREAM.queuedSteer,
+  'notification.key.queued-cancel': STREAM.queuedCancel,
+  'notification.key.feedback': STREAM.feedback,
+  'notification.key.search': STREAM.findDown,
+  'notification.key.copy-raw': STREAM.copyRaw,
+  'notification.key.back': STREAM.leave,
+}
+
 function modeKeys(mode: RemoteFocusMode, row: RemoteFocusRow, t: MayflyTranslate): readonly NotificationKeyPart[] | undefined {
   if (mode === 'conversation' && (row === 'queued' || row === 'steering')) return [
-    { text: t('e edit'), priority: 1 }, ...row === 'steering' ? [] : [{ text: t('s send now'), priority: 3 }],
-    { text: t('x cancel'), priority: 2 }, { text: t('Enter expand'), priority: 4 },
-    { text: t('c copy'), priority: 6 }, { text: t('↑/↓ select'), priority: 5 }, { text: t('Esc/q back'), priority: 0 },
+    { id: 'notification.key.queued-edit', text: t('e edit'), priority: 1 },
+    ...row === 'steering' ? [] : [{ id: 'notification.key.queued-steer', text: t('s send now'), priority: 3 }],
+    { id: 'notification.key.queued-cancel', text: t('x cancel'), priority: 2 },
+    { id: 'notification.key.expand', text: t('Enter expand'), priority: 4 },
+    { id: 'notification.key.copy', text: t('c copy'), priority: 6 },
+    { text: t('↑/↓ select'), priority: 5 },
+    { id: 'notification.key.back', text: t('Esc/q back'), priority: 0 },
   ]
   if (mode === 'conversation' && row === 'assistant') return [
-    { text: t('↑/↓ select'), priority: 1 }, { text: t('f feedback'), priority: 3 }, { text: t('[/] turn'), priority: 4 }, { text: t('Enter expand'), priority: 2 },
-    { text: t('c copy'), priority: 5 }, { text: t('/ ? search'), priority: 4 }, { text: t('Ctrl+G editor'), priority: 6 },
-    { text: t('Shift+C JSON'), priority: 7 }, { text: t('Esc/q back'), priority: 0 },
+    { text: t('↑/↓ select'), priority: 1 },
+    { id: 'notification.key.feedback', text: t('f feedback'), priority: 3 },
+    { text: t('[/] turn'), priority: 4 },
+    { id: 'notification.key.expand', text: t('Enter expand'), priority: 2 },
+    { id: 'notification.key.copy', text: t('c copy'), priority: 5 },
+    { id: 'notification.key.search', text: t('/ ? search'), priority: 4 },
+    { id: 'notification.key.open', text: t('Ctrl+G editor'), priority: 6 },
+    { id: 'notification.key.copy-raw', text: t('Shift+C JSON'), priority: 7 },
+    { id: 'notification.key.back', text: t('Esc/q back'), priority: 0 },
   ]
   if (mode === 'conversation') return [
-    { text: t('↑/↓ select'), priority: 1 }, { text: t('[/] turn'), priority: 3 }, { text: t('Enter expand'), priority: 2 }, { text: t('c copy'), priority: 4 },
-    { text: t('/ ? search'), priority: 3 }, { text: t('Ctrl+G editor'), priority: 5 },
-    { text: t('Shift+C JSON'), priority: 6 }, { text: t('Esc/q back'), priority: 0 },
+    { text: t('↑/↓ select'), priority: 1 },
+    { text: t('[/] turn'), priority: 3 },
+    { id: 'notification.key.expand', text: t('Enter expand'), priority: 2 },
+    { id: 'notification.key.copy', text: t('c copy'), priority: 4 },
+    { id: 'notification.key.search', text: t('/ ? search'), priority: 3 },
+    { id: 'notification.key.open', text: t('Ctrl+G editor'), priority: 5 },
+    { id: 'notification.key.copy-raw', text: t('Shift+C JSON'), priority: 6 },
+    { id: 'notification.key.back', text: t('Esc/q back'), priority: 0 },
   ]
   if (mode === 'search-select') return [
-    { text: t('↑/↓ or n/N match'), priority: 1 }, { text: t('Enter expand'), priority: 2 }, { text: t('c copy'), priority: 4 },
-    { text: t('/ ? new search'), priority: 3 }, { text: t('Shift+C JSON'), priority: 5 }, { text: t('Esc end search'), priority: 0 },
+    { text: t('↑/↓ or n/N match'), priority: 1 },
+    { id: 'notification.key.expand', text: t('Enter expand'), priority: 2 },
+    { id: 'notification.key.copy', text: t('c copy'), priority: 4 },
+    { id: 'notification.key.search', text: t('/ ? new search'), priority: 3 },
+    { id: 'notification.key.copy-raw', text: t('Shift+C JSON'), priority: 5 },
+    { id: 'notification.key.back', text: t('Esc end search'), priority: 0 },
   ]
   return undefined
 }
@@ -108,7 +145,9 @@ export class RemoteNotifications {
       }, `command/${++this.serial}`)
     } }
     this.pane = ctx.mayflyPanes.register({ id: 'mayfly.pane.notification', placement: 'bottom', priority: 9, narrow: 'bottom' }, NotificationLine(this.current()))
+    const offChildClick = ctx.get('mayflyScreen')?.registerPaneChildClick?.('mayfly.pane.notification', childId => this.handleChildClick(childId))
     this.cleanups.push(
+      ...offChildClick === undefined ? [] : [offChildClick],
       ctx.mayflyUiInteraction.subscribe(() => { this.refresh() }),
       ctx.mayflyLocale.subscribe(() => { this.refresh() }),
       ctx.on('mayfly/focus-mode-changed', next => { this.mode = next; this.refresh() }),
@@ -167,6 +206,47 @@ export class RemoteNotifications {
     for (const cleanup of this.cleanups.splice(0).reverse()) cleanup()
     this.owner.dispose()
     this.pane.dispose()
+  }
+
+  private handleChildClick(childId: string): boolean {
+    if (this.disposed || this.panelOpen) return false
+    if (childId === 'notification.chip') {
+      if (this.chip === undefined) return false
+      this.ctx.emit('mayfly/request-new-messages')
+      return true
+    }
+    if (childId === 'notification.toggle') {
+      if (this.mode !== 'prompt' || this.presentation().toggle === undefined) return false
+      this.ctx.emit('mayfly/request-toggle-agent-view')
+      return true
+    }
+    if (this.mode !== 'conversation' && this.mode !== 'search-select') return false
+    const slot = this.ctx.mayflyUiInteraction.get('slot', 'transcript.conversation')
+    if (slot === undefined) return false
+    if (childId === 'notification.key.expand') {
+      const focused = slot.choice({ pagePath: [], controlId: STREAM.list })?.focusedId
+      if (focused === undefined) return false
+      slot.emit({ kind: 'selection-accept', pagePath: [], controlId: STREAM.list, selectedIds: [focused] })
+      return true
+    }
+    if (childId === 'notification.key.copy' || (childId === 'notification.key.open' && this.mode === 'conversation')) {
+      slot.emit({ kind: 'activate', pagePath: [], controlId: STREAM.keys, actionId: childId === 'notification.key.copy' ? STREAM.copy : STREAM.open })
+      return true
+    }
+    const actionId = STREAM_KEY_ACTIONS[childId]
+    if (actionId === undefined) return false
+    if (actionId === STREAM.queuedEdit || actionId === STREAM.queuedCancel) {
+      if (this.mode !== 'conversation' || (this.row !== 'queued' && this.row !== 'steering')) return false
+    } else if (actionId === STREAM.queuedSteer) {
+      if (this.mode !== 'conversation' || this.row !== 'queued') return false
+    } else if (actionId === STREAM.feedback) {
+      if (this.mode !== 'conversation' || this.row !== 'assistant') return false
+    }
+    void slot.endpoint.prepare(
+      { kind: 'activate', pagePath: [], controlId: 'keys', actionId },
+      { surfaceId: slot.id, source: [], signal: new AbortController().signal, revision: slot.revision, operationId: `notification/${++this.serial}`, report: feedback => { this.report('notification', feedback) } },
+    )
+    return true
   }
 
   private current(facts = this.presentation()): NotificationRowFacts {

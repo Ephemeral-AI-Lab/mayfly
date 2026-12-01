@@ -44,9 +44,9 @@ describe('form headings and shared measures', () => {
     expect(editorWidth(input, 60, 8)).toBe(48)
     expect(editorWidth(input, 20, 8)).toBe(16)
     expect(editorWidth(input, 0, 8)).toBe(1)
-    expect(editorWidth({ kind: 'textarea', id: 'a', label: 'Notes', value: '' }, 80, 5)).toBe(41)
-    expect(editorWidth({ kind: 'textarea', id: 'a', label: 'Notes', value: '' }, 10, 5)).toBe(3)
-    expect(editorWidth({ kind: 'textarea', id: 'a', label: 'Notes', value: '' }, 4, 5)).toBe(1)
+    expect(editorWidth({ kind: 'textarea', id: 'a', label: 'Notes', value: '' }, 80, 5)).toBe(42)
+    expect(editorWidth({ kind: 'textarea', id: 'a', label: 'Notes', value: '' }, 10, 5)).toBe(6)
+    expect(editorWidth({ kind: 'textarea', id: 'a', label: 'Notes', value: '' }, 4, 5)).toBe(2)
   })
 })
 
@@ -106,22 +106,22 @@ describe('field readings', () => {
     const box = plain(paint(notes('one\ntwo'), 30, { focus: focus('n') }))
     expect(box).toEqual([
       '→|Notes: ',
-      `    ┌${'─'.repeat(24)}┐`,
-      `    │ one${' '.repeat(20)}│`,
-      `    │ two${' '.repeat(20)}│`,
-      `    │${' '.repeat(24)}│`,
-      `    └${'─'.repeat(24)}┘`,
+      `    ${'─'.repeat(26)}`,
+      `    one${' '.repeat(23)}`,
+      `    two${' '.repeat(23)}`,
+      `    ${' '.repeat(26)}`,
+      `    ${'─'.repeat(26)}`,
     ])
     // The box never passes 42 cells, and a long value stops at twelve rows.
     const wide = plain(paint(notes(Array.from({ length: 20 }, (_, index) => `line ${String(index)}`).join('\n')), 100, { focus: focus('n') }))
-    expect(wide[1]).toBe(`    ┌${'─'.repeat(42)}┐`)
+    expect(wide[1]).toBe(`    ${'─'.repeat(42)}`)
     expect(wide).toHaveLength(15)
-    expect(wide[13]).toMatch(/^ {4}│ … {40}│$/u)
+    expect(wide[13]).toMatch(/^ {4}… {41}$/u)
     // While it is edited the box shows the editor's rows, all of them.
     const editing = plain(paint(notes('x'), 30, { focus: focus('n', { editing: true }), editing: ['a', 'b', 'c', 'd', 'e'] }))
     expect(editing).toHaveLength(8)
-    expect(editing[6]).toBe(`    │ e${' '.repeat(22)}│`)
-    // A box on a very narrow row keeps both bars.
+    expect(editing[6]).toBe(`    e${' '.repeat(25)}`)
+    // A box on a very narrow row clips cleanly to width.
     expect(plain(paint(notes('abcdefgh'), 6, { focus: focus('n') }))[2]).toHaveLength(6)
   })
 

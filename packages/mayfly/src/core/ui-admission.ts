@@ -70,8 +70,17 @@ interface AdmissionForm {
   readonly component: Component | null
 }
 
+/** One admitted child's horizontal column span on the painted row (`[startCol, endCol)`). */
+export interface AdmissionSpan {
+  readonly id: string
+  readonly startCol: number
+  readonly endCol: number
+}
+
 /** One child of an admission row. */
 interface AdmissionChild {
+  /** Optional semantic child id recorded for pointer hit-testing. */
+  readonly id?: string | undefined
   /** Its forms from the full one; a child that cannot shed has just that one. */
   readonly forms: readonly AdmissionForm[]
   readonly priority?: number | undefined
@@ -142,7 +151,31 @@ const MARK_GLYPH = '━'
  * mark adds a second row with a heavy line under its words.
  */
 export class AdmissionRow implements Component {
+  private lastSpans: readonly AdmissionSpan[] = []
+
   constructor(private readonly options: AdmissionRowOptions) {}
+
+  /** Semantic child spans recorded by the most recent render pass. */
+  getSpans(): readonly AdmissionSpan[] {
+    return this.lastSpans
+  }
+
+  /**
+   * Resolve a 0-based column on the row to the admitted child's span (`id`, `startCol`, `endCol`), if any.
+   * @param localX - 0-based column inside this row.
+   */
+  hitSpanAt(localX: number): AdmissionSpan | undefined {
+    const col = Math.floor(localX)
+    return this.lastSpans.find(span => col >= span.startCol && col < span.endCol)
+  }
+
+  /**
+   * Resolve a 0-based column on the row to the admitted child's semantic `id`, if any.
+   * @param localX - 0-based column inside this row.
+   */
+  hitAt(localX: number): string | undefined {
+    return this.hitSpanAt(localX)?.id
+  }
 
   render(width: number): string[] {
     const columns = Math.max(1, Math.floor(width))
@@ -194,11 +227,12 @@ export class AdmissionRow implements Component {
     countWork(this.options.counters, 'rowsPainted')
     const bands = { left: painted('left'), center: painted('center'), right: painted('right') }
     const line = components.truncateToWidth(layoutBands(bands, columns, gap, components), columns, '')
-    if (!children.some((child, index) => child.mark !== undefined && admitted.has(index))) return [line]
-    // The mark's row: each child's column is its band's start plus what the children before it in the band take.
+    // Retain admitted child column spans on every paint (whether or not a mark row is drawn).
     const widths = { left: components.visibleWidth(bands.left), center: components.visibleWidth(bands.center), right: components.visibleWidth(bands.right) }
     const starts = bandStarts(widths, columns, gap)
     const used = { left: 0, center: 0, right: 0 }
+    const spans: AdmissionSpan[] = []
+    let hasMark = false
     let underline = ''
     for (const [index, child] of children.entries()) {
       const room = admitted.get(index)
@@ -206,9 +240,19 @@ export class AdmissionRow implements Component {
       const own = Math.min(room, child.natural)
       const at = starts[child.band] + used[child.band]
       used[child.band] += own + gap
+      if (child.id !== undefined && own > 0) {
+        const row0 = child.rows[0]!
+        // Reverse-video pills (`\x1b[7m`) paint their trailing padding cell visibly; plain rows trim spacer spaces.
+        const spanWidth = row0.includes('\x1b[7m') ? own : Math.min(own, contentWidth(row0, components))
+        const endCol = Math.min(columns, at + spanWidth)
+        if (endCol > at) spans.push({ id: child.id, startCol: at, endCol })
+      }
       if (child.mark === undefined) continue
+      hasMark = true
       underline += ' '.repeat(Math.max(0, at - components.visibleWidth(underline))) + MARK_GLYPH.repeat(Math.max(0, Math.min(own, columns - at)))
     }
+    this.lastSpans = spans
+    if (!hasMark) return [line]
     return [line, this.options.colors.primary(underline)]
   }
 

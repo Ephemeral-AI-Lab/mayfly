@@ -14,7 +14,7 @@ describe('scene 7 Surfaces and scroll, page 1: chrome kinds', () => {
       ...paint(ui.stack.column([
         caption('overlay: rounded, focus border color'),
         ui.surface({ title: 'Approve bash?', chrome: 'overlay', padding: 1, subtitle: 'optional subtitle (muted)', badges: [S('1 of 3 waiting', 'muted')], child: ui.text('Runs: pnpm build'), footer: ui.richText([S('optional custom footer', 'muted')]) }),
-        caption('surface: rounded, quiet border color'),
+        caption('surface: top and bottom rules, quiet border color'),
         ui.surface({ title: 'Select a model', chrome: 'surface', padding: 1, child: ui.text('→ DeepSeek/DeepSeek-V4-Pro') }),
         caption('lane: rules only (the queue pane head)'),
         ui.surface({ title: 'Queued (2) · ↑ recall newest', chrome: 'lane', child: ui.text('Queued: also update the footer') }),

@@ -14,7 +14,7 @@ describe('Host Mayfly settings', () => {
     expect(inject).toEqual(['settings'])
     expect(resolve()).toMatchObject({
       theme: 'dark', language: 'system', startup: 'conversation', transcriptView: 'standard',
-      keybindings: {}, prices: {}, windowTurns: 15, quietHints: 'full', reducedMotion: false,
+      keybindings: {}, prices: {}, windowTurns: 15, quietHints: 'full', reducedMotion: false, mouse: 'on',
       sandbox: {
         apiUrl: '', sandboxUrl: '', domain: 'e2b.app', template: 'base',
         idlePauseMs: 60_000, approvalHoldTimeoutMs: 45_000, loopImageSizeGb: 16,
@@ -23,7 +23,9 @@ describe('Host Mayfly settings', () => {
     })
     expect(resolve({ sandbox: { setupCompleted: true } }).sandbox).toMatchObject({ setupCompleted: true })
     expect(resolve({ theme: 'retired-theme' }).theme).toBe('dark')
-    expect(resolve({ theme: 'auto', language: 'zh', startup: 'splash' })).toMatchObject({ theme: 'auto', language: 'zh', startup: 'splash' })
+    expect(resolve({ theme: 'auto', language: 'zh', startup: 'splash', mouse: 'scroll' })).toMatchObject({ theme: 'auto', language: 'zh', startup: 'splash', mouse: 'scroll' })
+    expect(resolve({ mouse: 'off' }).mouse).toBe('off')
+    expect(() => resolve({ mouse: 'invalid' })).toThrow()
     expect(resolve({
       prices: { 'provider/model': { input: 1, output: 2, cacheRead: 0, cacheWrite: 0.5 } },
       keybindings: { 'editor.submit': { keys: ['ctrl+enter'], label: 'Send' } },

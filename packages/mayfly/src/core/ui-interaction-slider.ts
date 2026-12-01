@@ -26,6 +26,8 @@ export type UiSliderIntent =
   | { readonly kind: 'step', readonly delta: -1 | 1 }
   /** `Home` or `End`: the first or last level that can be chosen. */
   | { readonly kind: 'edge', readonly end: 'start' | 'end' }
+  /** Jump directly to a specific enabled level (pinning it, or unpinning if it is the inherited level). */
+  | { readonly kind: 'set', readonly id: string }
   /** `Delete`: back to the inherited level. */
   | { readonly kind: 'unpin' }
   | { readonly kind: 'accept' }
@@ -86,8 +88,13 @@ export function reduceSlider(model: UiSliderModel, intent: UiSliderIntent): { re
     return { model: { ...model, pinned: null, revision: model.revision + 1 }, effects: [] }
   }
   const choices = enabled(model.definition)
-  if (choices.length < 2) return none
   const current = sliderActive(model)
+  if (intent.kind === 'set') {
+    const target = choices.find(level => level.id === intent.id)
+    if (target === undefined || target.id === current) return none
+    return { model: moved(model, target.id), effects: [] }
+  }
+  if (choices.length < 2) return none
   let target: MayflySliderLevel
   if (intent.kind === 'edge') target = intent.end === 'start' ? choices[0]! : choices.at(-1)!
   else {

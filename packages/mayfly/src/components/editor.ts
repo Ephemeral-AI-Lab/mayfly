@@ -1,9 +1,9 @@
 /**
- * The editor's frame: a rounded surface with the conversation title in its top-right corner around the prompt, whose
- * symbol and buffer the host editor supplies. Shell mode shows as the `!` symbol in the accent tone and the accent
- * border on every row, never as text; a prompt that does not hold keyboard focus is parked, its frame muted. A title
- * too long for the rule keeps its start and ends in `…`; one that has no room is dropped. The placeholder is the ladder
- * of the empty prompt, as data. A pure function of facts:
+ * The editor's frame: a side-borderless surface framed by top and bottom horizontal rules, with the conversation title
+ * in its top-right corner around the flush prompt whose symbol and buffer the host editor supplies. Shell mode shows as
+ * the `!` symbol in the accent tone and the accent rule tone, never as text; a prompt that does not hold keyboard focus
+ * is parked, its rules muted. A title too long for the rule keeps its start and ends in `…`; one that has no room is
+ * dropped. The placeholder is the ladder of the empty prompt, as data. A pure function of facts:
  * the title arrives sanitized and final.
  *
  * @module components/editor

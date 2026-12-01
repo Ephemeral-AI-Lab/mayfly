@@ -36,7 +36,10 @@ async function fixture(columns: number) {
   // the shared transcript owns its list/search, and the real editor owns its caret.
   const runtime = {
     columns, rows: 30, mode: 'alternate', requestRender,
-    surfaces: { views: { onEnteredChange: () => () => {}, panel: () => [], enter: () => false, leave() {} } },
+    surfaces: {
+      views: { onEnteredChange: () => () => {}, panel: () => [], enter: () => false, leave() {} },
+      registerPaneChildClick: () => () => {},
+    },
     addChild(component: MayflyComponent) { children.push(component) },
     addBottomChild(component: MayflyComponent) { docks.push(component) },
     addDockChild(component: MayflyComponent) { docks.push(component) },

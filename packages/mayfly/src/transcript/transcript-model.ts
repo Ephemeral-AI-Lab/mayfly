@@ -206,6 +206,8 @@ export class TranscriptController {
   private searching = false
   /** The next focus the stream takes keeps its cursor (a search ended or was abandoned). */
   private resume = false
+  /** A pointer click entered conversation focus on this item id without scrolling to the tail. */
+  private pointerFocus: string | undefined
   /** The stream holds keyboard focus. */
   private focused = false
   /** What the cursor stands on that has keys of its own, last told to `focusRow`. */
@@ -225,7 +227,7 @@ export class TranscriptController {
     row: () => this.slot?.trackedRow(),
     scrollTo: (row) => { this.screen?.scrollContentTo(row) },
     scrollUp: (rows) => { this.screen?.scrollContent('up', rows) },
-    follow: () => { this.screen?.followContent() },
+    follow: () => { if (this.focused) this.jumpEdge('bottom'); else this.screen?.followContent() },
     republish: () => {
       this.publish()
       this.screen?.requestRender()
@@ -290,6 +292,7 @@ export class TranscriptController {
     if (key !== undefined) this.views.get(key)?.fresh.reset()
     this.pendingReveal = false
     this.lastCursor = undefined
+    this.pointerFocus = undefined
     this.lastFacts = undefined
     this.publish()
     // A different conversation opens at its newest content.
@@ -858,7 +861,17 @@ export class TranscriptController {
       keys: this.currentKeys(),
       onEvent: event => { this.onEvent(event) },
       // The notification row teaches the keys of the row the cursor stands on.
-      cursor: { control: STREAM.list, onMove: (itemId) => { if (this.focused) this.cursorRow(itemId) } },
+      cursor: { control: STREAM.list, onMove: (itemId, source) => { if (this.focused) this.cursorRow(itemId, source) } },
+      // Mouse click on a conversation block enters Ctrl+X selection on that exact block without jumping to the tail.
+      onPointerFocus: (itemId) => {
+        this.activeView()?.fresh.reset()
+        this.cursorIds = [itemId]
+        this.cursorRev += 1
+        this.lastCursor = itemId
+        this.pendingReveal = false
+        this.pointerFocus = itemId
+        this.publish()
+      },
       // Focus moves up into the stream at its newest row; `Esc` and `Alt+↓` give it back to the prompt.
       onFocus: () => {
         // A focused stream is windowed around its cursor, which the marker's line cannot be read from.
@@ -883,6 +896,11 @@ export class TranscriptController {
           this.cursorRow(undefined)
           this.pendingReveal = false
           this.lastCursor = undefined
+          this.pointerFocus = undefined
+        } else if (this.pointerFocus !== undefined) {
+          const itemId = this.pointerFocus
+          this.pointerFocus = undefined
+          this.cursorRow(itemId)
         }
         if (!this.searching) this.options.focusMode?.(focused ? 'conversation' : 'prompt')
       },
@@ -1011,11 +1029,11 @@ export class TranscriptController {
   }
 
   /** The row type the cursor stands on, told to the notification row so it teaches the keys that row has. */
-  private cursorRow(itemId: string | undefined): void {
-    // Only a move asks for a reveal: a manual scroll leaves the cursor out of view until the next key.
+  private cursorRow(itemId: string | undefined, source?: 'pointer'): void {
+    // Only a keyboard move asks for a reveal: a manual scroll or clicking a visible block keeps the viewport steady.
     if (this.focused && itemId !== this.lastCursor) {
       this.lastCursor = itemId
-      if (itemId !== undefined) this.pendingReveal = true
+      if (itemId !== undefined && source !== 'pointer') this.pendingReveal = true
     }
     const id = itemId === undefined ? undefined : queuedIdOf(itemId)
     const facts = this.active === undefined ? undefined : this.views.get(this.active)?.facts
@@ -1084,6 +1102,7 @@ export class TranscriptController {
     this.canUndoCancel = false
     this.pendingReveal = false
     this.lastCursor = undefined
+    this.pointerFocus = undefined
     this.lastFacts = undefined
     this.offKeymap?.()
     this.offKeymap = undefined

@@ -12,6 +12,7 @@ import { equalPaneSummary, type MayflyStatusEntry, type MayflyStatusNode } from 
 import { interpolateLocaleMessage, type MayflyTranslate } from '../frontend/locale.ts'
 import { displayKey, keyActionKeys, ACTION_NEXT_TAB, ACTION_PREV_TAB, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT } from './key-actions.ts'
 import { matchesKeyAction } from './key-matching.ts'
+import { normalizePointerHit, type MayflyPointerEvent, type MayflyPointerHit, type MayflyPointerTarget } from './mouse.ts'
 import type { MayflyGlyphMode } from './glyphs.ts'
 import { renderOverflowRow } from './ui-patterns.ts'
 import { concatRows, mapRows, sliceRows } from './ui-rows.ts'
@@ -281,6 +282,77 @@ export class ViewsLane implements MayflyViewsSource {
     // Announced first: what takes the focus back says so itself, and has the last word.
     this.announceEntered()
     this.host?.release()
+  }
+
+  /**
+   * Leave an entered view unless the active panel blocks leaving (active editing or open confirmation).
+   * @returns whether the lane was entered and left cleanly.
+   */
+  leaveIfAllowed(): boolean {
+    if (!this.entered) return false
+    if (this.blocksPointerLeave(this.activeView())) return false
+    this.leave()
+    return true
+  }
+
+  /**
+   * Handle a pointer click on a status-row view summary (`views/<viewId>`):
+   * refuses switching while the active view blocks leaving (e.g. open confirmation or edit mode),
+   * toggles closed when clicking the already-active entered view, otherwise enters or switches to `viewId`.
+   * @param viewId - view id without the `views/` status prefix.
+   * @returns whether the click was handled.
+   */
+  clickSummary(viewId: string): boolean {
+    if (this.host === undefined) return false
+    const target = this.tabs().find(view => view.id === viewId)
+    if (target === undefined) return false
+    if (this.entered) {
+      if (this.blocksPointerLeave(this.activeView())) return false
+      if (this.activeId === viewId) {
+        this.leave()
+        return true
+      }
+      this.moveActive(viewId)
+      this.changed()
+      return true
+    }
+    return this.enter(viewId)
+  }
+
+  /** Whether a pointer click outside the active view must stay blocked (editing or confirmation open). */
+  blocksPointerLeave(active: ViewState | undefined = this.entered ? this.activeView() : undefined): boolean {
+    if (!this.entered || active === undefined) return false
+    const focus = active.focusTarget?.captureFocusIdentity?.()
+    return focus?.editing === true || focus?.controlId.startsWith('mayfly.decision.') === true
+  }
+
+  /** Classify a pointer position inside the entered view's panel. */
+  hitPanelKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    const target = this.activePointerTarget()
+    if (target?.hitKind === undefined) return { kind: 'none' }
+    return normalizePointerHit(target.hitKind(localX, localY, width, height))
+  }
+
+  /** Dispatch a pointer click to the entered view's active panel. */
+  handlePanelPointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    const target = this.activePointerTarget()
+    return target?.handlePointer?.(event, width, height) === true
+  }
+
+  /** Dispatch a vertical wheel step to the entered view's active panel. */
+  handlePanelWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    const target = this.activePointerTarget()
+    return target?.handleWheel?.(direction, localX, localY, width, height) === true
+  }
+
+  private activePointerTarget(): MayflyPointerTarget | undefined {
+    const active = this.entered ? this.activeView() : undefined
+    if (active === undefined) return undefined
+    const panel = active.panel as MayflyPointerTarget | null
+    if (panel !== null && (panel.hitKind !== undefined || panel.handlePointer !== undefined || panel.handleWheel !== undefined)) return panel
+    const focus = active.focusTarget as MayflyPointerTarget | null
+    if (focus !== null && (focus.hitKind !== undefined || focus.handlePointer !== undefined || focus.handleWheel !== undefined)) return focus
+    return undefined
   }
 
   /** The surface manager calls this when focus moved off the lane by any other path. */

@@ -23,6 +23,7 @@ import { renderOverflowRow } from './ui-patterns.ts'
 import { OverlayArm, type OverlayArmHint } from './overlay-arm.ts'
 import { ACTION_END, ACTION_PAGE_DOWN, ACTION_PAGE_UP, ACTION_SCROLL_LINE_DOWN, ACTION_SCROLL_LINE_UP, displayKey } from './key-actions.ts'
 import { matchesKeyAction } from './key-matching.ts'
+import { normalizePointerHit, type MayflyPointerEvent, type MayflyPointerHit, type MayflyPointerTarget, type PointerRect } from './mouse.ts'
 import type { MayflyComponents, MayflyFocusable, MayflyFocusIdentity, MayflyKeymap, MayflyOverlayHandle, MayflySemanticColors } from './types.ts'
 import type { UiSurfaceModel } from './ui-interaction-surface.ts'
 import type { UiInteractionService } from './ui-interaction-state.ts'
@@ -169,7 +170,12 @@ function endsWithAffordance(node: MayflyUiNode): boolean {
   return !unconditionalMutedText(node.children.at(-2))
 }
 
-class PaneComponent implements MayflyFocusable {
+type PointerSurface = MayflyPointerTarget & {
+  hitChildId?(localX: number, localY: number, width: number, height: number): string | undefined
+  hitChildSpan?(localX: number, localY: number, width: number, height: number): { readonly id: string, readonly rect: PointerRect } | undefined
+}
+
+class PaneComponent implements MayflyFocusable, MayflyPointerTarget {
   private targetValue: MayflyCompiledUi | null = null
   private focusedValue = false
   private live = true
@@ -216,22 +222,62 @@ class PaneComponent implements MayflyFocusable {
   renderOverflow(hidden: number): string {
     return this.colors.textMuted(renderOverflowRow(hidden, this.translate))
   }
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    if (!this.live || this.targetValue === null) return { kind: 'none' }
+    return normalizePointerHit((this.targetValue.component as PointerSurface).hitKind?.(localX, localY, width, height))
+  }
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (!this.live || this.targetValue === null) return false
+    return (this.targetValue.component as PointerSurface).handlePointer?.(event, width, height) === true
+  }
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    if (!this.live || this.targetValue === null) return false
+    return (this.targetValue.component as PointerSurface).handleWheel?.(direction, localX, localY, width, height) === true
+  }
+  hitChildId(localX: number, localY: number, width: number, height: number): string | undefined {
+    if (!this.live || this.targetValue === null) return undefined
+    return (this.targetValue.component as PointerSurface).hitChildId?.(localX, localY, width, height)
+  }
+  hitChildSpan(localX: number, localY: number, width: number, height: number): { readonly id: string, readonly rect: PointerRect } | undefined {
+    if (!this.live || this.targetValue === null) return undefined
+    return (this.targetValue.component as PointerSurface).hitChildSpan?.(localX, localY, width, height)
+  }
   render(width: number): string[] { return this.live ? this.targetValue!.component.render(width) : [] }
   invalidate(): void { if (this.live) this.targetValue?.component.invalidate() }
   handleInput(data: string): void { if (this.live) this.targetValue?.focusTarget?.handleInput?.(data) }
 }
 
-class OverlayComponent implements MayflyFocusable {
+/** Pointer-routing metadata for one mounted overlay. */
+interface OverlayPointerMetadata {
+  readonly capturing: boolean
+  readonly dismissible: boolean
+  readonly contentScroll: boolean
+  readonly onBackdropClose?: () => boolean
+}
+
+class OverlayComponent implements MayflyFocusable, MayflyPointerTarget {
   private targetValue: MayflyCompiledUi | null
   private focusedValue = false
   private live = true
+  readonly capturing: boolean
+  readonly dismissible: boolean
+  readonly contentScroll: boolean
+  private readonly onBackdropClose: (() => boolean) | undefined
+
   constructor(
     compiled: MayflyCompiledUi,
     private readonly viewport: () => MayflyUiViewport,
     private readonly requestRender: () => void,
     private readonly scrollKeys?: (data: string) => boolean,
     private readonly arm?: OverlayArm,
-  ) { this.targetValue = compiled }
+    pointer: OverlayPointerMetadata = { capturing: true, dismissible: true, contentScroll: false },
+  ) {
+    this.targetValue = compiled
+    this.capturing = pointer.capturing
+    this.dismissible = pointer.dismissible
+    this.contentScroll = pointer.contentScroll
+    this.onBackdropClose = pointer.onBackdropClose
+  }
   get focused(): boolean { return this.live && this.focusedValue }
   set focused(value: boolean) {
     this.focusedValue = this.live && value
@@ -253,6 +299,29 @@ class OverlayComponent implements MayflyFocusable {
     setCompiledFocus(this.targetValue, false)
     this.targetValue = null
     this.focusedValue = false
+  }
+  swallowsPointer(): boolean {
+    return !this.live || this.arm?.swallowsPointer() === true
+  }
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    if (!this.live || this.targetValue === null) return { kind: 'none' }
+    if (this.arm?.swallowsPointer() === true) return { kind: 'chrome', targetKey: 'overlay:armed' }
+    return normalizePointerHit((this.targetValue.component as PointerSurface).hitKind?.(localX, localY, width, height))
+  }
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (!this.live || this.targetValue === null) return false
+    if (this.arm?.swallowsPointer() === true) return true
+    return (this.targetValue.component as PointerSurface).handlePointer?.(event, width, height) === true
+  }
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    if (!this.live || this.targetValue === null) return false
+    return (this.targetValue.component as PointerSurface).handleWheel?.(direction, localX, localY, width, height) === true
+  }
+  requestBackdropClose(): boolean {
+    if (!this.live || !this.dismissible || this.arm?.swallowsPointer() === true) return false
+    const surface = this.targetValue?.component as PointerSurface | undefined
+    if (surface?.requestBackdropClose !== undefined) return surface.requestBackdropClose()
+    return this.onBackdropClose?.() === true
   }
   render(width: number): string[] {
     if (!this.live || this.targetValue === null) return []
@@ -478,7 +547,13 @@ export function mountMayflySurfaceRenderer(ctx: OwnerContext, runtime: MayflyTer
           return false
         }
       : undefined
-    const component = new OverlayComponent(compiled, () => overlayViewport(entry), runtime.requestRender, scrollKeys, arm)
+    const dismissible = entry.definition.capturing === true && entry.definition.dismissible !== false
+    const component = new OverlayComponent(compiled, () => overlayViewport(entry), runtime.requestRender, scrollKeys, arm, {
+      capturing: entry.definition.capturing === true,
+      dismissible,
+      contentScroll: entry.definition.contentScroll === true,
+      ...(dismissible ? { onBackdropClose: () => { interaction.emit({ kind: 'dismiss', pagePath: [] }); return true } } : {}),
+    })
     const handle = entry.definition.presentation === 'editor' ? undefined : runtime.showOverlay(component, {
       width: entry.definition.width ?? OVERLAY_DEFAULT_WIDTH,
       ...(entry.definition.minWidth === undefined ? {} : { minWidth: entry.definition.minWidth }),

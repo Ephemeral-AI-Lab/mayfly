@@ -35,6 +35,8 @@ const GLYPHS: Readonly<Record<Exclude<NotificationSeverity, 'info'>, readonly [s
 
 /** One key of the mode that holds focus: its words, and how long it survives a narrow row (the lower, the longer). */
 export interface NotificationKeyPart {
+  /** Optional stable semantic id when the key cue is clickable. */
+  readonly id?: string
   /** The key and its label, final (`Enter expand`). */
   readonly text: string
   /** Admission order: parts are admitted lowest first, so the highest numbers are shed first. */
@@ -92,7 +94,7 @@ function noticeChildren(facts: NotificationFacts, front: number, back: number): 
 
 /** The way between conversations, muted, with the gap that parts it from what follows (when something does). */
 function toggleChild(toggle: string, followed: boolean): MayflyUiChild {
-  return ui.child(ui.richText([{ text: followed ? `${toggle}  ` : toggle, tone: 'muted' }]), { band: 'right', priority: 0 })
+  return ui.child(ui.richText([{ text: followed ? `${toggle}  ` : toggle, tone: 'muted' }]), { id: 'notification.toggle', band: 'right', priority: 0 })
 }
 
 /** What the prompt awaits, laid out as a notice is: the loader cell (one clock, frozen under reduced motion), then the words. */
@@ -123,15 +125,20 @@ function rightOf(facts: NotificationRowFacts | undefined): MayflyUiNode | undefi
  * admitted by its priority (the lowest numbers survive a narrow row), after the notice's glyph and tail, so a notice that is
  * wider than what the keys leave shows its front cut with `…` or gives it up, never the keys' `Esc`.
  */
-function keysRow(keys: readonly NotificationKeyPart[], notice: NotificationFacts | undefined): MayflyUiNode {
+function keysRow(keys: readonly NotificationKeyPart[], notice: NotificationFacts | undefined, chip?: string): MayflyUiNode {
   const order = keys.map((part, index) => ({ part, index })).toSorted((left, right) => left.part.priority - right.part.priority || left.index - right.index).map(entry => entry.index)
   return ui.stack.row([
     ...keys.map((part, index) => ui.child(
       ui.richText([{ text: index === 0 ? part.text : `· ${part.text}`, tone: 'muted' }]),
-      { band: 'left', priority: order.indexOf(index) * 10, overflow: 'hide' },
+      { ...part.id === undefined ? {} : { id: part.id }, band: 'left', priority: order.indexOf(index) * 10, overflow: 'hide' },
     )),
     // The notice's glyph, tail, and count come after the three keys that matter most; its front gives way to every key.
     ...notice === undefined ? [] : noticeChildren(notice, 25, 1000),
+    // While scrolled up in conversation/search-select mode, keep the clickable tail chip anchored at the right beside mode keys.
+    ...chip === undefined ? [] : [ui.child(
+      ui.richText([{ text: ` ${chip} `, styles: ['inverse'] }]),
+      { id: 'notification.chip', band: 'right', priority: 0, overflow: 'hide' },
+    )],
   ], { gap: GAP })
 }
 
@@ -139,20 +146,21 @@ function keysRow(keys: readonly NotificationKeyPart[], notice: NotificationFacts
  * The notification line.
  * @param facts - the notice, the chip, the mode's keys, and the hint shown while there is no notice, or `undefined` for the blank row.
  * @returns a one-row node. A notice alone sits at the right edge and may use the whole row between the stream's margins; one that
- *   does not fit is cut with `…` and keeps its tail. With the chip, the chip is centered and the notice takes the right side of what
- *   it leaves, so the two never overlap. The mode's keys take the left of the row, shed by priority, and the notice the rest.
+ *   does not fit is cut with `…` and keeps its tail. With the chip in prompt mode, the chip is centered and the notice takes the right
+ *   side of what it leaves, so the two never overlap. With mode keys, the keys take the left, shed by priority, and the chip and notice
+ *   take the right.
  */
 export function NotificationLine(facts: NotificationRowFacts | undefined): MayflyUiNode {
-  if (facts?.chip !== undefined) {
+  if (facts?.chip !== undefined && facts.keys === undefined) {
     return ui.stack.row([
       ui.child(ui.spacer(), MARGIN),
       ui.child(ui.spacer(), SIDE_LEFT),
-      ui.child(ui.richText([{ text: ` ${facts.chip} `, styles: ['inverse'] }]), CHIP),
+      ui.child(ui.richText([{ text: ` ${facts.chip} `, styles: ['inverse'] }]), { ...CHIP, id: 'notification.chip' }),
       ui.child(rightOf(facts) ?? ui.spacer(), SIDE_RIGHT),
       ui.child(ui.spacer(), MARGIN),
     ])
   }
-  const body = facts?.keys === undefined ? rightOf(facts) : keysRow(facts.keys, facts.notice)
+  const body = facts?.keys === undefined ? rightOf(facts) : keysRow(facts.keys, facts.notice, facts.chip)
   if (body === undefined) return ui.spacer()
   return ui.stack.row([ui.child(ui.spacer(), INDENT), ui.child(body, BODY), ui.child(ui.spacer(), MARGIN)])
 }

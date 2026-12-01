@@ -82,7 +82,9 @@ const wiring = vi.hoisted(() => ({
   configExecute: vi.fn(async () => true), startupTeam: { pending: () => false, set: vi.fn() }, sessionsOpen: vi.fn(),
   suspend: vi.fn(async (run: () => Promise<unknown>) => run()),
   settingsSuspend: undefined as ((run: () => Promise<unknown>) => Promise<unknown>) | undefined,
-  focus: vi.fn(), setText: vi.fn(), leaveViews: vi.fn(), handleInput: vi.fn(() => false), autocomplete: vi.fn(() => false),
+  focus: vi.fn(), setText: vi.fn(), leaveViews: vi.fn(), handleInput: vi.fn(() => false), selectRecent: vi.fn(() => true), autocomplete: vi.fn(() => false),
+  setMouseMode: vi.fn(),
+  mouseSetting: 'on' as 'on' | 'scroll' | 'off',
   early: undefined as (() => void) | undefined,
   onEditorMount: undefined as ((ctx: Context) => void) | undefined,
 }))
@@ -146,6 +148,7 @@ vi.mock('../../src/app/side-views.ts', () => ({ RemoteSideViews: class {
 vi.mock('../../src/app/startup.ts', () => ({ RemoteStartupController: class {
   constructor(_ctx: unknown, _screen: unknown, options: StartupOptions) { wiring.startupOptions = options }
   readonly handleInput = wiring.handleInput
+  readonly selectRecent = wiring.selectRecent
   flyInAt() { return 42 }
   splash() { return true }
   readonly start = vi.fn()
@@ -211,7 +214,7 @@ vi.mock('../../src/transcript/transcript-model.ts', async importOriginal => ({ .
 vi.mock('../../src/core/index.ts', () => ({ name: 'core', Config: undefined, inject: [], apply(ctx: Context) {
   wiring.ctx = ctx
   ctx.provide('mayflyUiInteraction', { createNotificationOwner: () => wiring.keyNotices } as never)
-  ctx.provide('mayflyScreen', { rows: 30, editorRowsFromBottom: 4, mountContentSlot: () => ({ dispose() {} }), requestRender: wiring.requestRender, suspend: wiring.suspend, leaveViews: wiring.leaveViews } as never)
+  ctx.provide('mayflyScreen', { rows: 30, editorRowsFromBottom: 4, mountContentSlot: () => ({ dispose() {} }), requestRender: wiring.requestRender, suspend: wiring.suspend, leaveViews: wiring.leaveViews, setMouseMode: wiring.setMouseMode } as never)
   wiring.withdrawComponents = ctx.provide('mayflyComponents', {} as never)
   ctx.provide('mayflyKeymap', {
     register(actions: MayflyKeyAction[]) {
@@ -225,7 +228,7 @@ vi.mock('../../src/core/index.ts', () => ({ name: 'core', Config: undefined, inj
 vi.mock('../../src/frontend/index.ts', () => ({ name: 'frontend', Config: undefined, inject: [], apply() {}, interpolateLocaleMessage: (key: string) => key }))
 vi.mock('../../src/core/theme-dark.ts', () => ({ name: 'theme', Config: undefined, inject: [], apply() {} }))
 vi.mock('@ephemeral-ai/mayfly-ui/provider', () => ({ name: 'ui', Config: undefined, inject: [], apply() {} }))
-vi.mock('../../src/frontend/settings.ts', async importOriginal => ({ ...await importOriginal<object>(), currentMayflySettings: () => ({ quietHints: false }) }))
+vi.mock('../../src/frontend/settings.ts', async importOriginal => ({ ...await importOriginal<object>(), currentMayflySettings: () => ({ quietHints: false, mouse: wiring.mouseSetting }) }))
 vi.mock('../../src/interaction/key-definitions.ts', async importOriginal => ({ ...await importOriginal<object>(),
   INTERACTION_KEY_ACTIONS: [
     { id: 'mayfly.interaction.cycle-mode' }, { id: 'mayfly.interaction.cycle-model' },
@@ -251,6 +254,7 @@ beforeEach(() => {
   wiring.currentSide = undefined; wiring.closeTarget = undefined; wiring.back = false; wiring.references = []
   wiring.primaryImage = undefined; wiring.sideImage = undefined; wiring.generation = 1; wiring.early = undefined
   wiring.onEditorMount = undefined
+  wiring.mouseSetting = 'on'
   wiring.defaultFacts = { ref, queue: [], contextWindow: 100, contextTokens: 10 } as unknown as RemotePresentationFacts
   wiring.primaryFacts = { ref, cwd: '/local', session: undefined, values: {}, queue: [] }
   wiring.contextOptions = undefined; wiring.contextSnapshot = { window: 100, tokens: 10 }
@@ -748,5 +752,56 @@ describe('standalone Remote runtime wiring', () => {
     expect(selected()).toBeUndefined()
     await wiring.startupOptions!.resume('sessionless')
     expect(wiring.controller.updateQueue).not.toHaveBeenCalled()
+  })
+
+  it('syncs live mayfly.mouse settings, wires splash recent clicks and notification toggle requests, and stops after unload', async () => {
+    const previousEnv = process.env.MAYFLY_MOUSE
+    delete process.env.MAYFLY_MOUSE
+    let capturedSourceListener: (() => void) | undefined
+    wiring.onEditorMount = ctx => {
+      const originalOn = ctx.on.bind(ctx)
+      vi.spyOn(ctx, 'on').mockImplementation(((name: string, listener: (...args: unknown[]) => unknown) => {
+        if (name === 'mayfly/settings-source-ready') capturedSourceListener = listener as () => void
+        return originalOn(name as never, listener as never)
+      }) as never)
+    }
+    try {
+      wiring.mouseSetting = 'scroll'
+      await start()
+      expect(wiring.setMouseMode).toHaveBeenCalledWith('scroll')
+      wiring.mouseSetting = 'off'
+      wiring.ctx!.emit('mayfly/settings-source-ready', { mouse: 'off' })
+      expect(wiring.setMouseMode).toHaveBeenLastCalledWith('off')
+      wiring.mouseSetting = 'on'
+      wiring.ctx!.emit('settings/document-updated', 'other' as never, 1)
+      expect(wiring.setMouseMode).toHaveBeenCalledTimes(2)
+      wiring.ctx!.emit('settings/document-updated', 'mayfly' as never, 2)
+      expect(wiring.setMouseMode).toHaveBeenLastCalledWith('on')
+
+      wiring.banner!.onSelectRecent!(2)
+      expect(wiring.selectRecent).toHaveBeenCalledExactlyOnceWith(2)
+
+      wiring.ctx!.emit('mayfly/request-toggle-agent-view')
+      expect(wiring.keyNotices.report).toHaveBeenCalledWith('toggle-agent-view', { kind: 'session', sessionId: ref.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+
+      wiring.actions!.exit()
+      await running
+      const mouseCalls = wiring.setMouseMode.mock.calls.length
+      wiring.mouseSetting = 'off'
+      wiring.ctx!.emit('mayfly/settings-source-ready', { mouse: 'off' })
+      wiring.ctx!.emit('settings/document-updated', 'mayfly' as never, 3)
+      capturedSourceListener?.()
+      expect(wiring.setMouseMode).toHaveBeenCalledTimes(mouseCalls)
+
+      wiring.banner!.onSelectRecent!(0)
+      expect(wiring.selectRecent).toHaveBeenCalledOnce()
+
+      const selectCalls = wiring.selectOrCreate.mock.calls.length
+      await wiring.startupOptions!.resume('ignored-after-unload')
+      expect(wiring.selectOrCreate).toHaveBeenCalledTimes(selectCalls)
+    } finally {
+      if (previousEnv === undefined) delete process.env.MAYFLY_MOUSE
+      else process.env.MAYFLY_MOUSE = previousEnv
+    }
   })
 })

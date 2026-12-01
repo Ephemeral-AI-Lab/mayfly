@@ -51,9 +51,12 @@ describe('private UI pattern painters', () => {
 
     const surface = ui.surface({ chrome: 'surface', child: ui.text('body') })
     const overlay = ui.surface({ chrome: 'overlay', title: 'Overlay', badges: [{ text: '1 of 3', tone: 'muted' }], child: ui.text('body') })
-    expect(renderSurfaceHead(surface, 1, colors)).toEqual(['╭'])
-    expect(renderSurfaceTail(surface, 1, colors)).toEqual(['╰'])
-    expect(renderSurfaceHead(surface, 6, colors)).toEqual(['╭────╮'])
+    expect(renderSurfaceHead(surface, 1, colors)).toEqual(['─'])
+    expect(renderSurfaceTail(surface, 1, colors)).toEqual(['─'])
+    expect(renderSurfaceHead(surface, 6, colors)).toEqual(['──────'])
+    expect(renderSurfaceTail(surface, 6, colors)).toEqual(['──────'])
+    // Narrow width drops title & badges back to a plain horizontal rule.
+    expect(plain(renderSurfaceHead(ui.surface({ chrome: 'surface', title: 'Long', badges: [{ text: 'b' }], child: ui.text('body') }), 4, colors))).toEqual(['────'])
     // A panel is borderless: a full-width heavy rule, then the title with its badges in the gutter.
     const wide = plain(renderSurfaceHead(overlay, 24, colors))
     expect(wide[0]).toBe('━'.repeat(24))

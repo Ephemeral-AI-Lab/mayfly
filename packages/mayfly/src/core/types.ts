@@ -11,7 +11,10 @@
 // replaceable by the theme plugin family outside this package.
 import type {} from '@deepseek-ai/cordis'
 import type { MayflyPagePath } from '@ephemeral-ai/mayfly-ui'
+import type { MayflyMouseMode } from './mouse.ts'
 import type { MayflyPresentation } from './presentation.ts'
+
+export type { MayflyMouseMode } from './mouse.ts'
 
 /**
  * A renderable Mayfly component. Structurally compatible with pi-tui's
@@ -226,14 +229,26 @@ export interface MayflyScreen {
    *   torn down mid-suspend).
    */
   suspend<T>(fn: () => Promise<T>): Promise<T>
-  /**
-   * Set the terminal's window/tab title (a sanitized OSC 0 write; inside
+  /** Set the terminal's window/tab title (a sanitized OSC 0 write; inside
    * tmux, the tmux window name). Paints no cell, so it never disturbs the
    * renderer's differential state.
    * @param title - untrusted title text; control characters are stripped
    *   and the payload capped before the write.
    */
   setTitle(title: string): void
+  /**
+   * Switch live mouse tracking and pointer-routing mode without dropping interaction drafts.
+   * @param mode - `'on'` (full click/wheel/drag-select), `'scroll'` (wheel only), or `'off'` (disabled).
+   */
+  setMouseMode?(mode: MayflyMouseMode): void
+  /**
+   * Register a pointer click handler for named child spans (`MayflyUiChild.id`) inside a
+   * passive, non-focusable pane (such as `mayfly.pane.notification`).
+   * @param paneId - registered pane id.
+   * @param handler - receives the clicked semantic child id; returns true when handled.
+   * @returns a disposer removing this exact registration.
+   */
+  registerPaneChildClick?(paneId: string, handler: (childId: string) => boolean): () => void
   /** Current terminal width in columns. */
   readonly columns: number
   /** Current terminal height in rows. */
@@ -784,6 +799,28 @@ export interface MayflyEditor extends MayflyFocusable {
    * @param contents - the contents of the pasted blocks the buffer held when it was handed over.
    */
   setTextFolding(text: string, contents: readonly string[]): void
+  /**
+   * Position the caret at a 0-based visual `(localCol, localRow)` inside the editor's rendered content rows,
+   * accounting for word wrapping, vertical `scrollOffset`, wide characters, and atomic inline tokens.
+   * @param localCol - 0-based visual column within the editor's rendered buffer rows.
+   * @param localRow - 0-based visual row within the editor's rendered buffer rows.
+   * @returns whether the cursor was positioned.
+   */
+  placeCursorAtPoint?(localCol: number, localRow: number): boolean
+  /**
+   * Select and accept the open autocomplete item at `index`, refusing items carrying a `problem`.
+   * @param index - 0-based index into `completion().items`.
+   * @returns whether a completion was accepted.
+   */
+  acceptCompletionAt?(index: number): boolean
+  /**
+   * Move the open autocomplete selection up or down by one item (wrapping at ends).
+   * @param direction - `'up'` or `'down'`.
+   * @returns whether the selection moved.
+   */
+  moveCompletion?(direction: 'up' | 'down'): boolean
+  /** Dismiss any open autocomplete list without touching the draft text. */
+  cancelCompletion?(): void
 }
 
 /** One inline token as the host sees it. */

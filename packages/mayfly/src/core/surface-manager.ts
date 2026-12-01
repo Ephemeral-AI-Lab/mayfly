@@ -106,15 +106,22 @@ function chromeText(value: string): string {
   return sanitizePluginText(value).replace(/[\r\n]+/gu, ' ')
 }
 
-function contributionFocusTarget(contribution: SurfaceContribution): MayflyFocusable | null {
+export function surfaceFocusTarget(contribution: SurfaceContribution): MayflyFocusable | null {
   if (contribution.focusTarget !== undefined) return contribution.focusTarget
   return typeof (contribution.component as MayflyComponent & { focused?: unknown }).focused === 'boolean'
     ? contribution.component as MayflyFocusable
     : null
 }
 
-/** ANSI-aware Mayfly-owned lane tab chrome with deterministic overflow. */
-export function renderSurfaceTabs(lane: SurfaceLaneLayout, width: number): string {
+/** One tab label's 0-based horizontal span (`[startCol, endCol)`) on the lane tab bar. */
+export interface SurfaceTabSpan {
+  readonly id: string
+  readonly startCol: number
+  readonly endCol: number
+}
+
+/** Render a lane's tab strip together with exact column spans for pointer hit-testing. */
+export function layoutSurfaceTabs(lane: SurfaceLaneLayout, width: number): { readonly text: string, readonly spans: readonly SurfaceTabSpan[] } {
   const available = safeDimension(width)
   const selectable = selectableSurfaceEntries(lane)
   const activeId = selectable.some(entry => entry.id === lane.active.id) ? lane.active.id : selectable[0]?.id
@@ -123,7 +130,16 @@ export function renderSurfaceTabs(lane: SurfaceLaneLayout, width: number): strin
     value: entry.id === activeId ? `[${chromeText(entry.title ?? entry.id)}]` : chromeText(entry.title ?? entry.id),
   }))
   const complete = tokens.map(token => token.value).join(' ')
-  if (visibleWidth(complete) <= available) return complete
+  if (visibleWidth(complete) <= available) {
+    const spans: SurfaceTabSpan[] = []
+    let col = 0
+    for (const token of tokens) {
+      const tokenWidth = visibleWidth(token.value)
+      if (tokenWidth > 0) spans.push({ id: token.id, startCol: col, endCol: col + tokenWidth })
+      col += tokenWidth + 1
+    }
+    return { text: complete, spans }
+  }
 
   const activeIndex = tokens.findIndex(token => token.id === activeId)
   const kept = new Set<number>([activeIndex])
@@ -134,17 +150,43 @@ export function renderSurfaceTabs(lane: SurfaceLaneLayout, width: number): strin
     /* the full set was already proven too wide above */
     if (visibleWidth(`${trial.join(' ')}${hidden === 0 ? '' : ` +${String(hidden)}`}`) <= available) kept.add(index)
   }
-  const ordered = [...kept].sort((left, right) => left - right).map(index => tokens[index]!.value)
+  const orderedIndices = [...kept].sort((left, right) => left - right)
+  const ordered = orderedIndices.map(index => tokens[index]!.value)
   const hidden = tokens.length - ordered.length
   const suffix = ` +${String(hidden)}`
   const labelWidth = Math.max(1, available - visibleWidth(suffix))
-  return fit(`${fit(ordered.join(' '), labelWidth)}${suffix}`, available)
+  const spans: SurfaceTabSpan[] = []
+  let col = 0
+  for (const index of orderedIndices) {
+    const token = tokens[index]!
+    const tokenWidth = visibleWidth(token.value)
+    const endCol = Math.min(labelWidth, col + tokenWidth)
+    if (endCol > col) spans.push({ id: token.id, startCol: col, endCol })
+    col += tokenWidth + 1
+  }
+  return { text: fit(`${fit(ordered.join(' '), labelWidth)}${suffix}`, available), spans }
+}
+
+/** Resolve a 0-based column on a lane tab row to its tab span, if any. */
+export function hitSurfaceTabSpan(spans: readonly SurfaceTabSpan[], localX: number): SurfaceTabSpan | undefined {
+  const col = Math.floor(localX)
+  return spans.find(span => col >= span.startCol && col < span.endCol)
+}
+
+/** Resolve a 0-based column on a lane tab row to its pane id, if any. */
+export function hitSurfaceTab(spans: readonly SurfaceTabSpan[], localX: number): string | undefined {
+  return hitSurfaceTabSpan(spans, localX)?.id
+}
+
+/** ANSI-aware Mayfly-owned lane tab chrome with deterministic overflow. */
+export function renderSurfaceTabs(lane: SurfaceLaneLayout, width: number): string {
+  return layoutSurfaceTabs(lane, width).text
 }
 
 /** Entries eligible for tab selection; passive bottom progress panes need no tab. */
 function selectableSurfaceEntries(lane: SurfaceLaneLayout): readonly SurfaceLaneEntry[] {
   return lane.placement === 'bottom'
-    ? lane.entries.filter(entry => contributionFocusTarget(entry) !== null)
+    ? lane.entries.filter(entry => surfaceFocusTarget(entry) !== null)
     : lane.entries
 }
 
@@ -154,7 +196,7 @@ export function renderedSurfaceEntries(lane: SurfaceLaneLayout): readonly Surfac
   const interactive = selectableSurfaceEntries(lane)
   if (interactive.length === 0) return lane.entries
   const selected = interactive.find(entry => entry.id === lane.active.id) ?? interactive[0]!
-  return lane.entries.filter(entry => contributionFocusTarget(entry) === null || entry.id === selected.id)
+  return lane.entries.filter(entry => surfaceFocusTarget(entry) === null || entry.id === selected.id)
 }
 
 /** Tab chrome rows used by one lane; stacked bottom panes do not need tabs. */
@@ -242,6 +284,8 @@ interface BottomLaneSlot {
   readonly passive: boolean
   readonly rows: readonly string[]
   readonly size: number
+  /** Leading rows trimmed when a passive pane's leading rule was hoisted to `plan.rule`. */
+  readonly rowOffset: number
 }
 
 /** A bottom lane's rows for one width and budget. */
@@ -274,7 +318,7 @@ export function planBottomLane(lane: SurfaceLaneLayout, width: number, maxRows: 
   const tabs = surfaceLaneTabRows(lane) === 1 && budget > 0 ? renderSurfaceTabs(lane, available) : undefined
   if (tabs !== undefined) budget -= 1
   const painted = renderedSurfaceEntries(lane).map(entry => {
-    const passive = contributionFocusTarget(entry) === null
+    const passive = surfaceFocusTarget(entry) === null
     const rows = mapRows(entry.component.render(available), row => fit(row, available))
     const ruled = passive && laneRows(entry).leadingRule === true && rows.length > 0
     return { entry, passive, ruled, rule: ruled ? rows[0] : undefined, rows: ruled ? sliceRows(rows, 1) : rows }
@@ -295,13 +339,14 @@ export function planBottomLane(lane: SurfaceLaneLayout, width: number, maxRows: 
   }
   const slots = painted.map((item, index): BottomLaneSlot => {
     const size = sizes[index]!
-    if (!item.passive) return { entry: item.entry, passive: false, rows: sliceRows(item.rows, 0, size), size }
+    const rowOffset = item.ruled ? 1 : 0
+    if (!item.passive) return { entry: item.entry, passive: false, rows: sliceRows(item.rows, 0, size), size, rowOffset }
     const paint = laneRows(item.entry).renderOverflow
     const overflow = (hidden: number): string => fit(paint === undefined
       ? renderOverflowRow(hidden, interpolateLocaleMessage)
       : paint.call(item.entry.component, hidden, available), available)
     const keepTail = laneRows(item.entry).overflowKeepsTail === true
-    return { entry: item.entry, passive: true, rows: fitSurfaceRows(item.rows, size, overflow, keepTail), size }
+    return { entry: item.entry, passive: true, rows: fitSurfaceRows(item.rows, size, overflow, keepTail), size, rowOffset }
   })
   const rows = (rule === undefined ? 0 : 1) + (tabs === undefined ? 0 : 1) + sizes.reduce((sum, size) => sum + size, 0)
   return { rule, tabs, slots, rows }
@@ -343,6 +388,7 @@ export function renderSurfaceLane(lane: SurfaceLaneLayout | undefined, width: nu
  */
 export class SurfaceManager {
   private readonly entries = new Map<string, RegisteredSurface>()
+  private readonly paneChildClickHandlers = new Map<string, (childId: string) => boolean>()
   private readonly collapsed: Record<'left' | 'right', boolean> = { left: false, right: false }
   private readonly layouts = new Map<string, SurfaceLayout>()
   private readonly linearLayouts = new Map<string, SurfaceLayout>()
@@ -404,6 +450,24 @@ export class SurfaceManager {
     return this.focusedIdValue
   }
 
+  /**
+   * Register a pointer click handler for named child spans (`MayflyUiChild.id`) inside a passive pane.
+   * @param paneId - registered pane id.
+   * @param handler - receives the clicked semantic child id; returns true when handled.
+   * @returns a disposer removing this exact registration.
+   */
+  registerPaneChildClick(paneId: string, handler: (childId: string) => boolean): () => void {
+    this.paneChildClickHandlers.set(paneId, handler)
+    return () => {
+      if (this.paneChildClickHandlers.get(paneId) === handler) this.paneChildClickHandlers.delete(paneId)
+    }
+  }
+
+  /** Look up the active passive-pane child-click handler for `paneId`, if any. */
+  paneChildClickHandler(paneId: string): ((childId: string) => boolean) | undefined {
+    return this.paneChildClickHandlers.get(paneId)
+  }
+
   invalidate(): void {
     for (const registered of this.entries.values()) registered.contribution.component.invalidate()
     this.views.invalidate()
@@ -426,13 +490,13 @@ export class SurfaceManager {
         if (hidden && this.focusedIdValue === contribution.id) {
           this.focusedIdValue = undefined
           this.touch()
-          const previous = contributionFocusTarget(registered.contribution)
+          const previous = surfaceFocusTarget(registered.contribution)
           if (previous !== null) this.options.onSurfaceFocusTransition?.(previous, null)
         }
         this.changed()
       },
       replace: (component, focusTarget, rowsChanged = false) => {
-        const previous = contributionFocusTarget(registered.contribution)
+        const previous = surfaceFocusTarget(registered.contribution)
         const next = focusTarget === undefined
           ? typeof (component as MayflyComponent & { focused?: unknown }).focused === 'boolean' ? component as MayflyFocusable : null
           : focusTarget
@@ -462,7 +526,7 @@ export class SurfaceManager {
         const placement = registered.contribution.placement
         const activated = PLACEMENTS.filter(item => this.activePlacements[item] === contribution.id)
         const wasFocused = this.focusedIdValue === contribution.id
-        const previousFocus = wasFocused ? contributionFocusTarget(registered.contribution) : null
+        const previousFocus = wasFocused ? surfaceFocusTarget(registered.contribution) : null
         this.entries.delete(contribution.id)
         if (this.activeIdValue === contribution.id) this.activeIdValue = undefined
         if (placement === 'left' || placement === 'right') this.collapsed[placement] = false
@@ -480,7 +544,7 @@ export class SurfaceManager {
           this.changed()
         }
         if (wasFocused) {
-          const nextFocus = focusSuccessor === undefined ? null : contributionFocusTarget(focusSuccessor)
+          const nextFocus = focusSuccessor === undefined ? null : surfaceFocusTarget(focusSuccessor)
           this.focusedIdValue = nextFocus === null ? undefined : focusSuccessor?.id
           if (previousFocus !== null) this.options.onSurfaceFocusTransition?.(previousFocus, nextFocus)
         }
@@ -499,8 +563,8 @@ export class SurfaceManager {
     if (placement === 'bottom' && next.placement !== 'bottom') this.activePlacements[next.placement] = id
     this.changed()
     if (previous !== undefined && previous.id !== next.id && this.focusedIdValue === previous.id) {
-      const previousFocus = contributionFocusTarget(previous)
-      const nextFocus = contributionFocusTarget(next)
+      const previousFocus = surfaceFocusTarget(previous)
+      const nextFocus = surfaceFocusTarget(next)
       this.focusedIdValue = nextFocus === null ? undefined : next.id
       if (previousFocus !== null) this.options.onSurfaceFocusTransition?.(previousFocus, nextFocus)
     }
@@ -525,7 +589,7 @@ export class SurfaceManager {
     }
     const entry = component === null
       ? undefined
-      : this.visibleEntries().find(item => contributionFocusTarget(item) === component)
+      : this.visibleEntries().find(item => surfaceFocusTarget(item) === component)
     this.setFocused(entry?.id)
   }
 
@@ -609,7 +673,7 @@ export class SurfaceManager {
     if (unavailableFocused !== undefined) {
       this.focusedIdValue = undefined
       this.touch()
-      const previous = contributionFocusTarget(unavailableFocused.entry)
+      const previous = surfaceFocusTarget(unavailableFocused.entry)
       if (previous !== null) this.options.onSurfaceFocusTransition?.(previous, null)
     }
     if (overflow.some(item => item.entry.id === this.activeIdValue)) {
@@ -660,7 +724,7 @@ export class SurfaceManager {
   private lane(placement: SurfacePlacement, entries: readonly SurfaceLaneEntry[]): SurfaceLaneLayout | undefined {
     if (entries.length === 0) return undefined
     const selectable = placement === 'bottom'
-      ? entries.filter(entry => contributionFocusTarget(entry) !== null)
+      ? entries.filter(entry => surfaceFocusTarget(entry) !== null)
       : entries
     const activeEntries = selectable.length > 0 ? selectable : entries
     const requested = placement === 'bottom'

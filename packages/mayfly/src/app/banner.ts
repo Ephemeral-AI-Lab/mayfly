@@ -1,8 +1,9 @@
 /** Published Mayfly welcome banner driven by remote Session facts. @module */
 import { composeBannerLines, shortenHome } from '../transcript/banner-model.ts'
-import { composeSplashLines, type SplashContent } from '../transcript/splash.ts'
+import { composeSplashLines, hitSplashRecentRectAt, type SplashContent, type SplashRecentHit } from '../transcript/splash.ts'
 import { MAYFLY_VERSION } from '../transcript/banner-content.ts'
 import { GutterComponent } from '../core/gutter.ts'
+import type { MayflyPointerEvent, MayflyPointerHit, MayflyPointerTarget } from '../core/mouse.ts'
 import type { MayflyComponent, MayflyComponents, MayflySemanticColors } from '../core/types.ts'
 import type { RemotePresentationFacts } from '../transcript/remote-model.ts'
 
@@ -18,11 +19,13 @@ interface RemoteBannerOptions {
   readonly components?: () => MayflyComponents
   /** The reference launch screen replaces the compact banner before a Session exists. */
   readonly splash?: () => SplashContent | 'pending' | undefined
+  /** Invoked when a recent session row on the launch splash is clicked. */
+  readonly onSelectRecent?: (index: number) => void
   readonly rows?: () => number
 }
 
 /** The rc.2 banner composer and one-column gutter, including its opening/closing rows. */
-export class RemoteBannerComponent implements MayflyComponent {
+export class RemoteBannerComponent implements MayflyComponent, MayflyPointerTarget {
   private readonly gutter: GutterComponent
   private identity: unknown
   private session: RemotePresentationFacts['ref']
@@ -44,6 +47,36 @@ export class RemoteBannerComponent implements MayflyComponent {
 
   invalidate(): void {
     this.gutter.invalidate()
+  }
+
+  hitKind(localX: number, localY: number, width: number, _height: number): MayflyPointerHit {
+    const hit = this.hitRecent(localX, localY, width)
+    return hit === undefined
+      ? { kind: 'none' }
+      : {
+        kind: 'chrome',
+        targetKey: `splash-recent:${String(hit.index)}`,
+        hoverRect: { x: hit.rect.x + 1, y: hit.rect.y, width: hit.rect.width, height: hit.rect.height },
+      }
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number, _height: number): boolean {
+    if (event.button !== 'left' || event.isWindowActivation) return false
+    const hit = this.hitRecent(event.localX, event.localY, width)
+    if (hit === undefined) return false
+    this.options.onSelectRecent!(hit.index)
+    return true
+  }
+
+  private hitRecent(localX: number, localY: number, width: number): SplashRecentHit | undefined {
+    if (width <= 0 || this.options.onSelectRecent === undefined) return undefined
+    const splash = this.options.splash?.()
+    if (splash === undefined || splash === 'pending') return undefined
+    const components = this.options.components?.() ?? this.components
+    const rows = this.options.rows?.() ?? 1
+    // GutterComponent squeezes width by 2 columns and shifts painted content right by 1 column.
+    const innerWidth = Math.max(1, width - 2)
+    return hitSplashRecentRectAt({ ascii: components.presentation?.glyphs === 'ascii' }, splash, innerWidth, rows, localY, localX - 1)
   }
 
   private compose(width: number): string[] {

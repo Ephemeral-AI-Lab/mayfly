@@ -10,6 +10,7 @@
 import { CURSOR_MARKER } from '@earendil-works/pi-tui'
 import type { MayflyPromptNode } from '@ephemeral-ai/mayfly-ui'
 import { glyphRows, type MayflyGlyphMode } from './glyphs.ts'
+import type { PointerRect } from './mouse.ts'
 import type { MayflyComponents, MayflyEditor, MayflySemanticColors } from './types.ts'
 import { paintTone } from './ui-paint.ts'
 import { PROMPT_COMPLETION_ROWS, promptCompletionStart, promptCompletionsOpen, type UiPromptModel } from './ui-interaction-prompt.ts'
@@ -74,13 +75,17 @@ function paintToken(token: NonNullable<MayflyPromptNode['tokens']>[number], sele
   return colors.muted('[') + colors.accent(token.label) + (token.size === undefined ? '' : colors.muted(size)) + colors.muted(' ×]')
 }
 
-/**
- * The token strip at a room: every token while they fit, else the newest ones that do behind a muted `+N`; the selected
- * token is always kept. Returns the painted strip and its width, trailing space included.
- */
-export function paintTokenStrip(node: MayflyPromptNode, selectedId: string | undefined, room: number, colors: MayflySemanticColors, components: Measure): { readonly text: string, readonly width: number } {
+interface TokenStripLayout {
+  readonly kept: ReadonlySet<number>
+  readonly folded: number
+  readonly width: number
+  readonly spans: readonly { readonly tokenId: string, readonly startCol: number, readonly endCol: number }[]
+}
+
+/** Shared layout math for the token strip: kept token indices, folded count, total width, and 0-based column spans. */
+function layoutTokenStrip(node: MayflyPromptNode, selectedId: string | undefined, room: number, components: Measure): TokenStripLayout {
   const tokens = node.tokens ?? []
-  if (tokens.length === 0) return { text: '', width: 0 }
+  if (tokens.length === 0) return { kept: new Set(), folded: 0, width: 0, spans: [] }
   const widths = tokens.map(token => components.visibleWidth(`[${token.label}${token.size === undefined ? '' : ` ${token.size}`} ×]`) + 1)
   const everything = widths.reduce((sum, width) => sum + width, 0)
   // Once any token folds, `+N ` takes a few cells of the room.
@@ -97,9 +102,29 @@ export function paintTokenStrip(node: MayflyPromptNode, selectedId: string | und
     used += widths[index]!
   }
   const folded = tokens.length - kept.size
-  const marker = folded === 0 ? '' : `${colors.muted(`+${String(folded)}`)} `
-  const shown = tokens.flatMap((token, index) => kept.has(index) ? [paintToken(token, token.id === selectedId, colors)] : [])
-  return { text: `${marker}${shown.join(' ')} `, width: used + (folded === 0 ? 0 : String(folded).length + 2) }
+  const markerWidth = folded === 0 ? 0 : String(folded).length + 2
+  const spans: { readonly tokenId: string, readonly startCol: number, readonly endCol: number }[] = []
+  let col = markerWidth
+  tokens.forEach((token, index) => {
+    if (!kept.has(index)) return
+    const chipWidth = widths[index]! - 1
+    spans.push({ tokenId: token.id, startCol: col, endCol: col + chipWidth })
+    col += widths[index]!
+  })
+  return { kept, folded, width: used + markerWidth, spans }
+}
+
+/**
+ * The token strip at a room: every token while they fit, else the newest ones that do behind a muted `+N`; the selected
+ * token is always kept. Returns the painted strip and its width, trailing space included.
+ */
+export function paintTokenStrip(node: MayflyPromptNode, selectedId: string | undefined, room: number, colors: MayflySemanticColors, components: Measure): { readonly text: string, readonly width: number } {
+  const tokens = node.tokens ?? []
+  if (tokens.length === 0) return { text: '', width: 0 }
+  const layout = layoutTokenStrip(node, selectedId, room, components)
+  const marker = layout.folded === 0 ? '' : `${colors.muted(`+${String(layout.folded)}`)} `
+  const shown = tokens.flatMap((token, index) => layout.kept.has(index) ? [paintToken(token, token.id === selectedId, colors)] : [])
+  return { text: `${marker}${shown.join(' ')} `, width: layout.width }
 }
 
 /** The right-corner recall marker, `↑ history 2/4`, painted muted. */
@@ -174,6 +199,64 @@ export function paintPrompt(paint: PromptPaint): string[] {
   }
   rows.push(...paintCompletions(paint))
   return rows
+}
+
+/** Semantic hit target inside a painted `prompt` node. */
+export type PromptHit =
+  | { readonly kind: 'token-remove', readonly tokenId: string, readonly rect: PointerRect }
+  | { readonly kind: 'completion', readonly itemId: string, readonly rect: PointerRect }
+  | { readonly kind: 'input', readonly col: number, readonly row: number }
+
+/**
+ * Resolve a 0-based prompt-local point `(localX, localY)` to a token chip, completion item, or input cell,
+ * sharing exact width and row geometry with {@link paintPrompt}.
+ */
+export function hitPromptAt(paint: PromptPaint, localX: number, localY: number): PromptHit | undefined {
+  const { node, model, components } = paint
+  const width = Math.max(1, paint.width)
+  if (!Number.isFinite(localX) || !Number.isFinite(localY) || localX < 0 || localX >= width || localY < 0) return undefined
+  const row = Math.floor(localY)
+  const col = Math.floor(localX)
+  const symbol = node.symbol ?? '> '
+  const symbolWidth = components.visibleWidth(symbol)
+  const text = model?.text ?? node.value ?? ''
+  const tokens = node.tokens ?? []
+  let bufferRowCount: number
+  if (text === '' && tokens.length === 0) {
+    bufferRowCount = 1
+    if (row === 0) return { kind: 'input', col: Math.max(0, col - symbolWidth), row: 0 }
+  } else {
+    const marker = recallCorner(paint)
+    const corner = marker !== undefined && width >= symbolWidth + marker.width + 1 + MIN_TEXT_ROOM ? marker : undefined
+    const reserve = corner === undefined ? 0 : corner.width + 1
+    const strip = layoutTokenStrip(node, model?.selectedToken, width - symbolWidth - reserve - MIN_TEXT_ROOM, components)
+    const room = Math.max(MIN_EDITOR_WIDTH, width - symbolWidth - strip.width - reserve)
+    const buffer = model === undefined || paint.buffer === undefined ? text.split('\n') : paint.buffer(room)
+    bufferRowCount = Math.max(1, buffer.length)
+    if (row === 0) {
+      for (const span of strip.spans) {
+        const start = symbolWidth + span.startCol
+        const end = Math.min(width, symbolWidth + span.endCol)
+        if (col >= start && col < end) {
+          return { kind: 'token-remove', tokenId: span.tokenId, rect: { x: start, y: 0, width: Math.max(1, end - start), height: 1 } }
+        }
+      }
+      if (corner !== undefined && col >= width - corner.width) return undefined
+      return { kind: 'input', col: Math.max(0, col - symbolWidth - strip.width), row: 0 }
+    }
+    if (row < bufferRowCount) return { kind: 'input', col: Math.max(0, col - symbolWidth), row }
+  }
+  if (model !== undefined && promptCompletionsOpen(model)) {
+    const items = node.completions?.items ?? []
+    const start = promptCompletionStart(model)
+    const visible = items.slice(start, start + PROMPT_COMPLETION_ROWS)
+    const item = visible[row - bufferRowCount]
+    if (item !== undefined) {
+      const rect: PointerRect = width > 2 ? { x: 1, y: row, width: width - 2, height: 1 } : { x: 0, y: row, width, height: 1 }
+      return { kind: 'completion', itemId: item.id, rect }
+    }
+  }
+  return undefined
 }
 
 /** What the host-editor painter reads: the node, the width, the palette, and the host's buffer. */
@@ -259,6 +342,12 @@ export class UiPromptEditor {
   }
 
   invalidate(): void { this.editor.invalidate() }
+
+  /** Place the underlying terminal editor's caret at a visual `(col, row)` inside the buffer when supported. */
+  placeCursorAtPoint(col: number, row: number): boolean {
+    const target = this.editor as MayflyEditor & { placeCursorAtPoint?(localCol: number, localRow: number): boolean }
+    return target.placeCursorAtPoint?.(col, row) === true
+  }
 
   set focused(value: boolean) { this.editor.focused = value }
 

@@ -4,7 +4,7 @@
 import Schema from '@deepseek-ai/schemastery'
 import { describe, expect, it } from 'vitest'
 import type { SettingsDescriptor } from '@deepseek-ai/dsh-settings'
-import { settingsOperations, settingsProjection } from '../../src/interaction/settings-model.ts'
+import { SETTINGS_MODEL_LOCALE, settingsOperations, settingsProjection } from '../../src/interaction/settings-model.ts'
 
 const settingsField = (...path: string[]) => ({ fieldId: JSON.stringify(path) })
 
@@ -198,16 +198,17 @@ describe('native settings projections', () => {
 })
 
 describe('labelled settings options', () => {
-  it('labels theme, startup, and language options through their translators instead of raw values', () => {
+  it('labels theme, startup, language, and mouse options through their translators instead of raw values', () => {
     const schema = Schema.object({
       theme: Schema.union(['auto', 'light']),
       startup: Schema.union(['splash', 'conversation']),
       language: Schema.union(['system', 'en', 'zh']),
+      mouse: Schema.union(['on', 'scroll', 'off']),
     })
     const t = (key: string): string => `[${key}]`
     const projection = settingsProjection({
       ns: 'mayfly' as never, revision: 0, applies: 'live', autoGenerate: false,
-      schema: schema.toJSON(), value: { theme: 'auto', startup: 'splash', language: 'fr' },
+      schema: schema.toJSON(), value: { theme: 'auto', startup: 'splash', language: 'fr', mouse: 'scroll' },
     }, true, {}, t)
     const theme = projection.bindings.get(settingsField('theme').fieldId)!.field
     expect('options' in theme ? theme.options : []).toEqual(expect.arrayContaining([{ id: '"auto"', label: '[Auto]' }]))
@@ -220,11 +221,33 @@ describe('labelled settings options', () => {
       { id: '"zh"', label: '简体中文' },
       { id: '"fr"', label: 'fr' },
     ])
-    const customLangSchema = Schema.object({ language: Schema.union(['system', 'en', 'zh', 'de']) })
-    const customLang = settingsProjection({
+    const mouse = projection.bindings.get(settingsField('mouse').fieldId)!.field
+    expect(mouse).toMatchObject({
+      kind: 'select',
+      label: '[Mouse]',
+      help: '[Mouse wheel and click handling; Off disables terminal mouse capture so native selection works without Shift.]',
+      value: '"scroll"',
+    })
+    expect('options' in mouse ? mouse.options : []).toEqual([
+      { id: '"on"', label: '[On]' },
+      { id: '"scroll"', label: '[Scroll only]' },
+      { id: '"off"', label: '[Off]' },
+    ])
+    expect(SETTINGS_MODEL_LOCALE.zh['Mouse']).toBe('鼠标')
+    expect(SETTINGS_MODEL_LOCALE.zh['On']).toBe('开启')
+    expect(SETTINGS_MODEL_LOCALE.zh['Scroll only']).toBe('仅滚轮')
+    expect(SETTINGS_MODEL_LOCALE.zh['Off']).toBe('关闭')
+    const customLangSchema = Schema.object({
+      language: Schema.union(['system', 'en', 'zh', 'de']),
+      mouse: Schema.union(['on', 'scroll', 'off', 'custom']),
+    })
+    const customProjection = settingsProjection({
       ns: 'mayfly' as never, revision: 0, applies: 'live', autoGenerate: false,
-      schema: customLangSchema.toJSON(), value: { language: 'system' },
-    }, true, {}, t).bindings.get(settingsField('language').fieldId)!.field
+      schema: customLangSchema.toJSON(), value: { language: 'system', mouse: 'on' },
+    }, true, {}, t)
+    const customLang = customProjection.bindings.get(settingsField('language').fieldId)!.field
     expect('options' in customLang ? customLang.options : []).toContainEqual({ id: '"de"', label: 'de' })
+    const customMouse = customProjection.bindings.get(settingsField('mouse').fieldId)!.field
+    expect('options' in customMouse ? customMouse.options : []).toContainEqual({ id: '"custom"', label: 'custom' })
   })
 })

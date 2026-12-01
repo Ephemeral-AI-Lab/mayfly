@@ -101,7 +101,7 @@ describe('surface fields', () => {
 
   it('paints a right-aligned title at the corner, eliding its start, and a border tone', () => {
     const rows = mount(ui.surface({ title: '~/work/mayfly/packages/mayfly', titleAlign: 'right', chrome: 'surface', border: 'warning', badges: [{ text: 'dirty' }], child: ui.text('body') }), { width: 30 }).render()
-    expect(plainText(rows[0]!)).toMatch(/^╭─+ …\S+ ╮$/u)
+    expect(plainText(rows[0]!)).toMatch(/^─+ …\S+ ─$/u)
   })
 })
 

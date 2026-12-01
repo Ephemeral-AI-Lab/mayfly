@@ -1,9 +1,12 @@
 /** Independent TUI composition over exact native Host selections and mount-owned lifetimes. @module @ephemeral-ai/mayfly/app/runtime */
 import { Context, type Plugin } from '@deepseek-ai/cordis'
+// Empty type import carries the `settings/document-updated` Events merge.
+import type {} from '@deepseek-ai/dsh-settings'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import * as MayflyUiProvider from '@ephemeral-ai/mayfly-ui/provider'
 import * as Core from '../core/index.ts'
+import { resolveMouseMode } from '../core/mouse.ts'
 import * as ThemeDark from '../core/theme-dark.ts'
 import * as Frontend from '../frontend/index.ts'
 import { currentMayflySettings } from '../frontend/settings.ts'
@@ -96,16 +99,17 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     const keyNotifications = ctx.mayflyUiInteraction.createNotificationOwner('mayfly.remote.keys')
     ctx.effect(() => () => { keyNotifications.dispose() })
     let app: RemoteApp | undefined
+    const toggleAgentView = (): void => {
+      if (lifetime.signal.aborted) return
+      if (sideViews?.back() !== true) {
+        const ref = sideViews?.current() ?? app?.registry.current
+        keyNotifications.report('toggle-agent-view', ref === undefined ? { kind: 'app', targetId: 'agent-view' } : { kind: 'session', sessionId: ref.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+      }
+    }
     ctx.effect(() => ctx.mayflyKeymap.register(INTERACTION_KEY_ACTIONS
       .filter(action => action.id !== 'mayfly.interaction.cycle-mode' && action.id !== 'mayfly.interaction.cycle-model')
       .map(action => action.id === 'mayfly.interaction.toggle-agent-view' ? {
-        ...action, handler: () => {
-          if (lifetime.signal.aborted) return
-          if (sideViews?.back() !== true) {
-            const ref = sideViews?.current() ?? app?.registry.current
-            keyNotifications.report('toggle-agent-view', ref === undefined ? { kind: 'app', targetId: 'agent-view' } : { kind: 'session', sessionId: ref.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
-          }
-        },
+        ...action, handler: toggleAgentView,
       } : action.id === 'mayfly.interaction.close-agent-view' ? {
         ...action, handler: () => {
           const target = sideViews?.closeTarget()
@@ -113,6 +117,21 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
         },
       } : action)))
     const screen = ctx.mayflyScreen
+    const syncMouseMode = (): void => {
+      if (lifetime.signal.aborted) return
+      screen.setMouseMode(resolveMouseMode(currentMayflySettings(ctx).mouse))
+    }
+    syncMouseMode()
+    ctx.effect(() => {
+      const offSource = ctx.on('mayfly/settings-source-ready', syncMouseMode)
+      const offDocument = ctx.on('settings/document-updated', ns => {
+        if (String(ns) === 'mayfly') syncMouseMode()
+      })
+      return () => {
+        offSource()
+        offDocument()
+      }
+    })
     const displayedFacts = () => sideViews?.presentation() ?? conversation!.presentation()
     const displayedSelection = () => {
       const side = sideViews?.selected()
@@ -162,6 +181,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
         components: () => bannerComponents,
         flyInAt: () => startup?.flyInAt(),
         splash: () => startup?.splash(),
+        onSelectRecent: index => { if (!lifetime.signal.aborted) startup?.selectRecent(index) },
         rows: () => Math.max(1, screen.rows - screen.editorRowsFromBottom),
       },
     ))
@@ -317,6 +337,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     ctx.effect(() => ctx.on('mayfly/request-new-messages', () => {
       if (!lifetime.signal.aborted) transcript!.jumpNew()
     }))
+    ctx.effect(() => ctx.on('mayfly/request-toggle-agent-view', toggleAgentView))
     ctx.effect(() => ctx.on('mayfly/request-help', () => {
       if (lifetime.signal.aborted) return
       void execute('/help').catch((error: unknown) => {
@@ -368,6 +389,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       directory: () => options.cwd ?? process.cwd(),
       subscribe: listener => app!.subscribeTopology(listener),
       resume: async (sessionId) => {
+        if (lifetime.signal.aborted) return
         const client = app?.activeClient
         const generation = client?.state.getSnapshot().generation
         try {

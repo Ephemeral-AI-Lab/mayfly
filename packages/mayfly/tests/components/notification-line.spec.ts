@@ -174,7 +174,53 @@ describe('NotificationLine', () => {
         expectLinesFit(`NotificationLine chip/${name}`, render({ chip: text, notice: notice('error', text) }, width), width)
         expectLinesFit(`NotificationLine hint/${name}`, render({ hint: text }, width), width)
         expectLinesFit(`NotificationLine keys/${name}`, render({ keys: [{ text, priority: 0 }, { text: 'x', priority: 1 }], notice: notice('success', text) }, width), width)
+        expectLinesFit(`NotificationLine keys+chip/${name}`, render({ keys: [{ text, priority: 0 }, { text: 'x', priority: 1 }], chip: text, notice: notice('info', text) }, width), width)
       }
     }
+  })
+
+  it('keeps both conversation mode keys and the Back to bottom chip visible together when scrolled up', () => {
+    const keys = [
+      { id: 'notification.key.expand', text: 'Enter expand', priority: 2 },
+      { id: 'notification.key.copy', text: 'c copy', priority: 4 },
+      { id: 'notification.key.back', text: 'Esc/q back', priority: 0 },
+    ]
+    const [line] = render({ keys, chip: 'Back to bottom · End' }, 100)
+    expect(line!.startsWith('  Enter expand · c copy · Esc/q back')).toBe(true)
+    expect(line!.trimEnd().endsWith('Back to bottom · End')).toBe(true)
+    expect(visibleWidth(line!)).toBeLessThanOrEqual(100)
+    const [withNotice] = render({ keys, chip: 'Back to bottom · End', notice: notice('success', 'Copied 12 characters') }, 120)
+    expect(withNotice!.startsWith('  Enter expand · c copy · Esc/q back')).toBe(true)
+    expect(withNotice).toContain('✓ Copied 12 characters')
+    expect(withNotice!.trimEnd().endsWith('Back to bottom · End')).toBe(true)
+    // On a tight row, Esc/q back survives alongside the chip while lower-priority keys shed first.
+    const [narrow] = render({ keys, chip: 'Back to bottom · End' }, 44)
+    expect(narrow).toContain('Esc/q back')
+    expect(narrow).toContain('Back to bottom · End')
+    expect(visibleWidth(narrow!)).toBeLessThanOrEqual(44)
+  })
+
+  it('attaches stable semantic child ids only to clickable cues while keeping notices and passive hints id-free', () => {
+    const childIds = (node: unknown): string[] => {
+      if (node === null || typeof node !== 'object') return []
+      if (Array.isArray(node)) return node.flatMap(childIds)
+      const record = node as Record<string, unknown>
+      const own = typeof record.id === 'string' && 'node' in record ? [record.id] : []
+      return [...own, ...Object.values(record).flatMap(childIds)]
+    }
+    expect(childIds(NotificationLine({ chip: 'Back to bottom', toggle: 'Ctrl+P btw', notice: notice('info', 'Saved') }))).toEqual([
+      'notification.chip', 'notification.toggle',
+    ])
+    expect(childIds(NotificationLine({
+      keys: [
+        { text: '↑/↓ select', priority: 1 },
+        { id: 'notification.key.expand', text: 'Enter expand', priority: 2 },
+        { id: 'notification.key.back', text: 'Esc/q back', priority: 0 },
+      ],
+      chip: 'Back to bottom · End',
+      notice: notice('warning', 'Warning text'),
+    }))).toEqual(['notification.key.expand', 'notification.key.back', 'notification.chip'])
+    expect(childIds(NotificationLine({ hint: 'Ctrl+X conversation · ↓ views' }))).toEqual([])
+    expect(childIds(NotificationLine({ notice: notice('error', 'Failed') }))).toEqual([])
   })
 })

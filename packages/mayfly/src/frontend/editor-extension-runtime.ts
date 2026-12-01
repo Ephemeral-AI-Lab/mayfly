@@ -20,6 +20,7 @@ import type {
   MayflyUiNode,
 } from '@ephemeral-ai/mayfly-ui'
 import type { MayflyAutocompleteItem, MayflyAutocompleteProvider, MayflyAutocompleteSuggestions, MayflyComponent, MayflyEditor, MayflyEditorSubmitAttempt, MayflyFocusable, MayflyComponents, MayflySemanticColors } from '../core/types.ts'
+import { normalizePointerHit, type MayflyPointerEvent, type MayflyPointerHit, type MayflyPointerTarget } from '../core/mouse.ts'
 import { compileMayflyEditorShellNode } from '../core/ui-compiler.ts'
 import type { MayflyEditorShellNode } from '../core/ui-contracts.ts'
 import { validateMayflyUiNode } from '../core/ui-validator.ts'
@@ -240,7 +241,7 @@ function isPassive(node: MayflyUiNode): node is MayflyEditorExtensionNode {
 }
 
 /** Mutable delegate whose outer focus identity survives extension refresh. */
-export class EditorExtensionRuntime<Prepared extends { readonly text: string } = { readonly text: string }> implements MayflyFocusable {
+export class EditorExtensionRuntime<Prepared extends { readonly text: string } = { readonly text: string }> implements MayflyFocusable, MayflyPointerTarget {
   private ownFocused = false
   private columns = 80
   private operationRevision = 0
@@ -302,6 +303,32 @@ export class EditorExtensionRuntime<Prepared extends { readonly text: string } =
 
   handleInput(data: string): void { if (!this.disposed) this.focusTarget.handleInput?.(data) }
   invalidate(): void { if (!this.disposed) this.component.invalidate() }
+
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    if (this.disposed) return { kind: 'none' }
+    if (this.component === this.options.editor) return { kind: 'selectable', targetKey: 'editor:prompt' }
+    const shellTarget = this.component as MayflyPointerTarget
+    if (shellTarget.hitKind === undefined) return { kind: 'selectable', targetKey: 'editor:prompt' }
+    return normalizePointerHit(shellTarget.hitKind(localX, localY, width, height))
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    if (this.disposed || event.button !== 'left') return false
+    const screen = this.options.ctx.mayflyScreen as { focusEditor?(): boolean } | undefined
+    if (!this.ownFocused && screen?.focusEditor?.() === false) return true
+    if (this.component === this.options.editor) {
+      return this.options.editor.placeCursorAtPoint?.(event.localX, event.localY) === true
+    }
+    const shellTarget = this.component as MayflyPointerTarget
+    if (shellTarget.handlePointer !== undefined) {
+      return shellTarget.handlePointer(event, width, height)
+    }
+    return this.options.editor.placeCursorAtPoint?.(event.localX, event.localY) === true
+  }
+
+  handleWheel(): boolean {
+    return false
+  }
   private report(id: string, message: string, severity: MayflyFeedback['severity'] = 'error'): void {
     try { this.options.report(id, { message, severity }) } catch { /* feedback consumers cannot break editor work */ }
   }

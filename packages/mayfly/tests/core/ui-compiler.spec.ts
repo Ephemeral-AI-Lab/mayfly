@@ -343,11 +343,16 @@ describe('compileMayflyUiNode', () => {
       '',
       '  body  ',
     ])
-    // A frame without padding keeps one column of gutter, like padding 1.
+    // Double-rule surface chrome has no side borders: flush by default, explicit padding adds horizontal gutter.
     expect(compiled(ui.surface({ chrome: 'surface', title: 'Inline', child: ui.text('body') }), fixture().options).component.render(12).map(stripTerminalSequences)).toEqual([
-      '╭ Inline ──╮',
-      '│ body     │',
-      '╰──────────╯',
+      '─ Inline ───',
+      'body        ',
+      '────────────',
+    ])
+    expect(compiled(ui.surface({ chrome: 'surface', title: 'Inline', padding: 1, child: ui.text('body') }), fixture().options).component.render(12).map(stripTerminalSequences)).toEqual([
+      '─ Inline ───',
+      ' body       ',
+      '────────────',
     ])
     expect(() => overlay.component.invalidate()).not.toThrow()
 

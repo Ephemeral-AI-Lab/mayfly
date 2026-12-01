@@ -51,7 +51,6 @@ import {
   PANEL_GUTTER,
   renderSurfaceHead,
   renderSurfaceTail,
-  surfaceBorderPaint,
   type HintPart,
   renderTabs,
   type PatternFocus,
@@ -105,13 +104,25 @@ import { BarredScrollView, ScrollRegion, SCROLL_DEFAULT_EXPANDED_HEIGHT, SCROLL_
 import { fitSpans, hasMotion, paintMotionSpans } from './ui-motion-text.ts'
 import { UiProgressTransitions } from './ui-progress-transition.ts'
 import { untranslated, type UiTranslateValues } from '../frontend/locale.ts'
-import { grammarHints, hintNotation, keyGrammar, type EscapeStep, type GrammarControl, type GrammarIntent, type GrammarMatch, type GrammarState, type PromptOperation } from './ui-key-grammar.ts'
+import { grammarHintBindings, hintNotation, keyGrammar, type EscapeStep, type GrammarControl, type GrammarIntent, type GrammarMatch, type GrammarState, type PromptOperation } from './ui-key-grammar.ts'
 import { documentResolver } from './document-layout.ts'
 import { documentAnchorAtRow, documentAnchorRow, type DocumentResolver } from './ui-interaction-document.ts'
 import type { UiControlAddress } from './ui-interaction-tree.ts'
 import { keyActionKeys } from './key-actions.ts'
 import { matchesKeyAction, matchesKeyId } from './key-matching.ts'
 import { listSelectedIds } from './ui-list-selection.ts'
+import type { MayflyPointerEvent, MayflyPointerHit, MayflyPointerTarget, PointerRect } from './mouse.ts'
+import {
+  UiPointerRegistry,
+  handlePointerForSurface,
+  handleWheelForSurface,
+  hitChildSpanForSurface,
+  hitKindForSurface,
+  type ChildSpanHit,
+  type PointerComponentMeta,
+  type PointerSurfaceHost,
+  type ResolvedHintRow,
+} from './ui-pointer.ts'
 
 const FOCUS_SENTINEL = '\uf8ff'
 const ERROR_MAX_ROWS = 3
@@ -313,6 +324,8 @@ interface RuntimeCompilerOptions extends MayflyUiCompilerOptions {
   readonly reportRuntimeFailure: (message: string) => void
   /** Always present while compiling: the caller's memo, else the surface runtime's own. */
   readonly reuse: MayflyCompileCache
+  /** Per-compilation pointer hit-testing metadata registry. */
+  readonly pointer: UiPointerRegistry
 }
 
 interface ControlBase {
@@ -783,6 +796,7 @@ function promptComponent(node: MayflyPromptNode, state: FocusState, options: Run
     invalidate: () => { runtime.promptEditor(key, address).invalidate() },
   }
   state.bindControls([key], { component, axis: 'none' })
+  options.pointer.register(component, { kind: 'prompt', node, pagePath: address.pagePath, key })
   return component
 }
 
@@ -797,6 +811,7 @@ function sliderComponent(node: MayflySliderNode, state: FocusState, options: Run
   const component = staticComponent(width => paintSlider({ node, model: model?.slider(address), width, colors: options.colors }), options)
   if (model === undefined) return component
   state.bindControls([key], { component, axis: 'none' })
+  options.pointer.register(component, { kind: 'slider', node, pagePath: address.pagePath, key })
   return component
 }
 
@@ -824,6 +839,7 @@ function hostedPromptComponent(node: MayflyPromptNode, state: FocusState, option
     invalidate: () => editor.invalidate(),
   }
   state.bindControls([key], { component, axis: 'none' })
+  options.pointer.register(component, { kind: 'hosted-prompt', node, key })
   return component
 }
 
@@ -948,7 +964,8 @@ function pad(component: Component, amount: number, options: RuntimeCompilerOptio
 }
 
 /**
- * The framed `surface` chrome (the editor's frame): the inset title rule, side bars, and bottom rule in the border paint, with at least one column of gutter inside each bar (`padding` 2 adds a second).
+ * The double-rule `surface` chrome (the editor's frame): top and bottom horizontal rules in the border paint with no
+ * side borders, flush by default (`padding` adds horizontal gutter columns on each side).
  */
 function framedSurfaceComponent(node: Extract<CompilableNode, { readonly kind: 'surface' }>, child: Component, footer: Component | undefined, contextHint: Component | undefined, options: RuntimeCompilerOptions): MayflyComponent & { [LAYOUT_NODE](): LayoutNode } {
   const body = retain(new ColumnStack(), 'surface body', options)
@@ -957,25 +974,10 @@ function framedSurfaceComponent(node: Extract<CompilableNode, { readonly kind: '
   if (footer !== undefined) body.addChild(footer)
   if (contextHint !== undefined) body.addChild(contextHint)
 
-  const paint = surfaceBorderPaint(options.colors, node.border)
   const glyphs = options.components.presentation?.glyphs
-  const bar = glyphRows(['│'], glyphs)[0]!
-  const gutter = Math.max(1, node.padding ?? 0)
-  let layoutRows = 1
-  const captureLayoutRows = (viewport: LayoutViewport): boolean => {
-    layoutRows = Math.min(LAYOUT_VALUE_MAX, Math.max(1, Math.floor(viewport.height)))
-    return viewport.width >= 3
-  }
-  const frameVisible = (viewport: LayoutViewport): boolean => viewport.width >= 3
-  const paddingVisible = (index: number) => (viewport: LayoutViewport): boolean => viewport.width >= 5 + index * 2
-  // The bars are as tall as the layout's frame; both sides share the rows painted for one height.
-  let bars: { readonly rows: number, readonly lines: string[] } | undefined
-  const borderRows = (): string[] => {
-    if (bars?.rows !== layoutRows) bars = { rows: layoutRows, lines: Array.from({ length: layoutRows }, () => paint(bar)) }
-    return bars.lines
-  }
+  const gutter = Math.max(0, node.padding ?? 0)
+  const paddingVisible = (index: number) => (viewport: LayoutViewport): boolean => viewport.width >= 3 + index * 2
   const middle = new HStack()
-  middle.addChild(staticComponent(borderRows, options, false), { basis: 1, grow: 0, shrink: 1, visible: captureLayoutRows })
   for (let index = 0; index < gutter; index += 1) {
     middle.addChild(staticComponent(() => BLANK_ROW, options, false), { basis: 1, grow: 0, shrink: 100, visible: paddingVisible(index) })
   }
@@ -983,34 +985,31 @@ function framedSurfaceComponent(node: Extract<CompilableNode, { readonly kind: '
   for (let index = 0; index < gutter; index += 1) {
     middle.addChild(staticComponent(() => BLANK_ROW, options, false), { basis: 1, grow: 0, shrink: 100, visible: paddingVisible(index) })
   }
-  middle.addChild(staticComponent(borderRows, options, false), { basis: 1, grow: 0, shrink: 1, visible: captureLayoutRows })
 
   const layout = new ColumnStack()
-  layout.addChild(retain(staticComponent(width => renderSurfaceHead(withDirtyBadge(node, options), width, options.colors).slice(0, 1), options), 'surface head', options), { basis: 1, grow: 0, shrink: 0, visible: frameVisible })
+  layout.addChild(retain(staticComponent(width => renderSurfaceHead(withDirtyBadge(node, options), width, options.colors).slice(0, 1), options), 'surface head', options), { basis: 1, grow: 0, shrink: 0 })
   layout.addChild(middle, { basis: 0, grow: 1, shrink: 1, minSize: 0 })
-  layout.addChild(retain(staticComponent(width => renderSurfaceTail(node, width, options.colors), options), 'surface tail', options), { basis: 1, grow: 0, shrink: 0, visible: frameVisible })
+  layout.addChild(retain(staticComponent(width => renderSurfaceTail(node, width, options.colors), options), 'surface tail', options), { basis: 1, grow: 0, shrink: 0 })
 
   const framed = {
     [LAYOUT_NODE](): LayoutNode { return layout[LAYOUT_NODE]() },
     render(width: number): string[] {
       const available = Math.max(1, Math.floor(width))
-      if (available < 3) return mapRows(body.render(available), row => { countWork(options.counters, 'stringsMeasured'); return truncateToWidth(row, available, '') })
-      const horizontalPadding = Math.min(gutter, Math.max(0, Math.floor((available - 3) / 2)))
-      const contentWidth = Math.max(1, available - 2 - horizontalPadding * 2)
+      const horizontalPadding = Math.min(gutter, Math.max(0, Math.floor((available - 1) / 2)))
+      const contentWidth = Math.max(1, available - horizontalPadding * 2)
       // The frame's own rows convert to the glyph mode here; the body's painters converted theirs.
       const head = glyphRows(renderSurfaceHead(withDirtyBadge(node, options), available, options.colors).slice(0, 1), glyphs)
       const bodyRows = body.render(contentWidth)
       const tail = glyphRows(renderSurfaceTail(node, available, options.colors), glyphs)
-      const border = paint(bar)
       const inset = ' '.repeat(horizontalPadding)
       const rows = mapRows(bodyRows, row => {
         // A row that fits is measured once; only a row that overflows is clipped and measured again.
         countWork(options.counters, 'stringsMeasured')
         const rowWidth = visibleWidth(row)
-        if (rowWidth <= contentWidth) return `${border}${inset}${row}${' '.repeat(contentWidth - rowWidth)}${inset}${border}`
+        if (rowWidth <= contentWidth) return `${inset}${row}${' '.repeat(contentWidth - rowWidth)}${inset}`
         countWork(options.counters, 'stringsMeasured')
         const clipped = truncateToWidth(row, contentWidth, '')
-        return `${border}${inset}${clipped}${' '.repeat(Math.max(0, contentWidth - visibleWidth(clipped)))}${inset}${border}`
+        return `${inset}${clipped}${' '.repeat(Math.max(0, contentWidth - visibleWidth(clipped)))}${inset}`
       }, { declaredWidth: available })
       return concatRows(head, rows, tail)
     },
@@ -1018,6 +1017,7 @@ function framedSurfaceComponent(node: Extract<CompilableNode, { readonly kind: '
   }
   // The body starts under the frame's title rule, in a render and in a layout alike.
   placeChild(body, framed, 1)
+  options.pointer.register(framed, { kind: 'framed-surface', body, gutter })
   return framed
 }
 
@@ -1120,6 +1120,7 @@ interface ContextKeyHint {
   readonly label: string | undefined
   readonly compact: string
   readonly priority: number
+  readonly intent?: GrammarIntent
 }
 
 type EscapeLabel = 'close' | 'leave' | 'reject' | 'no' | 'surface-back' | 'surface-cancel'
@@ -1350,10 +1351,10 @@ function contextualKeyHints(state: FocusState, options: RuntimeCompilerOptions, 
   const withoutControls = active === undefined && options.contextHints?.focusWithoutControls !== true
   if (options.contextHints?.suppressAuto !== true && !withoutControls) {
     const resolveKeys = (actionId: string): readonly string[] => keyActionKeys(options.keymap, actionId)
-    for (const hint of grammarHints(keyGrammar(grammarStateFor(state, options, controls, active, mode, escapeLabel)), resolveKeys)) {
+    for (const { hint, binding } of grammarHintBindings(keyGrammar(grammarStateFor(state, options, controls, active, mode, escapeLabel)), resolveKeys)) {
       // Literal key words (the "Type" of type-to-filter) are prose; key names are not translated.
       const keys = hint.keys === 'Type' ? coreText(options, 'Type') : hint.keys ?? hintNotation(hint.actions!.flatMap(actionId => resolveKeys(actionId).slice(0, 1)))
-      merged.set(hint.id, { id: hint.id, keys, label: hint.label, compact: hint.compact ?? keys, priority: hint.priority })
+      merged.set(hint.id, { id: hint.id, keys, label: hint.label, compact: hint.compact ?? keys, priority: hint.priority, intent: binding.intent })
     }
   }
   let extra: readonly { readonly id: string, readonly keys: string, readonly label?: string, readonly compact?: string, readonly priority?: number }[] = []
@@ -1393,7 +1394,12 @@ function hintLimit(width: number): number {
   return width >= 100 ? 6 : width >= 80 ? 4 : 3
 }
 
-function contextKeyHintRows(state: FocusState, options: RuntimeCompilerOptions, width: number, mode: CompilerMode, escapeLabel: EscapeLabel | undefined, indent = 2): string[] {
+interface SelectedHintCandidate {
+  readonly parts: readonly HintPart[]
+  readonly fragments: readonly { readonly id: string, readonly intent: GrammarIntent | undefined }[]
+}
+
+function hintCandidates(state: FocusState, options: RuntimeCompilerOptions, width: number, mode: CompilerMode, escapeLabel: EscapeLabel | undefined): readonly SelectedHintCandidate[] {
   if (!state.focused) return []
   const controls = reconcile(state)
   const parts = contextualKeyHints(state, options, controls, controls[state.lastIndex], mode, escapeLabel, hintLimit(width))
@@ -1403,8 +1409,8 @@ function contextKeyHintRows(state: FocusState, options: RuntimeCompilerOptions, 
   }
   // Labels outrank completeness: the labeled row sheds its least important part before any part loses its label, down to two
   // parts; only then do the bare keys of every part (and last, of one) take over.
-  const labeled: HintPart[][] = []
-  const bare: HintPart[][] = []
+  const labeled: SelectedHintCandidate[] = []
+  const bare: SelectedHintCandidate[] = []
   for (let count = parts.length; count > 0; count -= 1) {
     const retained = new Set(parts
       .map((part, index) => ({ part, index }))
@@ -1412,22 +1418,42 @@ function contextKeyHintRows(state: FocusState, options: RuntimeCompilerOptions, 
       .slice(0, count)
       .map(entry => entry.part.id))
     const candidate = parts.filter(part => retained.has(part.id))
-    const row = candidate.map(part => part.label === undefined ? { keys: part.keys } : { keys: part.keys, label: translate(part.label) })
-    const keys = candidate.map(part => ({ keys: part.compact }))
+    const fragments = candidate.map(part => ({ id: part.id, intent: part.intent }))
+    const row: SelectedHintCandidate = {
+      parts: candidate.map(part => part.label === undefined ? { keys: part.keys } : { keys: part.keys, label: translate(part.label) }),
+      fragments,
+    }
+    const keys: SelectedHintCandidate = { parts: candidate.map(part => ({ keys: part.compact })), fragments }
     if (count >= Math.min(2, parts.length)) labeled.push(row)
     else bare.push(row)
     bare.push(keys)
   }
-  const candidates = [...labeled, ...bare]
+  return [...labeled, ...bare]
+}
+
+function selectContextHintRow(state: FocusState, options: RuntimeCompilerOptions, width: number, mode: CompilerMode, escapeLabel: EscapeLabel | undefined, indent = 2): ResolvedHintRow | undefined {
+  const candidates = hintCandidates(state, options, width, mode, escapeLabel)
+  if (candidates.length === 0) return undefined
+  const safeWidth = Math.max(1, Math.floor(width))
+  for (const candidate of candidates) {
+    const row = renderHintRow(candidate.parts, options.colors, indent)
+    if (visibleWidth(row) <= safeWidth) return { parts: candidate.parts, fragments: candidate.fragments }
+  }
+  return undefined
+}
+
+function contextKeyHintRows(state: FocusState, options: RuntimeCompilerOptions, width: number, mode: CompilerMode, escapeLabel: EscapeLabel | undefined, indent = 2): string[] {
+  const candidates = hintCandidates(state, options, width, mode, escapeLabel)
+  if (candidates.length === 0) return []
   const safeWidth = Math.max(1, Math.floor(width))
   // The painted row is a pure function of the translated candidates, the width, and the palette, so an unchanged hint
   // answers from the surface's memo while the parts themselves are still read fresh on every paint.
-  const key = `${String(safeWidth)}\0${String(indent)}\0${candidates.map(candidate => candidate.map(part => `${part.keys}\x03${part.label ?? ''}`).join('\x01')).join('\x02')}`
+  const key = `${String(safeWidth)}\0${String(indent)}\0${candidates.map(candidate => candidate.parts.map(part => `${part.keys}\x03${part.label ?? ''}`).join('\x01')).join('\x02')}`
   const memo = options.listRuntime.hintMemo
   if (memo !== undefined && memo.colors === options.colors && memo.key === key) return memo.rows
   let rows: string[] = []
   for (const candidate of candidates) {
-    const row = renderHintRow(candidate, options.colors, indent)
+    const row = renderHintRow(candidate.parts, options.colors, indent)
     countWork(options.counters, 'stringsMeasured')
     if (visibleWidth(row) <= safeWidth) { rows = [row]; break }
   }
@@ -1813,9 +1839,18 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
           colors: options.colors,
           counters: options.counters,
           ...(node.gap === undefined ? {} : { gap: node.gap }),
-          children: () => node.children.flatMap((child, index) => conditionMatches(child.when, safeViewport(options.getViewport)) && tabVisible(child, pagePath, options)
-            ? [{ forms: compiled[index]!, band: child.band ?? 'left', ...(child.priority === undefined ? {} : { priority: child.priority }), ...(child.overflow === undefined ? {} : { overflow: child.overflow }), ...(child.mark === undefined ? {} : { mark: child.mark }) }]
-            : []),
+          children: () => node.children.flatMap((child, index) => {
+            if (!conditionMatches(child.when, safeViewport(options.getViewport)) || !tabVisible(child, pagePath, options)) return []
+            const entry = {
+              forms: compiled[index]!,
+              band: child.band ?? 'left',
+              ...(child.id === undefined ? {} : { id: child.id }),
+              ...(child.priority === undefined ? {} : { priority: child.priority }),
+              ...(child.overflow === undefined ? {} : { overflow: child.overflow }),
+              ...(child.mark === undefined ? {} : { mark: child.mark }),
+            }
+            return [entry]
+          }),
         })
       }
       const stackOptions = {
@@ -1826,9 +1861,12 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
       const stack = !spatial || node.direction === 'column'
         ? new ColumnStack([], stackOptions)
         : new RowStack([], stackOptions)
-      if (stack instanceof RowStack && node.rule === 'column') {
-        const glyph = options.components?.presentation?.glyphs === 'ascii' ? '|' : '│'
-        stack.rule = options.colors.border(glyph)
+      if (stack instanceof RowStack) {
+        options.pointer.registerRowStack(stack, node.children)
+        if (node.rule === 'column') {
+          const glyph = options.components?.presentation?.glyphs === 'ascii' ? '|' : '│'
+          stack.rule = options.colors.border(glyph)
+        }
       }
       // The pages of one tab strip keep one height between them.
       const groups = new Map<string, PageGroup>()
@@ -1844,6 +1882,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
           const viewport = (): string => { const size = safeViewport(options.getViewport); return `${String(size.columns)}x${String(size.rows)}` }
           compiled = new PageHold(compiled as Component, group, viewport) as unknown as typeof compiled
         }
+        if (child.id !== undefined) options.pointer.registerChildId(compiled, child.id)
         const layout = !spatial
           ? { visible: () => conditionMatches(child.when, safeViewport(options.getViewport)) && tabVisible(child, pagePath, options) }
           : {
@@ -1910,6 +1949,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
         })
         state.bindControls([key], { component: region, axis: 'none' })
         state.bindScroll(key, region)
+        options.pointer.register(region, { kind: 'scroll-region', region, key })
         return region
       }
       const scrollOptions = { follow: node.follow === 'end' ? 'end' as const : 'none' as const, primary: false, overscroll: 'contain' as const, scrollbar: node.scrollbar === true, colors: () => options.colors, focusGated: true, repaint: options.listRuntime.repaint }
@@ -1923,6 +1963,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
       placeChild(child, scroll, 0)
       state.bindControls([key], { component: scroll, axis: 'none' })
       state.bindScroll(key, scroll)
+      options.pointer.register(scroll, { kind: 'scroll-view', scroll, child: child as Component, key })
       return scroll
     }
     case 'tabs': {
@@ -1936,6 +1977,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
         return rows
       }, options, false)
       state.bindControls(node.items.filter(item => item.disabled !== true).map(item => scopedControlKey('tabs', node.id, item.id)), { component, axis: node.orientation === 'vertical' ? 'vertical' : 'horizontal' })
+      options.pointer.register(component, { kind: 'tabs', node, pagePath })
       return component
     }
     case 'list': {
@@ -2052,6 +2094,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
       const initial = options.listRuntime.listWindow(node, listRowLimit(options))
       if (initial.length === 0) state.bindControls([scopedControlKey('empty-list', node.id)], { component, axis: 'none' })
       state.bindControls(initial.filter(entry => focusableListItem(entry.item)).map(entry => scopedControlKey('list', node.id, entry.item.id)), { component, axis: 'vertical' })
+      options.pointer.register(component, { kind: 'list', node, pagePath, paintBody, ...(empty === undefined ? {} : { empty }) })
       return component
     }
     case 'form': {
@@ -2068,6 +2111,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
           ? editorFieldComponent(field, key, state, options, layout)
           : staticComponent(width => paintField(field, key, width, state, options, layout, patternFocus(state, scopedControlGroup('form', node.id)).marker), options), 'form field', options)
         stack.addChild(component)
+        options.pointer.register(component, { kind: 'form-field', form: node, field, key, pagePath, labelWidth, ...(heading === undefined ? {} : { heading }) })
         if (field.disabled !== true) state.bindControls([key], { component, axis: 'none' })
         const address = { pagePath, formId: node.id, fieldId: field.id }
         const actions = fieldActions(options.listRuntime.interaction?.form(address), field.id)
@@ -2079,6 +2123,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
           }, options)
           retain(tools, 'field actions', options)
           stack.addChild(tools)
+          options.pointer.register(tools, { kind: 'field-actions', form: node, field, pagePath })
           state.bindControls(actions.map(action => scopedControlKey('field-action', node.id, `${field.id}/${action.id}`)), { component: tools, axis: 'horizontal' })
         }
       }
@@ -2104,6 +2149,7 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
         return renderActions({ ...node, items: current }, width, patternFocus(state, actionGroup(node, pagePath)), options.colors, vertical)
       }, options)
       bind(items())
+      options.pointer.register(component, { kind: 'actions', node, pagePath, vertical, items })
       return component
     }
     case 'loader': {
@@ -2116,7 +2162,15 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
         // The cancel is a hint, not a button: Escape fires it (`cancel-work`), and the row only says so.
         const component = retain(staticComponent(width => [sliceByColumn(`  ${options.colors.muted(`Esc ${(node.cancelLabel ?? coreText(options, 'Cancel')).toLowerCase()}`)}`, 0, width, true)], options), 'loader cancel', options)
         stack.addChild(component)
-        state.bindControls([scopedControlKey('loader-cancel', cancelActionId)], { component, axis: 'none' })
+        const key = scopedControlKey('loader-cancel', cancelActionId)
+        state.bindControls([key], { component, axis: 'none' })
+        options.pointer.register(component, {
+          kind: 'loader-cancel',
+          cancelActionId,
+          ...(node.cancelLabel === undefined ? {} : { cancelLabel: node.cancelLabel }),
+          pagePath,
+          key,
+        })
       }
       return stack
     }
@@ -2727,6 +2781,11 @@ export class MayflyUiSurfaceRuntime {
     return search
   }
 
+  /** The flow painter already synced for `node`, if any (used by pointer hit-testing). */
+  flowListPainter(node: MayflyListNode): FlowListPainter | undefined {
+    return this.flowLists.get(controlGroup('list', node.id, this.pagePath(node)))
+  }
+
   /** The row source of a flow list at `width`: reconciled with the list it painted last time, painted on demand. */
   flowList(node: MayflyListNode, width: number, model: FlowListModel, options: ListPaintOptions): FlowListPainter {
     const key = controlGroup('list', node.id, this.pagePath(node))
@@ -3038,7 +3097,7 @@ export class MayflyUiSurfaceRuntime {
   }
 }
 
-class CompiledSurface implements MayflyEditorShellComponent {
+class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget {
   private readonly state: FocusState
   private readonly root: Component
   private viewport: MayflyUiViewport
@@ -3048,6 +3107,8 @@ class CompiledSurface implements MayflyEditorShellComponent {
   private readonly surfaceRuntime: MayflyUiSurfaceRuntime
   private readonly generation: number
   private readonly hintRowsFor: ((width: number) => string[]) | undefined
+  private readonly hintOpen: (() => boolean) | undefined
+  private readonly pointer: UiPointerRegistry
   private viewportOffset = 0
   private readonly runtimeOptions: RuntimeCompilerOptions
 
@@ -3057,14 +3118,16 @@ class CompiledSurface implements MayflyEditorShellComponent {
     private readonly mode: CompilerMode,
     private readonly editor?: MayflyEditor,
     surfaceRuntime?: MayflyUiSurfaceRuntime,
-    contextKeyHints = false,
+    private readonly contextKeyHints = false,
     private readonly escapeLabel?: EscapeLabel,
   ) {
     this.viewport = safeViewport(options.getViewport)
     this.surfaceRuntime = surfaceRuntime ?? new MayflyUiSurfaceRuntime(options.interaction)
+    this.pointer = new UiPointerRegistry()
     const runtimeOptions: RuntimeCompilerOptions = {
       ...options,
       reuse: options.reuse ?? this.surfaceRuntime.reuse,
+      pointer: this.pointer,
       ...(editor === undefined ? {} : { editor }),
       getViewport: () => this.viewport,
       listRuntime: this.surfaceRuntime,
@@ -3078,9 +3141,11 @@ class CompiledSurface implements MayflyEditorShellComponent {
     runtimeOptions.reuse.beginPass()
     // A surface with `hint: 'completions'` draws its hint row only while the editor's completion list is open.
     const hintOpen = node.kind === 'surface' && node.hint === 'completions' ? () => runtimeOptions.completionsOpen?.() === true || this.surfaceRuntime.promptCompletionsOpen() : undefined
+    this.hintOpen = hintOpen
     // A panel's gutter indents its hint row; every other root keeps the row's own two-column indent.
     const hintIndent = node.kind === 'surface' && (node.chrome === 'overlay' || node.chrome === 'surface') ? 0 : 2
     const contextHint = contextKeyHints ? contextKeyHintComponent(this.state, runtimeOptions, mode, escapeLabel, hintOpen, hintIndent) : undefined
+    if (contextHint !== undefined) this.pointer.register(contextHint, { kind: 'hint', indent: hintIndent, ...(hintOpen === undefined ? {} : { open: hintOpen }) })
     this.hintRowsFor = contextKeyHints ? width => hintOpen?.() === false ? [] : contextKeyHintRows(this.state, runtimeOptions, width, mode, escapeLabel, hintIndent) : undefined
     const compiledRoot = compileNode(node, this.state, runtimeOptions, '$', mode, node.kind === 'surface' ? contextHint : undefined)
     if (contextHint === undefined || node.kind === 'surface') this.root = compiledRoot
@@ -4052,6 +4117,362 @@ class CompiledSurface implements MayflyEditorShellComponent {
         else this.state.emit((active as Extract<ControlDescriptor, { readonly kind: 'event' }>).event)
         return
     }
+  }
+
+  private viewportProjection(width: number, height: number): {
+    readonly contentLimit: number
+    readonly overflowed: boolean
+    readonly pinFrame: boolean
+    readonly totalRows: number
+    readonly offset: number
+  } {
+    if (this.layoutScrolls()) return { contentLimit: height, overflowed: false, pinFrame: false, totalRows: height, offset: 0 }
+    if (this.surfaceRuntime.flow) return { contentLimit: Number.POSITIVE_INFINITY, overflowed: false, pinFrame: false, totalRows: Number.POSITIVE_INFINITY, offset: 0 }
+    const rows = this.surfaceRuntime.measure(() => this.root.render(width))
+    const rowLimit = this.options.screenMode === 'alternate' || this.surfaceRuntime.interaction !== undefined
+      ? Math.min(height, this.viewport.rows)
+      : undefined
+    const notice = this.surfaceRuntime.interaction?.feedbackSnapshot().at(-1)
+    const feedbackRows = notice === undefined || rowLimit === 1 ? 0 : 1
+    const contentLimit = rowLimit === undefined ? Number.POSITIVE_INFINITY : Math.max(1, rowLimit - feedbackRows)
+    const overflowed = rowLimit !== undefined && rows.length > contentLimit
+    const pinFrame = overflowed && this.node.kind === 'surface'
+      && (this.node.chrome === 'overlay' || this.node.chrome === 'surface')
+    return { contentLimit, overflowed, pinFrame, totalRows: rows.length, offset: this.viewportOffset }
+  }
+
+  private pointerHost(): PointerSurfaceHost {
+    return this.buildPointerHost(this)
+  }
+
+  private buildPointerHost(surface: CompiledSurface): PointerSurfaceHost {
+    const host: PointerSurfaceHost = {
+      get root() { return surface.root },
+      get registry() { return surface.pointer },
+      get interaction() { return surface.surfaceRuntime.interaction },
+      get colors() { return surface.options.colors },
+      get components() { return surface.options.components },
+      get editor() { return surface.editor },
+      get flow() { return surface.surfaceRuntime.flow },
+      get focused() { return surface.state.focused },
+      get activeKey() { return surface.state.activeKey },
+      get editingKey() { return surface.state.editingKey },
+      get expandedScroll() {
+        const key = surface.state.expandedKey
+        if (key === undefined) return undefined
+        const scroll = surface.state.scrollViews.get(key)
+        if (scroll === undefined || scroll.inline === true || !(scroll instanceof BarredScrollView)) return undefined
+        return { key, component: scroll, scroll }
+      },
+      get decisionOpen() {
+        return surface.surfaceRuntime.interaction?.decisionNode !== undefined
+          || surface.state.accelerators().some(entry => entry.item.id.startsWith('mayfly.decision.'))
+      },
+      get layoutScrolls() { return surface.layoutScrolls() },
+      get viewport() { return surface.viewport },
+      translate: (key, values) => coreText(surface.runtimeOptions, key, values),
+      measure: paint => surface.surfaceRuntime.measure(paint),
+      mapSurfaceY: (localY, width, height) => {
+        const proj = surface.viewportProjection(width, height)
+        if (localY < 0 || localY >= proj.contentLimit) return undefined
+        if (!proj.overflowed) return localY
+        if (proj.pinFrame && proj.contentLimit > 1) {
+          if (localY === 0) return 0
+          if (localY === proj.contentLimit - 1) return proj.totalRows - 1
+          return localY + proj.offset
+        }
+        return localY + proj.offset
+      },
+      mapTreeRectToSurface: (treeRect, width, height): PointerRect | undefined => {
+        const safeW = Math.max(1, Math.floor(width))
+        const safeH = Math.max(1, Math.floor(height))
+        const x1 = Math.max(0, treeRect.x)
+        const x2 = Math.min(safeW, treeRect.x + treeRect.width)
+        if (x2 <= x1) return undefined
+        const proj = surface.viewportProjection(safeW, safeH)
+        let y1: number
+        let y2: number
+        if (!proj.overflowed) {
+          y1 = Math.max(0, treeRect.y)
+          y2 = Math.min(proj.contentLimit, treeRect.y + treeRect.height)
+        } else if (proj.pinFrame && proj.contentLimit > 1) {
+          const endY = treeRect.y + treeRect.height
+          if (treeRect.height === 1 && treeRect.y === 0) {
+            y1 = 0
+            y2 = 1
+          } else if (treeRect.height === 1 && treeRect.y === proj.totalRows - 1) {
+            y1 = proj.contentLimit - 1
+            y2 = proj.contentLimit
+          } else {
+            y1 = Math.max(1, treeRect.y - proj.offset)
+            y2 = Math.min(proj.contentLimit - 1, endY - proj.offset)
+          }
+        } else {
+          y1 = Math.max(0, treeRect.y - proj.offset)
+          y2 = Math.min(proj.contentLimit, treeRect.y + treeRect.height - proj.offset)
+        }
+        const top = Math.max(0, y1)
+        const bottom = proj.contentLimit === Number.POSITIVE_INFINITY ? y2 : Math.min(safeH, y2)
+        return bottom <= top ? undefined : { x: x1, y: top, width: x2 - x1, height: bottom - top }
+      },
+      resolveHintRow: (width, indent): ResolvedHintRow | undefined => {
+        if (!surface.contextKeyHints || surface.hintOpen?.() === false) return undefined
+        return selectContextHintRow(surface.state, surface.runtimeOptions, width, surface.mode, surface.escapeLabel, indent)
+      },
+      patternFocusFor: group => patternFocus(surface.state, group),
+      tabsGroupKey: (controlId, pagePath) => controlGroup('tabs', controlId, pagePath),
+      listGroupKey: (controlId, pagePath) => controlGroup('list', controlId, pagePath),
+      formGroupKey: (controlId, pagePath) => controlGroup('form', controlId, pagePath),
+      actionGroupKey: (node, pagePath) => actionGroup(node, pagePath),
+      activeTab: (controlId, pagePath) => surface.surfaceRuntime.activeTab({ pagePath, controlId }),
+      completedSteps: (controlId, pagePath) => surface.surfaceRuntime.interaction?.completedSteps({ pagePath, controlId }) ?? [],
+      listWindow: node => {
+        const limit = node.maxRows === undefined ? listRowLimit(surface.runtimeOptions) : Math.min(node.maxRows, listRowLimit(surface.runtimeOptions))
+        return surface.surfaceRuntime.listWindow(node, limit)
+      },
+      listRowLimit: () => listRowLimit(surface.runtimeOptions),
+      flowListPainter: node => surface.surfaceRuntime.flowListPainter(node),
+      rowInputCaret: (node, choice) => surface.surfaceRuntime.rowInputCaret(node, choice),
+      buildFormFieldPaint: (meta: Extract<PointerComponentMeta, { readonly kind: 'form-field' }>, width) => {
+        const { field, key, labelWidth } = meta
+        const presented = surface.state.field(field, key)
+        const focused = surface.state.focused && surface.state.activeKey === key && presented.disabled !== true
+        const picker = focused && surface.state.editingKey === key
+        const isText = field.kind === 'input' || field.kind === 'textarea' || field.kind === 'secret' || field.kind === 'number'
+        let editing: readonly string[] | undefined
+        if (isText && picker) {
+          const active = surface.state.textEditor(field, key)
+          editing = active.renderContent(editorWidth(field, Math.max(1, width), labelWidth), field.kind === 'secret')
+        }
+        const completions = editing === undefined || presented.kind === 'select' || presented.kind === 'multiselect' || presented.kind === 'toggle' || presented.kind === 'number'
+          ? undefined
+          : matchingSuggestions(presented.suggestions, String(surface.state.fieldValue(field, key)))
+        return {
+          field: presented,
+          decor: surface.state.decor(field, key),
+          width: Math.max(1, width),
+          labelWidth,
+          colors: surface.options.colors,
+          text: textKey => coreText(surface.runtimeOptions, textKey),
+          focus: {
+            key: presented.id,
+            focused,
+            marker: surface.state.layoutPass ? `${CURSOR_MARKER} ` : FOCUS_SENTINEL,
+            ...(picker ? { editing: true as const } : {}),
+            ...pickerOption(field, key, surface.runtimeOptions),
+          },
+          ...(editing === undefined ? {} : { editing }),
+          ...(completions === undefined ? {} : { suggestions: completions }),
+        }
+      },
+      promptEditor: (key, node, pagePath) => surface.surfaceRuntime.promptEditor(key, { pagePath, controlId: node.id }),
+      promptPaint: (meta, width) => {
+        const address = { pagePath: meta.pagePath, controlId: meta.node.id }
+        const draft = surface.surfaceRuntime.interaction?.prompt(address)
+        const focused = surface.state.focused && surface.state.activeKey === meta.key
+        const editor = draft === undefined ? undefined : surface.surfaceRuntime.promptEditor(meta.key, address)
+        if (editor !== undefined && draft !== undefined) editor.sync(draft.text)
+        return {
+          node: meta.node,
+          model: draft,
+          width: Math.max(1, width),
+          focused,
+          colors: surface.options.colors,
+          components: surface.options.components,
+          glyphs: surface.options.components.presentation?.glyphs,
+          translate: textKey => coreText(surface.runtimeOptions, textKey),
+          buffer: editor === undefined ? undefined : room => editor.render(room, focused),
+        }
+      },
+      commitActiveEditing: exceptKey => { surface.commitActiveEdit(exceptKey) },
+      focusControlByKey: key => {
+        const controls = reconcile(surface.state)
+        const index = controls.findIndex(control => control.key === key)
+        if (index < 0) return false
+        surface.moveTo(index, controls)
+        return true
+      },
+      focusRow: (node, itemId, pagePath) => { surface.focusRow(node, itemId, pagePath) },
+      focusEditor: () => { surface.focusEditor() },
+      applyGrammarIntent: intent => {
+        const controls = reconcile(surface.state)
+        const active = controls[surface.state.lastIndex]
+        if (intent.kind === 'tab-switch') {
+          const group = selectedTabGroup(controlGroups(controls), active, surface.state.lastTabGroupIndex)
+          if (group !== undefined) {
+            const tabEvent = (control: ControlDescriptor): Extract<MayflyUiEvent, { readonly kind: 'tab-change' }> =>
+              (control as Extract<ControlDescriptor, { readonly kind: 'event' }>).event as Extract<MayflyUiEvent, { readonly kind: 'tab-change' }>
+            const anchor = tabEvent(group.entries[0]!.control)
+            const currentId = surface.surfaceRuntime.activeTab({ pagePath: anchor.pagePath, controlId: anchor.controlId })
+            const currentIndex = group.entries.findIndex(entry => tabEvent(entry.control).tabId === currentId)
+            const delta: -1 | 1 = group.entries[currentIndex + intent.delta] !== undefined ? intent.delta : (intent.delta === -1 ? 1 : -1)
+            surface.switchTab(delta, controls, active)
+            return true
+          }
+        }
+        surface.apply(intent, '', controls, active)
+        return true
+      },
+      emit: event => { surface.state.emit(event) },
+      selectCycle: (key, delta) => {
+        const control = reconcile(surface.state).find(candidate => candidate.key === key)
+        if (control?.kind === 'select') surface.selectCycle(control, delta)
+      },
+      beginSelectEditing: key => {
+        const control = reconcile(surface.state).find(candidate => candidate.key === key)
+        if (control?.kind === 'select') surface.state.beginSelectEditing(control.field, control.key)
+      },
+      finishSelectEditing: (key, cancel) => {
+        const control = reconcile(surface.state).find(candidate => candidate.key === key)
+        if (control?.kind === 'select') {
+          if (cancel) surface.state.finishSelectEditing(control.field, control.key, true)
+          else surface.applyPicker(control)
+        }
+      },
+      setEditing: key => { surface.state.setEditing(key) },
+      fieldValue: key => {
+        const control = reconcile(surface.state).find(candidate => candidate.key === key)
+        if (control?.kind === 'text' || control?.kind === 'select' || control?.kind === 'toggle') return surface.state.fieldValue(control.field, key)
+        return undefined
+      },
+      setFieldValue: (key, value) => { surface.state.setValue(key, value as MayflyFieldValue) },
+      textEditorFor: key => {
+        const control = reconcile(surface.state).find(candidate => candidate.key === key)
+        return control?.kind === 'text' ? surface.state.textEditor(control.field, key) : undefined
+      },
+      resolveFieldConflict: (formId, fieldId, actionId, pagePath) => {
+        const key = controlKey('field-action', formId, `${fieldId}/${actionId}`, pagePath)
+        const control = reconcile(surface.state).find(candidate => candidate.key === key)
+        if (control?.kind !== 'field-action') return false
+        surface.surfaceRuntime.interaction?.updateForm(control.address, control.action.intent)
+        surface.surfaceRuntime.interaction?.focusControl({ pagePath: control.address.pagePath, controlId: control.address.fieldId })
+        surface.restoreFocusAt({ pagePath: control.address.pagePath, controlId: control.address.fieldId })
+        return true
+      },
+      pageList: (node, direction, pageSize) => {
+        const pagePath = surface.surfaceRuntime.pagePath(node)
+        const before = surface.surfaceRuntime.interaction?.choice({ pagePath, controlId: node.id })?.focusedId
+        const target = surface.surfaceRuntime.moveList(node, direction === 'up' ? 'page-up' : 'page-down', pageSize)
+        if (target === undefined || target.item.id === before) return false
+        surface.focusRow(node, target.item.id, pagePath)
+        return true
+      },
+      wheelList: (node, direction, count) => {
+        const pagePath = surface.surfaceRuntime.pagePath(node)
+        const address = { pagePath, controlId: node.id }
+        const before = surface.surfaceRuntime.interaction?.choice(address)?.focusedId
+        surface.surfaceRuntime.interaction?.updateChoice(address, { kind: 'move', direction: direction === 'up' ? -1 : 1, count })
+        const after = surface.surfaceRuntime.interaction?.choice(address)?.focusedId
+        if (after === undefined || after === before) return false
+        surface.focusRow(node, after, pagePath)
+        return true
+      },
+      activateTab: (node, pagePath, tabId) => {
+        if (!node.items.some(item => item.id === tabId && item.disabled !== true)) return false
+        surface.state.emit({ kind: 'tab-change', pagePath, controlId: node.id, tabId })
+        const refreshed = reconcile(surface.state)
+        const groupId = controlGroup('tabs', node.id, pagePath)
+        const actualId = surface.surfaceRuntime.activeTab({ pagePath, controlId: node.id }) ?? tabId
+        const stripIndex = refreshed.findIndex(control => control.kind === 'event' && control.role === 'tab' && control.group === groupId && control.renderKey === actualId)
+        if (stripIndex >= 0) {
+          surface.state.groupActiveKeys.set(groupId, refreshed[stripIndex]!.key)
+          surface.moveTo(stripIndex, refreshed)
+        }
+        return true
+      },
+      stepTab: (node, pagePath, delta) => {
+        const enabled = node.items.filter(item => item.disabled !== true)
+        const currentId = surface.surfaceRuntime.activeTab({ pagePath, controlId: node.id }) ?? node.activeId
+        const currentIndex = enabled.findIndex(item => item.id === currentId)
+        const target = enabled[currentIndex + delta]
+        if (target === undefined) return false
+        return host.activateTab(node, pagePath, target.id)
+      },
+      syncRowInput: (node, item) => { surface.surfaceRuntime.rowInput(node, item) },
+      markDirty: () => {
+        surface.frameResult = undefined
+        surface.surfaceRuntime.touch()
+      },
+    }
+    return host
+  }
+
+  private commitActiveEdit(exceptKey?: string, cancelPicker = false): void {
+    const editingKey = this.state.editingKey
+    if (editingKey === undefined || editingKey === exceptKey) return
+    const controls = reconcile(this.state)
+    const editing = controls.find(control => control.key === editingKey)
+    if (editing?.kind === 'select' && cancelPicker) this.state.finishSelectEditing(editing.field, editing.key, true)
+    else if (editing?.kind === 'text' || editing?.kind === 'select') this.commitEditing(editing)
+  }
+
+  private runPointer<Result>(fallback: Result, run: (host: PointerSurfaceHost) => Result): Result {
+    if (!this.surfaceRuntime.current(this.generation)) return fallback
+    const previousViewport = this.viewport
+    const previousLayoutPass = this.state.layoutPass
+    const previousReconciled = this.state.layoutReconciled
+    try {
+      this.viewport = safeViewport(this.options.getViewport)
+      this.state.layoutPass = false
+      if (this.state.expandedKey !== undefined && !this.state.scrollViews.has(this.state.expandedKey)) this.state.expandedKey = undefined
+      reconcile(this.state)
+      return run(this.pointerHost())
+    } catch (error) {
+      this.fault(error)
+      return fallback
+    } finally {
+      this.viewport = previousViewport
+      this.state.layoutPass = previousLayoutPass
+      this.state.layoutReconciled = previousReconciled
+    }
+  }
+
+  /** Classify a point in surface-local 0-based coordinates (`'chrome'`, `'selectable'`, or `'none'`). */
+  hitKind(localX: number, localY: number, width: number, height: number): MayflyPointerHit {
+    return this.runPointer({ kind: 'none' }, host => hitKindForSurface(host, localX, localY, width, height))
+  }
+
+  /** Handle a stationary left click or double-click in surface-local 0-based coordinates. */
+  handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
+    return this.runPointer(false, host => handlePointerForSurface(host, event, width, height))
+  }
+
+  /** Handle a vertical pointer wheel step at surface-local 0-based coordinates. */
+  handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
+    return this.runPointer(false, host => handleWheelForSurface(host, direction, localX, localY, width, height))
+  }
+
+  /** Request closing this surface via its canonical close path (showing confirmation for dirty forms). */
+  requestBackdropClose(): boolean {
+    if (!this.surfaceRuntime.current(this.generation)) return false
+    this.frameResult = undefined
+    try {
+      if (this.surfaceRuntime.interaction !== undefined) {
+        this.commitActiveEdit(undefined, true)
+        this.surfaceRuntime.interaction.requestClose()
+        this.surfaceRuntime.touch()
+        return true
+      }
+      if (this.options.onUnhandledEscape !== undefined) {
+        this.options.onUnhandledEscape()
+        this.surfaceRuntime.touch()
+        return true
+      }
+      return false
+    } catch (error) {
+      this.fault(error)
+      return false
+    }
+  }
+
+  /** Resolve the innermost `MayflyUiChild.id` (`AdmissionRow` or stack child) and its surface-local bounding rect at `(localX, localY)`. */
+  hitChildSpan(localX: number, localY: number, width: number, height: number): ChildSpanHit | undefined {
+    return this.runPointer(undefined, host => hitChildSpanForSurface(host, localX, localY, width, height))
+  }
+
+  /** Resolve the innermost `MayflyUiChild.id` (`AdmissionRow` or stack child) at `(localX, localY)`. */
+  hitChildId(localX: number, localY: number, width: number, height: number): string | undefined {
+    return this.hitChildSpan(localX, localY, width, height)?.id
   }
 
   invalidate(): void {
