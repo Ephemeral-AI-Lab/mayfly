@@ -1777,6 +1777,17 @@ test('multiagent workerRoles prompts, subtest parsing, collaboration overlap tel
   assert.ok(officialCloud.includes('sandbox_import'))
   assert.ok(officialCloud.includes('sandbox_export'))
 
+  const teamCloud = buildCloudTaskPrompt({
+    task: officialTask,
+    basePrompt: 'Implement 5 features.',
+    activeScenarios: ['1'],
+    team: true,
+  })
+  assert.ok(teamCloud.includes('Agent Teams + LayerFS CoW'))
+  assert.ok(teamCloud.includes('branch_merge'))
+  assert.equal(parseBenchmarkArgs([]).team, false)
+  assert.equal(parseBenchmarkArgs(['--team']).team, true)
+
   // Granular pytest subtest summary parser (single and multi-step)
   const subSingle = parseVerifySubtestStats('...F...\n2 failed, 7 passed in 1.42s\n')
   assert.deepEqual(subSingle, { passed: 7, failed: 2, errors: 0, total: 9, scorePct: 77.8 })

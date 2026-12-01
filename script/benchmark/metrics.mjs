@@ -41,11 +41,17 @@ const CLOUD_ORCHESTRATION_TOOLS = new Set([
 
 const SUBAGENT_TOOLS = new Set([
   'subagent',
+  'subagent_fork',
+  'list_subagent_models',
   'wait_agent',
   'list_agents',
   'send_message',
   'kill_agent',
   'spawn_agent',
+  'team_task_create',
+  'team_task_list',
+  'team_task_get',
+  'team_task_update',
 ])
 
 const BRANCH_TOOL_RE = /^branch_/u

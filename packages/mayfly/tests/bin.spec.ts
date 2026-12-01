@@ -105,6 +105,7 @@ describe('remote-bin environment entry', () => {
       '--output-format', 'jsonl',
       '--permission-mode', 'accept-edits',
       '--auto-approve',
+      '--team',
       '--questions', 'recommended',
       '--timeout', '45000',
       '--resume', 'sess-9',
@@ -120,6 +121,7 @@ describe('remote-bin environment entry', () => {
       outputFormat: 'jsonl',
       permissionMode: 'accept-edits',
       autoApprove: true,
+      team: true,
       questions: 'recommended',
       timeoutMs: 45_000,
       stdout,
@@ -158,6 +160,7 @@ describe('remote-bin environment entry', () => {
     const ttyStdin = Object.assign(Readable.from(['ignored']), { isTTY: true })
     await expect(main(['--print'], { stdin: ttyStdin })).rejects.toThrow('Headless mode requires a task')
     await expect(main(['--preset', 'mayfly-cloud', 'hi'])).rejects.toThrow('Headless flags')
+    await expect(main(['--team', 'hi'])).rejects.toThrow('Headless flags')
     expect(runRemoteFrontend).not.toHaveBeenCalled()
   })
 

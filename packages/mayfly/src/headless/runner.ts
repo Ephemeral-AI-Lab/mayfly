@@ -119,6 +119,7 @@ export interface HeadlessRunOptions {
   readonly outputFormat?: HeadlessOutputFormat
   readonly permissionMode?: string
   readonly autoApprove?: boolean
+  readonly team?: boolean
   readonly questions?: HeadlessQuestionsMode
   readonly timeoutMs?: number
   /**
@@ -548,6 +549,22 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
       }
     }
 
+    if (options.team === true) {
+      const setTeamEnabled = (client.remote as {
+        readonly agentTeams?: {
+          readonly setEnabled?: (id: SessionId, enabled: boolean, signal?: AbortSignal) => Promise<
+            | { readonly ok: true, readonly value: unknown }
+            | { readonly ok: false, readonly error: { readonly message: string } }
+          >
+        }
+      }).agentTeams?.setEnabled
+      if (typeof setTeamEnabled !== 'function') {
+        throw new Error('Agent Teams is unavailable on this Host')
+      }
+      const teamRes = await setTeamEnabled(sessionId, true, runController.signal)
+      if (!teamRes.ok) throw new Error(teamRes.error.message)
+    }
+
     const effectivePreset = readAgentPreset(binding.session.projections.faceOf('agentPreset').getSnapshot())
       ?? options.preset
       ?? null
@@ -776,7 +793,7 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
         for (const entry of conv.entries) {
           if (!isNewEntry(entry, baselineTurn, baselineIds)) continue
           if (entry.kind === 'tool') {
-            if (entry.name === 'subagent' || entry.name === 'send_message') {
+            if (entry.name === 'subagent' || entry.name === 'subagent_fork' || entry.name === 'send_message') {
               sawSubagentDispatch = true
             }
             if (!emittedCalls.has(entry.callId)) {

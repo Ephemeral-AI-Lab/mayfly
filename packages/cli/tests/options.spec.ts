@@ -36,6 +36,7 @@ describe('unified CLI grammar', () => {
       '--output-format', 'jsonl',
       '--permission-mode', 'accept-edits',
       '--auto-approve',
+      '--team',
       '--questions', 'recommended',
       '--timeout', '60000',
       '--', 'run', 'task',

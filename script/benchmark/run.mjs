@@ -56,6 +56,7 @@ Options:
   --template <id>                           Override E2B sandbox template ID
   --repeats <n>                             Repeat each track N times for Pass@k / variance (default: 1)
   --pricing <file>                          Optional JSON model pricing map for USD cost estimation
+  --team                                    Enable native Agent Teams coordination mode (--team)
   --parallel-tracks                         Run Track A and Track B concurrently when --track=both
   --keep-sandboxes                          Preserve newly created sandboxes after completion
   -h, --help                                Show this help
@@ -111,6 +112,7 @@ export function parseBenchmarkArgs(argv = []) {
   let template
   let repeats = 1
   let pricingFile = process.env.MAYFLY_BENCH_PRICING_FILE || null
+  let team = false
   let parallelTracks = false
   let keepSandboxes = false
 
@@ -127,6 +129,10 @@ export function parseBenchmarkArgs(argv = []) {
     }
     if (arg === '--dry-run') {
       dryRun = true
+      continue
+    }
+    if (arg === '--team') {
+      team = true
       continue
     }
     if (arg === '--parallel-tracks') {
@@ -209,6 +215,7 @@ export function parseBenchmarkArgs(argv = []) {
     template,
     repeats,
     pricingFile,
+    team,
     parallelTracks,
     keepSandboxes,
   }
@@ -492,6 +499,7 @@ export async function main(argv = process.argv.slice(2)) {
             timeoutMs: options.timeoutMs,
             timeoutOverrideMs: options.timeoutOverrideMs,
             keepSandboxes: true,
+            team: options.team,
             pricing,
             repeat: rep,
             secrets,
@@ -506,6 +514,7 @@ export async function main(argv = process.argv.slice(2)) {
             timeoutMs: options.timeoutMs,
             timeoutOverrideMs: options.timeoutOverrideMs,
             keepSandboxes: true,
+            team: options.team,
             pricing,
             repeat: rep,
             secrets,
@@ -561,6 +570,7 @@ export async function main(argv = process.argv.slice(2)) {
         timeoutMs: options.timeoutMs,
         timeoutOverrideMs: options.timeoutOverrideMs,
         keepSandboxes: options.keepSandboxes,
+        team: options.team,
         pricing,
         repeat: rep,
         secrets,
@@ -581,6 +591,7 @@ export async function main(argv = process.argv.slice(2)) {
         timeoutMs: options.timeoutMs,
         timeoutOverrideMs: options.timeoutOverrideMs,
         keepSandboxes: options.keepSandboxes,
+        team: options.team,
         pricing,
         repeat: rep,
         secrets,

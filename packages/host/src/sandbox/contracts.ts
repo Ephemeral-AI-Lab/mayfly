@@ -345,6 +345,7 @@ export interface SandboxPromptState {
   readonly activeSubagentBranches: readonly string[]
   readonly mainMutationCount: number
   readonly spawnedSubagentCount: number
+  readonly teamEnabled?: boolean
 }
 
 /** Controller seam injected into `registerSandboxTransferTools`. */

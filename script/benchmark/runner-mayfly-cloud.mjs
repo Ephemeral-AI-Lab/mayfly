@@ -138,7 +138,7 @@ export function buildScenario4Prompt({ task, basePrompt, mode = 'cloud' }) {
   return lines.join('\n')
 }
 
-export function buildCloudTaskPrompt({ task, basePrompt, activeScenarios }) {
+export function buildCloudTaskPrompt({ task, basePrompt, activeScenarios, team = false }) {
   if (activeScenarios.includes('4')) {
     return buildScenario4Prompt({ task, basePrompt, mode: 'cloud' })
   }
@@ -154,14 +154,21 @@ export function buildCloudTaskPrompt({ task, basePrompt, activeScenarios }) {
       '5. Call `sandbox_export({ branch: "main" })` to export your published changes back to the local Host workspace.',
     ].join('\n')
   }
+  if (team) {
+    return [
+      basePrompt,
+      '',
+      'Cloud Sandbox Workflow (Scenario 1 — Agent Teams + LayerFS CoW):',
+      '- Do NOT call `web_search` or `web_fetch`; work strictly offline from the local workspace.',
+      '- Import the local repository with `sandbox_import` first, coordinate parallel CoW teammates (`subagent` with `cwd` omitted) and integrate their `subagent-*` branches onto your working branch via `branch_merge`, verify the integrated test suite passes inside the cloud sandbox, and export verified changes via `sandbox_export` (from your working branch, or `branch_publish` then `sandbox_export({ branch: "main" })`) before finishing.',
+    ].join('\n')
+  }
   return [
     basePrompt,
     '',
     'Cloud Sandbox Workflow (Scenario 1):',
     '- Do NOT call `web_search` or `web_fetch`; work strictly offline from the local workspace.',
-    '1. Call `sandbox_import` to import the local repository into your cloud sandbox workspace.',
-    '2. Implement the complete solution and run tests inside the cloud sandbox.',
-    '3. When tests pass, call `sandbox_export` (from your working branch, or `branch_publish` then `sandbox_export({ branch: "main" })`) to export your changes back to the local Host workspace.',
+    '- Import the local repository into your cloud sandbox with `sandbox_import` at the start, verify tests pass inside the cloud sandbox, and export verified changes back to the local Host workspace via `sandbox_export` (from your working branch, or `branch_publish` then `sandbox_export({ branch: "main" })`) before finishing.',
   ].join('\n')
 }
 
@@ -1712,6 +1719,7 @@ export async function runMayflyCloudTrack({
   keepSandboxes = false,
   skipGlobalSweep = false,
   ephemeralVerify = false,
+  team = false,
   withInfraLock = fn => fn(),
   secrets: inputSecrets = [],
   pricing = {},
@@ -1984,6 +1992,7 @@ export async function runMayflyCloudTrack({
             task,
             basePrompt: materialized.prompt,
             activeScenarios,
+            team,
           })
           turnResult = await runMayflyHeadless({
             startupUrl: host.startupUrl,
@@ -1991,6 +2000,7 @@ export async function runMayflyCloudTrack({
             preset: 'mayfly-cloud',
             ...(prewarmed.sessionId ? { resumeSessionId: prewarmed.sessionId } : {}),
             autoApprove: true,
+            team,
             timeoutMs: taskTimeoutMs,
             task: prompt,
             secrets: secretsRef.secrets,

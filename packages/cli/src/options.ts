@@ -74,7 +74,7 @@ Usage: mayfly [--profile <name>] [--resume <id>] [--cwd <path>] [options] [task 
 
 The terminal automatically starts its local Host. Quitting detaches only the UI.
 Headless: -p, --print, --headless [--preset <id>] [--output-format text|jsonl]
-          [--permission-mode <preset>] [--auto-approve] [--questions recommended|fail] [--timeout <ms>]
+          [--permission-mode <preset>] [--auto-approve] [--team] [--questions recommended|fail] [--timeout <ms>]
 Server defaults to start. --profile selects an instance (default: mayfly).
 Start/restart: --host <address> --port <0..65535> --print-startup-url
 Logs: --follow (default: last 100 lines)

@@ -4174,6 +4174,24 @@ describe('MayflySandboxService', () => {
     expect(evalSection(subA)).toContain(`Mayfly Cloud CoW subagent worker contract (branch "${subABranch}")`)
     expect(evalContext(subA)).toContain(`isolated CoW branch "${subABranch}"`)
 
+    // Native agentTeams service integration: false, true, and thrown error fallback
+    let teamMode: 'off' | 'on' | 'throw' = 'off'
+    ctx.provide('agentTeams')
+    ctx.set('agentTeams', {
+      isEnabled: (target: Agent) => {
+        expect(target).toBe(mainAgent)
+        if (teamMode === 'throw') throw new Error('UNAUTHORIZED')
+        return teamMode === 'on'
+      },
+    } as never)
+    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW subagent isolation')
+    teamMode = 'on'
+    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW Agent Teams override')
+    expect(evalContext(mainAgent)).toContain('Agent Teams CoW integration reminder:')
+    expect(evalSection(subA)).toContain(`Mayfly Cloud CoW subagent worker contract (branch "${subABranch}")`)
+    teamMode = 'throw'
+    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW subagent isolation')
+
     // branch_merge conflict synthesizes inline unified diff comparing target (work) -> source (subABranch)
     const conflictOut = await registeredTools.get('branch_merge')!.execute(
       { source: subABranch, target: 'work' },

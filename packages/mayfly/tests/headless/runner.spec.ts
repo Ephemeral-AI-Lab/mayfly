@@ -49,6 +49,8 @@ interface MockHarnessOptions {
   readonly presets?: ReadonlyArray<{ readonly id: string; readonly isDefault: boolean; readonly broken?: string }>
   readonly presetsListOk?: boolean
   readonly presetSelectOk?: boolean
+  readonly hasAgentTeams?: boolean
+  readonly teamSetOk?: boolean
   readonly permissionResult?: { readonly ok: true; readonly value: { readonly result: { readonly kind: 'success' | 'error'; readonly text?: string } } | undefined } | { readonly ok: false; readonly error: { readonly message: string } }
   readonly promptResult?: { readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false; readonly error: { readonly message: string } }
   readonly promptReject?: Error
@@ -196,6 +198,9 @@ function createMockHarness(config: MockHarnessOptions = {}) {
   const presetsSelect = vi.fn(async () => config.presetSelectOk === false
     ? { ok: false as const, error: { code: 'agent-preset/locked', message: 'preset is locked' } }
     : { ok: true as const, value: 'mayfly-cloud' })
+  const agentTeamsSetEnabled = vi.fn(async () => config.teamSetOk === false
+    ? { ok: false as const, error: { code: 'agent-team/err', message: 'team enable failed' } }
+    : { ok: true as const, value: true })
   const commandsExecute = vi.fn(async () => config.permissionResult ?? {
     ok: true as const,
     value: { result: { kind: 'success' as const, text: 'applied' } },
@@ -236,6 +241,7 @@ function createMockHarness(config: MockHarnessOptions = {}) {
         return () => { remoteListeners.delete(event) }
       }),
       agentPresets: { list: presetsList, select: presetsSelect },
+      ...(config.hasAgentTeams === false ? {} : { agentTeams: { setEnabled: agentTeamsSetEnabled } }),
       commands: { execute: commandsExecute },
       userQuestions: { answer: userQuestionsAnswer },
       mayflyHost: { capabilities, sandboxStatus, subagentTree },
@@ -289,6 +295,7 @@ function createMockHarness(config: MockHarnessOptions = {}) {
     cancel,
     presetsList,
     presetsSelect,
+    agentTeamsSetEnabled,
     commandsExecute,
     userQuestionsAnswer,
     capabilities,
@@ -1272,5 +1279,49 @@ describe('headless runner', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('enables Agent Teams when team: true is passed, rejects missing/failed RPCs, and tracks subagent_fork dispatch', async () => {
+    const hOk = createMockHarness({
+      subagents: [{ kind: 'child', id: SessionId('fork-1'), parentId: SessionId('sess-1'), depth: 1, label: 'worker', mode: 'one-shot', activity: 'inactive', hasChildren: false }],
+    })
+    hOk.prompt.mockImplementation(async () => {
+      hOk.sessionSnap.set({ ...hOk.sessionSnap.getSnapshot(), running: true })
+      hOk.convProj.set({
+        entries: [
+          {
+            kind: 'tool',
+            id: 'tf1',
+            seq: 1,
+            updatedSeq: 2,
+            turn: 1,
+            step: 1,
+            callId: 'call-fork-1',
+            name: 'subagent_fork',
+            arguments: '{}',
+            startedAt: 1,
+            channel: 'transcript',
+            result: { content: [], text: 'forked', isError: false, endedAt: 2 },
+          },
+          { kind: 'assistant', id: 'af1', seq: 3, updatedSeq: 3, turn: 1, step: 2, text: 'Team finished', streaming: false },
+        ],
+        streaming: false,
+        settledSteps: ['1:1', '1:2'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 3, outcome: 'completed' }],
+      })
+      hOk.sessionSnap.set({ ...hOk.sessionSnap.getSnapshot(), running: false })
+      return { ok: true as const, value: { accepted: true as const } }
+    })
+
+    const okRes = await runWith(hOk, { team: true }).promise
+    expect(hOk.agentTeamsSetEnabled).toHaveBeenCalledWith(hOk.sid, true, expect.any(AbortSignal))
+    expect(okRes.text).toBe('Team finished')
+    expect(okRes.subagents).toHaveLength(1)
+
+    const hNoTeam = createMockHarness({ hasAgentTeams: false })
+    await expect(runWith(hNoTeam, { team: true }).promise).rejects.toThrow('Agent Teams is unavailable on this Host')
+
+    const hTeamErr = createMockHarness({ teamSetOk: false })
+    await expect(runWith(hTeamErr, { team: true }).promise).rejects.toThrow('team enable failed')
   })
 })

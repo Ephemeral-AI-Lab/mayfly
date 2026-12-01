@@ -3477,6 +3477,18 @@ export class MayflySandboxService extends Service {
           .listBindings()
           .map(sub => sub.branchName)
           .sort((a, b) => a.localeCompare(b))
+        let teamEnabled = false
+        if (binding.isMainAgent) {
+          const ctx = this.ownerCtx
+          const agentTeams = ctx.get('agentTeams') as { isEnabled?: (target: Agent) => boolean } | undefined
+          if (typeof agentTeams?.isEnabled === 'function') {
+            try {
+              teamEnabled = agentTeams.isEnabled(agent) === true
+            } catch {
+              teamEnabled = false
+            }
+          }
+        }
         return {
           binding,
           currentBranch: entry.currentBranch,
@@ -3484,6 +3496,7 @@ export class MayflySandboxService extends Service {
           activeSubagentBranches,
           mainMutationCount: entry.mainMutationCount,
           spawnedSubagentCount: entry.spawnedSubagentBranches.size,
+          teamEnabled,
         }
       },
       branchList: async (binding, includeCommits, signal) => {

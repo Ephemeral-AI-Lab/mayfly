@@ -57,6 +57,7 @@ const MAYFLY_PROJECTIONS = new Set([
 const HOST_SERVICES = new Set([
   'agentDefaultModel',
   'agentPresets',
+  'agentTeams',
   'agents',
   'appExit',
   'approval',

@@ -591,7 +591,7 @@ describe('registerSandboxBranchTools', () => {
 
     // Main Agent pre-edit state: static section + dynamic context with pre-edit topology gate
     const mainSectionBefore = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })
-    expect(mainSectionBefore).toContain('supersedes the generic shared-directory overwrite warning above')
+    expect(mainSectionBefore).toContain('supersedes any generic shared-directory overwrite or disjoint-scope warnings above')
     expect(mainSectionBefore).toContain('Parallel CoW subagents')
     expect(mainSectionBefore).toContain('branch_publish')
 
@@ -623,10 +623,36 @@ describe('registerSandboxBranchTools', () => {
     }
     expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })).not.toContain('Pre-edit topology check:')
 
-    // Child Subagent gets focused CoW worker contract (zero artificial timeout)
+    // Agent Teams Lead mode (`teamEnabled: true`): overrides shared-filesystem TEAM_POLICY and guides parallel CoW + branch_merge
+    mainState = {
+      ...mainState,
+      mainMutationCount: 0,
+      spawnedSubagentCount: 0,
+      teamEnabled: true,
+    }
+    const teamSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })
+    expect(teamSection).toContain('Mayfly Cloud LayerFS CoW Agent Teams override')
+    expect(teamSection).toContain('Overlapping write scopes ARE safe')
+    const teamCtxPreSpawn = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
+    expect(teamCtxPreSpawn).toContain('Agent Teams CoW workflow (0 teammates spawned yet):')
+    expect(teamCtxPreSpawn).toContain('launch ALL `subagent` calls together in ONE response')
+
+    mainState = {
+      ...mainState,
+      activeSubagentBranches: ['subagent-feat-1', 'subagent-feat-2'],
+      spawnedSubagentCount: 2,
+      teamEnabled: true,
+    }
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })).toBe(teamSection)
+    const teamCtxPostSpawn = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
+    expect(teamCtxPostSpawn).toContain('Agent Teams CoW integration reminder:')
+    expect(teamCtxPostSpawn).toContain('branch_merge')
+
+    // Child Subagent gets focused CoW worker contract (zero artificial timeout + branch summary prefix)
     const subSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })
     expect(subSection).toContain('Mayfly Cloud CoW subagent worker contract (branch "subagent-worker-1")')
-    expect(subSection).toContain('Delete any temporary debug, scratch, or reproduction files')
+    expect(subSection).toContain('LayerFS branch: "subagent-worker-1"')
+    expect(subSection).toContain('delete any temporary debug, scratch, or reproduction files')
     const subCtx = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: subAgent })
     expect(subCtx).toContain('LayerFS worker context: isolated CoW branch "subagent-worker-1"')
 

@@ -21,6 +21,7 @@ Options:
   --output-format <text|jsonl>  Headless output format (default: text)
   --permission-mode <preset>    Apply a native permission preset before prompting in headless mode
   --auto-approve                Automatically approve tool approval requests in headless mode
+  --team                        Enable Agent Teams multi-agent mode for the headless session
   --questions <mode>            Handle ask_user_question in headless mode: recommended or fail (default: fail)
   --timeout <ms>                Positive integer turn timeout in milliseconds (default: 300000)
   -V, --version                 Print the Mayfly version
@@ -47,6 +48,7 @@ interface CliOptions {
   readonly outputFormat?: HeadlessOutputFormat
   readonly permissionMode?: string
   readonly autoApprove?: boolean
+  readonly team?: boolean
   readonly questions?: HeadlessQuestionsMode
   readonly timeoutMs?: number
 }
@@ -83,6 +85,7 @@ function parseArgv(argv: readonly string[]): CliOptions {
   let outputFormat: HeadlessOutputFormat | undefined
   let permissionMode: string | undefined
   let autoApprove = false
+  let team = false
   let questions: HeadlessQuestionsMode | undefined
   let timeoutMs: number | undefined
   const task: string[] = []
@@ -105,6 +108,10 @@ function parseArgv(argv: readonly string[]): CliOptions {
     }
     if (argument === '--auto-approve') {
       autoApprove = true
+      continue
+    }
+    if (argument === '--team') {
+      team = true
       continue
     }
     if (argument === '--host' || argument.startsWith('--host=')) {
@@ -180,6 +187,7 @@ function parseArgv(argv: readonly string[]): CliOptions {
     ...(outputFormat === undefined ? {} : { outputFormat }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(autoApprove ? { autoApprove } : {}),
+    ...(team ? { team } : {}),
     ...(questions === undefined ? {} : { questions }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   }
@@ -293,9 +301,9 @@ export async function main(argv = process.argv.slice(2), { localStartupUrl, plug
     return
   }
   if (options.headless !== true && (options.preset !== undefined || options.outputFormat !== undefined
-    || options.permissionMode !== undefined || options.autoApprove === true
+    || options.permissionMode !== undefined || options.autoApprove === true || options.team === true
     || options.questions !== undefined || options.timeoutMs !== undefined)) {
-    throw new Error('Headless flags (--preset, --output-format, --permission-mode, --auto-approve, --questions, --timeout) require --headless, -p, or --print')
+    throw new Error('Headless flags (--preset, --output-format, --permission-mode, --auto-approve, --team, --questions, --timeout) require --headless, -p, or --print')
   }
   const sessionId = options.sessionId ?? process.env.MAYFLY_SESSION_ID
   const cwd = options.cwd ?? process.env.MAYFLY_CWD
@@ -328,6 +336,7 @@ export async function main(argv = process.argv.slice(2), { localStartupUrl, plug
     ...(options.outputFormat === undefined ? {} : { outputFormat: options.outputFormat }),
     ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
     ...(options.autoApprove === true ? { autoApprove: true } : {}),
+    ...(options.team === true ? { team: true } : {}),
     ...(options.questions === undefined ? {} : { questions: options.questions }),
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     ...(stdout === undefined ? {} : { stdout }),
