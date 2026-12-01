@@ -635,6 +635,7 @@ export interface MayflySandboxStatus {
   readonly hostRoot?: string | null | undefined
   readonly workspaceConfigPath?: string | null | undefined
   readonly workspaceConfig?: MayflySandboxWorkspaceConfig | null | undefined
+  readonly swarmEnabled?: boolean | undefined
 }
 
 /** Explicit lifecycle and Import/Export actions supported by `mayflyHost.sandboxAction`. */
@@ -649,6 +650,7 @@ export type MayflySandboxActionKind =
   | 'rebuild'
   | 'destroy'
   | 'save-config'
+  | 'configure-swarm'
 
 /** Session-scoped request to invoke one explicit cloud sandbox action. */
 export interface MayflySandboxActionRequest extends MayflyHostSessionRequest {
@@ -663,6 +665,8 @@ export interface MayflySandboxActionRequest extends MayflyHostSessionRequest {
   readonly targetDir?: string | undefined
   readonly includeIgnored?: boolean | undefined
   readonly extraExcludes?: readonly string[] | undefined
+  readonly swarmEnabled?: boolean | undefined
+  readonly swarmTitle?: string | undefined
 }
 
 /** Client-safe result returned by `mayflyHost.sandboxAction`. */

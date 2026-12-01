@@ -52,6 +52,10 @@ const SUBAGENT_TOOLS = new Set([
   'team_task_list',
   'team_task_get',
   'team_task_update',
+  'swarm',
+  'post_message',
+  'read_board',
+  'swarm_wait',
 ])
 
 const BRANCH_TOOL_RE = /^branch_/u

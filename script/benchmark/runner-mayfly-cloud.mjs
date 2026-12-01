@@ -138,7 +138,7 @@ export function buildScenario4Prompt({ task, basePrompt, mode = 'cloud' }) {
   return lines.join('\n')
 }
 
-export function buildCloudTaskPrompt({ task, basePrompt, activeScenarios, team = false }) {
+export function buildCloudTaskPrompt({ task, basePrompt, activeScenarios, team = false, swarm = false }) {
   if (activeScenarios.includes('4')) {
     return buildScenario4Prompt({ task, basePrompt, mode: 'cloud' })
   }
@@ -152,6 +152,15 @@ export function buildCloudTaskPrompt({ task, basePrompt, activeScenarios, team =
       '3. Implement the complete solution and verify tests pass inside the cloud sandbox.',
       '4. Call `branch_publish` to publish your working branch to `main`.',
       '5. Call `sandbox_export({ branch: "main" })` to export your published changes back to the local Host workspace.',
+    ].join('\n')
+  }
+  if (swarm) {
+    return [
+      basePrompt,
+      '',
+      'Cloud Sandbox Workflow (Scenario 1 — Swarm Mode + LayerFS CoW):',
+      '- Do NOT call `web_search` or `web_fetch`; work strictly offline from the local workspace.',
+      '- Import the local repository with `sandbox_import` first, coordinate parallel Swarm workers (`swarm({ action: "add", ... })` + `post_message` / `read_board` / `swarm_wait`) and integrate their `subagent-*` LayerFS CoW branches onto your working branch via `branch_merge`, verify the integrated test suite passes inside the cloud sandbox, and export verified changes via `sandbox_export` (from your working branch, or `branch_publish` then `sandbox_export({ branch: "main" })`) before finishing.',
     ].join('\n')
   }
   if (team) {
@@ -1720,6 +1729,7 @@ export async function runMayflyCloudTrack({
   skipGlobalSweep = false,
   ephemeralVerify = false,
   team = false,
+  swarm = false,
   withInfraLock = fn => fn(),
   secrets: inputSecrets = [],
   pricing = {},
@@ -1993,6 +2003,7 @@ export async function runMayflyCloudTrack({
             basePrompt: materialized.prompt,
             activeScenarios,
             team,
+            swarm,
           })
           turnResult = await runMayflyHeadless({
             startupUrl: host.startupUrl,
@@ -2001,6 +2012,7 @@ export async function runMayflyCloudTrack({
             ...(prewarmed.sessionId ? { resumeSessionId: prewarmed.sessionId } : {}),
             autoApprove: true,
             team,
+            swarm,
             timeoutMs: taskTimeoutMs,
             task: prompt,
             secrets: secretsRef.secrets,

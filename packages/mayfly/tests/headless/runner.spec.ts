@@ -52,6 +52,8 @@ interface MockHarnessOptions {
   readonly presetSelectOk?: boolean
   readonly hasAgentTeams?: boolean
   readonly teamSetOk?: boolean
+  readonly hasSandboxAction?: boolean
+  readonly sandboxActionOk?: boolean
   readonly permissionResult?: { readonly ok: true; readonly value: { readonly result: { readonly kind: 'success' | 'error'; readonly text?: string } } | undefined } | { readonly ok: false; readonly error: { readonly message: string } }
   readonly promptResult?: { readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false; readonly error: { readonly message: string } }
   readonly promptReject?: Error
@@ -220,6 +222,13 @@ function createMockHarness(config: MockHarnessOptions = {}) {
     sandboxPollCount += 1
     return { ok: true as const, value: sandboxStatusValue }
   })
+  const sandboxAction = vi.fn(async (_input?: unknown, _signal?: AbortSignal) => {
+    if (config.sandboxActionOk === false) {
+      return { ok: false as const, error: { code: 'mayflyHost/sandbox-unavailable', message: 'swarm configure failed' } }
+    }
+    sandboxStatusValue = { ...sandboxStatusValue, swarmEnabled: true }
+    return { ok: true as const, value: { action: 'configure-swarm' as const, status: sandboxStatusValue, message: 'enabled' } }
+  })
   const subagentTree = vi.fn(async (_input?: unknown, _signal?: AbortSignal) => config.subagentTreeOk === false
     ? { ok: false as const, error: { code: 'subagent/err', message: 'tree failed' } }
     : { ok: true as const, value: config.subagents ?? [] })
@@ -245,7 +254,12 @@ function createMockHarness(config: MockHarnessOptions = {}) {
       ...(config.hasAgentTeams === false ? {} : { agentTeams: { setEnabled: agentTeamsSetEnabled } }),
       commands: { execute: commandsExecute },
       userQuestions: { answer: userQuestionsAnswer },
-      mayflyHost: { capabilities, sandboxStatus, subagentTree },
+      mayflyHost: {
+        capabilities,
+        sandboxStatus,
+        ...(config.hasSandboxAction === false ? {} : { sandboxAction }),
+        subagentTree,
+      },
     },
     detach,
   } as unknown as HostClient
@@ -1443,5 +1457,51 @@ describe('headless runner', () => {
 
     const hTeamErr = createMockHarness({ teamSetOk: false })
     await expect(runWith(hTeamErr, { team: true }).promise).rejects.toThrow('team enable failed')
+
+    // Rejects combining --team and --swarm
+    const hBoth = createMockHarness()
+    await expect(runWith(hBoth, { team: true, swarm: true }).promise).rejects.toThrow('--team and --swarm cannot be combined')
+
+    // Enables Cloud Swarm Mode when swarm: true is passed and tracks swarm tool dispatch
+    const hSwarm = createMockHarness({
+      subagents: [{ kind: 'child', id: SessionId('swarm-w1'), parentId: SessionId('sess-1'), depth: 1, label: 'swarm:w1', mode: 'continuable', activity: 'inactive', hasChildren: false }],
+    })
+    hSwarm.prompt.mockImplementation(async () => {
+      hSwarm.sessionSnap.set({ ...hSwarm.sessionSnap.getSnapshot(), running: true })
+      hSwarm.convProj.set({
+        entries: [
+          {
+            kind: 'tool',
+            id: 'tsw1',
+            seq: 1,
+            updatedSeq: 2,
+            turn: 1,
+            step: 1,
+            callId: 'call-swarm-1',
+            name: 'swarm',
+            arguments: '{"action":"add"}',
+            startedAt: 1,
+            channel: 'transcript',
+            result: { content: [], text: 'added', isError: false, endedAt: 2 },
+          },
+          { kind: 'assistant', id: 'asw1', seq: 3, updatedSeq: 3, turn: 1, step: 2, text: 'Swarm finished', streaming: false },
+        ],
+        streaming: false,
+        settledSteps: ['1:1', '1:2'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 3, outcome: 'completed' }],
+      })
+      hSwarm.sessionSnap.set({ ...hSwarm.sessionSnap.getSnapshot(), running: false })
+      return { ok: true as const, value: { accepted: true as const } }
+    })
+    const swarmRes = await runWith(hSwarm, { swarm: true }).promise
+    expect(swarmRes.text).toBe('Swarm finished')
+    expect(swarmRes.sandboxStatus?.swarmEnabled).toBe(true)
+    expect(swarmRes.subagents).toHaveLength(1)
+
+    const hNoSwarmRpc = createMockHarness({ hasSandboxAction: false })
+    await expect(runWith(hNoSwarmRpc, { swarm: true }).promise).rejects.toThrow('Cloud Swarm Mode is unavailable on this Host')
+
+    const hSwarmErr = createMockHarness({ sandboxActionOk: false })
+    await expect(runWith(hSwarmErr, { swarm: true }).promise).rejects.toThrow('swarm configure failed')
   })
 })

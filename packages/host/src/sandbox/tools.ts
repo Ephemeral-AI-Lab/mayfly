@@ -577,6 +577,29 @@ const TEAM_LEAD_COW_POLICY_SECTION = [
   '- Mandatory Team Lead integration: After launching 2-4 parallel `subagent` teammates in one response and waiting via `wait_agent` until all teammates finish (`list_agents` shows no `running` descendants), their changes remain on their `subagent-*` branches until you merge them. Inspect with `branch_list` / `branch_diff` and integrate every accepted teammate branch onto your working branch via `branch_merge` (if `status: "conflict"`, read the inline conflict `patch` / `branch_diff` and combine all teammates\' logic on your branch so zero work is lost), remove scratch files, run full verification tests, and export via `sandbox_export` when Host files are expected.',
 ].join('\n')
 
+const SWARM_COORDINATOR_COW_POLICY_SECTION = [
+  'Mayfly Cloud LayerFS CoW Swarm Mode (you are `@coordinator` on the shared message board; supersedes `subagent`/`subagent_fork` delegation instructions):',
+  '- Shared board + CoW isolation: Use `swarm`, `post_message`, `read_board`, and `swarm_wait` to coordinate peer workers. `swarm({ action: "add", name: "<role>", brief: "..." })` defaults to `workspace: "share"`, automatically giving each worker an isolated LayerFS Copy-on-Write branch (`subagent-<name>-*`) so concurrent edits, builds, and tests NEVER collide — even when multiple workers edit overlapping files! Pass `workspace: "inherit"` only for read-only researchers/verifiers inspecting your live workspace.',
+  '- Peer coordination & zero-token waiting: Workers read and post directly on the shared board (`@all`, `@<peer>`, `@coordinator`) to share interface contracts and progress without routing every message through you. After spawning workers (launch 2-4 independent `swarm({ action: "add" })` calls in one response, or pass `tasks: [...]` for sharded slices), call `swarm_wait({ since: headSeq })` using the latest `headSeq` to sleep at zero token cost until `@coordinator` is mentioned or all workers settle (`woke: "quiescent"`). To request follow-up fixes from a `waiting` worker on its existing CoW branch, post `@<worker> ...` via `post_message` and `swarm_wait` — never `kill` and re-`add` just to continue work.',
+  '- Mandatory Coordinator integration: Edits made by `"share"`/`"branch"` workers remain on their `subagent-*` branches until merged! Check `swarm({ action: "status" })` and `branch_diff`, merge every accepted worker branch onto your working branch via `branch_merge` (if `status: "conflict"`, reconcile both workers\' changes cleanly on your branch using the inline conflict `patch` and `branch_diff`), delete temporary scratch files, run full integration verification inside the cloud sandbox, and call `sandbox_export` when Host files are expected.',
+].join('\n')
+
+function formatSwarmWorkerPolicySection(
+  memberName: string,
+  branchName: string,
+  workspace: 'share' | 'branch' | 'inherit',
+): string {
+  const workspaceLine = workspace === 'inherit'
+    ? `- Workspace mode "inherit" (branch "${branchName}"): you share your creator's mounted LayerFS workspace for read-only inspection/verification; avoid conflicting writes while peers work.`
+    : `- Workspace mode "${workspace}" (isolated CoW branch "${branchName}"): your edits and builds stay isolated on "${branchName}" until \`@coordinator\` runs \`branch_merge\`, and sibling workers' file edits NEVER appear on your disk during your turn (never run \`bash\` \`sleep\` loops waiting for sibling files).`
+  return [
+    `Mayfly Cloud CoW Swarm worker contract (you are \`@${memberName}\`):`,
+    workspaceLine,
+    `- Shared message board (\`post_message\`, \`read_board\`, \`swarm_wait\`): Post concise interface contracts, root-cause findings, or completion status via \`post_message\`. Always mention \`@coordinator\` when reporting completion (include \`LayerFS branch: "${branchName}"\`, changed files, and targeted test results), and mention \`@<peer>\` or \`@all\` when coordinating shared interfaces with peers.`,
+    '- Fast verification & clean finish: Implement your assigned scope directly, run fast targeted checks (<30s) rather than slow full-repo suites unless requested, await any background job via `job_output({ wait: true, timeout_ms })`, delete temporary debug/scratch files before finishing, and call `swarm_wait({ since })` ONLY when genuinely blocked on another member\'s board reply — otherwise end your turn right after your completion `post_message`.',
+  ].join('\n')
+}
+
 function formatSubagentWorkerPolicySection(branchName: string): string {
   return [
     `Mayfly Cloud CoW subagent worker contract (branch "${branchName}"):`,
@@ -610,6 +633,11 @@ export function registerSandboxPromptContributions(
     text: assembleCtx => {
       const state = resolveState(assembleCtx)
       if (state === undefined) return ''
+      if (state.swarm?.enabled === true) {
+        return state.swarm.role === 'coordinator'
+          ? SWARM_COORDINATOR_COW_POLICY_SECTION
+          : formatSwarmWorkerPolicySection(state.swarm.memberName, state.binding.branchName, state.swarm.workspace)
+      }
       if (!state.binding.isMainAgent) {
         return formatSubagentWorkerPolicySection(state.binding.branchName)
       }
@@ -627,12 +655,29 @@ export function registerSandboxPromptContributions(
     text: assembleCtx => {
       const state = resolveState(assembleCtx)
       if (state === undefined) return ''
+      if (state.swarm?.enabled === true && state.swarm.role === 'worker') {
+        return `Swarm worker context: member="@${state.swarm.memberName}", workspace="${state.swarm.workspace}", branch="${state.binding.branchName}", boardHeadSeq=${String(state.swarm.headSeq)}. Post findings/contracts/completion on the board via post_message (mentioning @coordinator and any relevant @<peer>), delete temporary scratch files before finishing, and finish your turn promptly once verified.`
+      }
       if (!state.binding.isMainAgent) {
         return `LayerFS worker context: isolated CoW branch "${state.binding.branchName}" (sibling edits never appear here — never wait/sleep for other teammates' files). Start your final answer with LayerFS branch: "${state.binding.branchName}", keep edits within your assigned scope, remove temporary scratch files before finishing, and finish your turn promptly after targeted verification.`
       }
       const activeList = state.activeSubagentBranches.length === 0
         ? 'none'
         : state.activeSubagentBranches.join(', ')
+      if (state.swarm?.enabled === true) {
+        const titlePart = state.swarm.title === null ? '' : `, title=${JSON.stringify(state.swarm.title)}`
+        const swarmStatus = `LayerFS Swarm state: role="@coordinator"${titlePart}, currentBranch="${state.currentBranch}", publishedMainLayer=${state.publishedLayer ?? 'none'}, workers=${String(state.swarm.workerCount)}, boardHeadSeq=${String(state.swarm.headSeq)}, activeWorkerBranches=[${activeList}].`
+        if (state.swarm.workerCount === 0) {
+          return [
+            swarmStatus,
+            `Swarm CoW workflow (0 workers spawned yet): (1) call \`sandbox_import\` first if local Host workspace files are needed, inspect key files/tests, and write any shared interface stubs on "${state.currentBranch}" before spawning; (2) decompose the task into 2-4 parallel workers and spawn them together via \`swarm({ action: "add", name: "<role>", brief: "..." })\` (or \`tasks: [...]\` for sharded slices; \`workspace\` defaults to \`"share"\` isolated CoW branches, so overlapping files are safe); (3) call \`swarm_wait({ since: headSeq })\` to sleep at zero token cost until workers report or settle; (4) merge every accepted worker \`subagent-*\` branch onto "${state.currentBranch}" via \`branch_merge\` (reconciling any inline conflict \`patch\`), remove scratch files, run full verification tests, and call \`sandbox_export\` when Host files are expected.`,
+          ].join('\n')
+        }
+        return [
+          swarmStatus,
+          `Swarm CoW integration reminder: worker edits on \`"share"\`/\`"branch"\` stay on isolated \`subagent-*\` branches until merged onto "${state.currentBranch}". Coordinate via \`post_message\` + \`swarm_wait({ since: ${String(state.swarm.headSeq)} })\`, inspect \`swarm({ action: "status" })\` / \`branch_diff\`, merge accepted worker branches via \`branch_merge\`, delete scratch files, run full integration verification, and \`sandbox_export\` if needed.`,
+        ].join('\n')
+      }
       const teamSuffix = state.teamEnabled === true ? ', agentTeams=enabled' : ''
       const statusLine = `LayerFS sandbox state: currentBranch="${state.currentBranch}", publishedMainLayer=${state.publishedLayer ?? 'none'}, activeSubagentBranches=[${activeList}]${teamSuffix}.`
       if (state.teamEnabled === true) {

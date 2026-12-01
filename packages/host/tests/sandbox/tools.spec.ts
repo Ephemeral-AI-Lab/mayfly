@@ -649,6 +649,72 @@ describe('registerSandboxBranchTools', () => {
     expect(teamCtxPostSpawn).toContain('Agent Teams CoW integration reminder:')
     expect(teamCtxPostSpawn).toContain('branch_merge')
 
+    // Swarm Coordinator mode (`swarm.enabled: true, role: 'coordinator'`)
+    mainState = {
+      ...mainState,
+      activeSubagentBranches: [],
+      spawnedSubagentCount: 0,
+      teamEnabled: false,
+      swarm: {
+        enabled: true,
+        role: 'coordinator',
+        memberName: 'coordinator',
+        workspace: 'inherit',
+        title: 'Bench Swarm',
+        headSeq: 0,
+        workerCount: 0,
+      },
+    }
+    const swarmCoordSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })
+    expect(swarmCoordSection).toContain('Mayfly Cloud LayerFS CoW Swarm Mode')
+    expect(swarmCoordSection).toContain('shared message board')
+    const swarmCoordPre = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
+    expect(swarmCoordPre).toContain('Swarm CoW workflow (0 workers spawned yet):')
+    expect(swarmCoordPre).toContain('title="Bench Swarm"')
+
+    mainState = {
+      ...mainState,
+      activeSubagentBranches: ['subagent-solver-1'],
+      swarm: {
+        enabled: true,
+        role: 'coordinator',
+        memberName: 'coordinator',
+        workspace: 'inherit',
+        title: null,
+        headSeq: 4,
+        workerCount: 2,
+      },
+    }
+    const swarmCoordPost = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
+    expect(swarmCoordPost).toContain('Swarm CoW integration reminder:')
+    expect(swarmCoordPost).toContain('boardHeadSeq=4')
+
+    // Swarm Worker (`share` vs `inherit`)
+    let subSwarmState: SandboxPromptState | undefined = {
+      ...subState,
+      swarm: {
+        enabled: true,
+        role: 'worker',
+        memberName: 'solver-1',
+        workspace: 'share',
+        title: null,
+        headSeq: 3,
+        workerCount: 1,
+      },
+    }
+    const origResolve = controller.resolvePromptState!
+    controller.resolvePromptState = a => (a === subAgent && subSwarmState !== undefined ? subSwarmState : origResolve(a))
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })).toContain('you are `@solver-1`')
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })).toContain('isolated CoW branch "subagent-worker-1"')
+    expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: subAgent })).toContain('member="@solver-1", workspace="share"')
+
+    subSwarmState = {
+      ...subSwarmState,
+      swarm: { ...subSwarmState.swarm!, workspace: 'inherit' },
+    }
+    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })).toContain('Workspace mode "inherit"')
+    subSwarmState = undefined
+
     // Child Subagent gets focused CoW worker contract (zero artificial timeout + branch summary prefix + anti-deadlock rules)
     const subSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })
     expect(subSection).toContain('Mayfly Cloud CoW subagent worker contract (branch "subagent-worker-1")')

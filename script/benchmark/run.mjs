@@ -57,6 +57,7 @@ Options:
   --repeats <n>                             Repeat each track N times for Pass@k / variance (default: 1)
   --pricing <file>                          Optional JSON model pricing map for USD cost estimation
   --team                                    Enable native Agent Teams coordination mode (--team)
+  --swarm                                   Enable Cloud Swarm shared-board coordination mode (--swarm)
   --parallel-tracks                         Run Track A and Track B concurrently when --track=both
   --keep-sandboxes                          Preserve newly created sandboxes after completion
   -h, --help                                Show this help
@@ -113,6 +114,7 @@ export function parseBenchmarkArgs(argv = []) {
   let repeats = 1
   let pricingFile = process.env.MAYFLY_BENCH_PRICING_FILE || null
   let team = false
+  let swarm = false
   let parallelTracks = false
   let keepSandboxes = false
 
@@ -133,6 +135,10 @@ export function parseBenchmarkArgs(argv = []) {
     }
     if (arg === '--team') {
       team = true
+      continue
+    }
+    if (arg === '--swarm') {
+      swarm = true
       continue
     }
     if (arg === '--parallel-tracks') {
@@ -198,6 +204,10 @@ export function parseBenchmarkArgs(argv = []) {
     }
   }
 
+  if (team && swarm) {
+    throw new Error('--team and --swarm cannot be combined')
+  }
+
   return {
     help,
     track,
@@ -216,6 +226,7 @@ export function parseBenchmarkArgs(argv = []) {
     repeats,
     pricingFile,
     team,
+    swarm,
     parallelTracks,
     keepSandboxes,
   }
@@ -515,6 +526,7 @@ export async function main(argv = process.argv.slice(2)) {
             timeoutOverrideMs: options.timeoutOverrideMs,
             keepSandboxes: true,
             team: options.team,
+            swarm: options.swarm,
             pricing,
             repeat: rep,
             secrets,
@@ -592,6 +604,7 @@ export async function main(argv = process.argv.slice(2)) {
         timeoutOverrideMs: options.timeoutOverrideMs,
         keepSandboxes: options.keepSandboxes,
         team: options.team,
+        swarm: options.swarm,
         pricing,
         repeat: rep,
         secrets,

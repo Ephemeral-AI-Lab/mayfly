@@ -130,6 +130,7 @@ describe('remote-bin environment entry', () => {
     await main([
       '-p',
       '--preset=mayfly-cloud',
+      '--swarm',
       '--output-format=text',
       '--permission-mode=default',
       '--questions=fail',
@@ -140,6 +141,7 @@ describe('remote-bin environment entry', () => {
       startupUrl: startupUrl(),
       task: 'inline',
       preset: 'mayfly-cloud',
+      swarm: true,
       outputFormat: 'text',
       permissionMode: 'default',
       questions: 'fail',
@@ -161,6 +163,8 @@ describe('remote-bin environment entry', () => {
     await expect(main(['--print'], { stdin: ttyStdin })).rejects.toThrow('Headless mode requires a task')
     await expect(main(['--preset', 'mayfly-cloud', 'hi'])).rejects.toThrow('Headless flags')
     await expect(main(['--team', 'hi'])).rejects.toThrow('Headless flags')
+    await expect(main(['--swarm', 'hi'])).rejects.toThrow('Headless flags')
+    await expect(main(['--headless', '--team', '--swarm', 'hi'])).rejects.toThrow('--team and --swarm cannot be combined')
     expect(runRemoteFrontend).not.toHaveBeenCalled()
   })
 

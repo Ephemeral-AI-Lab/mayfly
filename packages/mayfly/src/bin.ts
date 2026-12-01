@@ -22,6 +22,7 @@ Options:
   --permission-mode <preset>    Apply a native permission preset before prompting in headless mode
   --auto-approve                Automatically approve tool approval requests in headless mode
   --team                        Enable Agent Teams multi-agent mode for the headless session
+  --swarm                       Enable Cloud Swarm shared-board multi-agent mode for the headless session
   --questions <mode>            Handle ask_user_question in headless mode: recommended or fail (default: fail)
   --timeout <ms>                Positive integer turn timeout in milliseconds (default: 300000)
   -V, --version                 Print the Mayfly version
@@ -49,6 +50,7 @@ interface CliOptions {
   readonly permissionMode?: string
   readonly autoApprove?: boolean
   readonly team?: boolean
+  readonly swarm?: boolean
   readonly questions?: HeadlessQuestionsMode
   readonly timeoutMs?: number
 }
@@ -86,6 +88,7 @@ function parseArgv(argv: readonly string[]): CliOptions {
   let permissionMode: string | undefined
   let autoApprove = false
   let team = false
+  let swarm = false
   let questions: HeadlessQuestionsMode | undefined
   let timeoutMs: number | undefined
   const task: string[] = []
@@ -112,6 +115,10 @@ function parseArgv(argv: readonly string[]): CliOptions {
     }
     if (argument === '--team') {
       team = true
+      continue
+    }
+    if (argument === '--swarm') {
+      swarm = true
       continue
     }
     if (argument === '--host' || argument.startsWith('--host=')) {
@@ -176,6 +183,9 @@ function parseArgv(argv: readonly string[]): CliOptions {
     if (argument.startsWith('-')) throw new Error('Unknown option; run mayfly --help')
     task.push(argument)
   }
+  if (team && swarm) {
+    throw new Error('--team and --swarm cannot be combined')
+  }
   return {
     action: 'run',
     ...(host === undefined ? {} : { host }),
@@ -188,6 +198,7 @@ function parseArgv(argv: readonly string[]): CliOptions {
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(autoApprove ? { autoApprove } : {}),
     ...(team ? { team } : {}),
+    ...(swarm ? { swarm } : {}),
     ...(questions === undefined ? {} : { questions }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   }
@@ -302,8 +313,8 @@ export async function main(argv = process.argv.slice(2), { localStartupUrl, plug
   }
   if (options.headless !== true && (options.preset !== undefined || options.outputFormat !== undefined
     || options.permissionMode !== undefined || options.autoApprove === true || options.team === true
-    || options.questions !== undefined || options.timeoutMs !== undefined)) {
-    throw new Error('Headless flags (--preset, --output-format, --permission-mode, --auto-approve, --team, --questions, --timeout) require --headless, -p, or --print')
+    || options.swarm === true || options.questions !== undefined || options.timeoutMs !== undefined)) {
+    throw new Error('Headless flags (--preset, --output-format, --permission-mode, --auto-approve, --team, --swarm, --questions, --timeout) require --headless, -p, or --print')
   }
   const sessionId = options.sessionId ?? process.env.MAYFLY_SESSION_ID
   const cwd = options.cwd ?? process.env.MAYFLY_CWD
@@ -337,6 +348,7 @@ export async function main(argv = process.argv.slice(2), { localStartupUrl, plug
     ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
     ...(options.autoApprove === true ? { autoApprove: true } : {}),
     ...(options.team === true ? { team: true } : {}),
+    ...(options.swarm === true ? { swarm: true } : {}),
     ...(options.questions === undefined ? {} : { questions: options.questions }),
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     ...(stdout === undefined ? {} : { stdout }),

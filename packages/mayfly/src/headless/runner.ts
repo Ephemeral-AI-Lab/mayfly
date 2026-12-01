@@ -123,12 +123,13 @@ export interface HeadlessRunOptions {
   readonly permissionMode?: string
   readonly autoApprove?: boolean
   readonly team?: boolean
+  readonly swarm?: boolean
   readonly questions?: HeadlessQuestionsMode
   readonly timeoutMs?: number
   /**
    * Optional wind-down grace window (ms) before hard `timeoutMs` aborts the run.
    * When omitted, runs with `timeoutMs >= 60_000` default to `min(90_000, floor(timeoutMs * 0.1))`
-   * (`min(210_000, floor(timeoutMs * 0.12))` when `team: true`).
+   * (`min(210_000, floor(timeoutMs * 0.12))` when `team: true` or `swarm: true`).
    * Pass `0` to disable the pre-timeout wind-down steer notice.
    */
   readonly gracePeriodMs?: number
@@ -470,6 +471,9 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
   if (options.task.trim() === '') {
     throw new Error('Headless mode requires a non-empty task')
   }
+  if (options.team === true && options.swarm === true) {
+    throw new Error('--team and --swarm cannot be combined')
+  }
   const outputFormat: HeadlessOutputFormat = options.outputFormat ?? 'text'
   const questionsMode: HeadlessQuestionsMode = options.questions ?? 'fail'
   const autoApprove = options.autoApprove === true
@@ -477,7 +481,11 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new Error('--timeout must be a positive integer in milliseconds')
   }
-  const effectiveGraceMs = resolveHeadlessGracePeriodMs(timeoutMs, options.gracePeriodMs, options.team === true)
+  const effectiveGraceMs = resolveHeadlessGracePeriodMs(
+    timeoutMs,
+    options.gracePeriodMs,
+    options.team === true || options.swarm === true,
+  )
 
   const write = options.stdout ?? ((chunk: string) => { process.stdout.write(chunk) })
   const emitJsonl = (event: HeadlessJsonlEvent): void => {
@@ -615,6 +623,19 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
       }
       const teamRes = await setTeamEnabled(sessionId, true, runController.signal)
       if (!teamRes.ok) throw new Error(teamRes.error.message)
+    }
+
+    if (options.swarm === true) {
+      const sandboxAction = client.remote.mayflyHost?.sandboxAction
+      if (typeof sandboxAction !== 'function') {
+        throw new Error('Cloud Swarm Mode is unavailable on this Host')
+      }
+      const swarmRes = await sandboxAction(
+        { sessionId, action: 'configure-swarm', swarmEnabled: true },
+        runController.signal,
+      )
+      if (!swarmRes.ok) throw new Error(swarmRes.error.message)
+      recordSandboxStatus(swarmRes.value.status)
     }
 
     const effectivePreset = readAgentPreset(binding.session.projections.faceOf('agentPreset').getSnapshot())
@@ -845,7 +866,13 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
         for (const entry of conv.entries) {
           if (!isNewEntry(entry, baselineTurn, baselineIds)) continue
           if (entry.kind === 'tool') {
-            if (entry.name === 'subagent' || entry.name === 'subagent_fork' || entry.name === 'send_message') {
+            if (
+              entry.name === 'subagent'
+              || entry.name === 'subagent_fork'
+              || entry.name === 'send_message'
+              || entry.name === 'swarm'
+              || entry.name === 'post_message'
+            ) {
               sawSubagentDispatch = true
             }
             if (!emittedCalls.has(entry.callId)) {
@@ -1023,7 +1050,7 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
         const windDownNotice = `[System headless --timeout notice] Approximately ${String(remainingSec)}s remain before this non-interactive CLI run reaches its hard --timeout (${String(timeoutMs)}ms) and is aborted. Do NOT start new long waits or searches: wrap up in-progress edits now, keep modified files syntactically valid, remove temporary debug or scratch files, integrate ready subagent branches (and checkpoint/export if requested), run one fast check if time permits, and write your final summary.`
         windDownTimer = setTimeout(() => {
           windDownTimer = undefined
-          if (sawSubagentDispatch || options.team === true) {
+          if (sawSubagentDispatch || options.team === true || options.swarm === true) {
             void steerRunningSubagentsForWindDown(activeClient, activeSessionId, remainingSec, runController.signal)
           }
           void activeBinding.session.prompt(

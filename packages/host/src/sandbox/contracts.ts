@@ -337,6 +337,17 @@ export interface SandboxAgentBinding {
   readonly workspaceMountPath: string
 }
 
+/** Live Swarm prompt metadata resolved for an Agent in an active cloud Swarm session. */
+export interface SandboxSwarmPromptState {
+  readonly enabled: boolean
+  readonly role: 'coordinator' | 'worker'
+  readonly memberName: string
+  readonly workspace: 'share' | 'branch' | 'inherit'
+  readonly title: string | null
+  readonly headSeq: number
+  readonly workerCount: number
+}
+
 /** Live prompt-assembly state resolved for a cloud-sandbox-bound Agent. */
 export interface SandboxPromptState {
   readonly binding: SandboxAgentBinding
@@ -346,6 +357,7 @@ export interface SandboxPromptState {
   readonly mainMutationCount: number
   readonly spawnedSubagentCount: number
   readonly teamEnabled?: boolean
+  readonly swarm?: SandboxSwarmPromptState
 }
 
 /** Controller seam injected into `registerSandboxTransferTools`. */

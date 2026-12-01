@@ -63,6 +63,7 @@ export {
 export * from './fs-runtime.ts'
 export * from './import-export.ts'
 export * from './tools.ts'
+export * from './swarm.ts'
 export {
   SANDBOX_TRANSFER_TOOL_NAMES,
   SandboxTransferError,

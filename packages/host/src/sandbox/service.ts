@@ -104,6 +104,10 @@ import {
   parseStorageTier,
 } from './storage-mount.ts'
 import {
+  SandboxSwarmCoordinator,
+  registerSandboxSwarmTools,
+} from './swarm.ts'
+import {
   BranchPermissionError,
   SubagentBranchCoordinator,
   registerSandboxBranchTools,
@@ -742,7 +746,9 @@ export class MayflySandboxService extends Service {
   private readonly sessionToWorkspace = new Map<string, string>()
   private readonly sessionAgents = new Map<string, Agent>()
   private readonly subagentToParent = new Map<string, string>()
+  private readonly inheritedSubagents = new Set<string>()
   private readonly subagentRuntimes = new Map<string, { readonly ctx: Context, readonly runtime: SandboxSessionRuntime }>()
+  private readonly swarm: SandboxSwarmCoordinator
   private readonly lifetime = new AbortController()
   private settingsSource: (() => unknown) | undefined
   private generation = 0
@@ -752,10 +758,43 @@ export class MayflySandboxService extends Service {
     super(ctx, 'mayflySandbox')
     this.ownerCtx = ctx
     this.options = options
+    this.swarm = new SandboxSwarmCoordinator({
+      hostCtx: ctx,
+      isCloudSessionBound: sessionId => this.isSessionBound(sessionId),
+      resolveRootSessionId: sessionId => this.resolveRootSessionId(sessionId),
+      resolveBranchForSession: sessionId => this.resolveBranchForSession(sessionId),
+      checkpointWorkerWorkspace: async (childSessionId, signal) => {
+        const entry = this.resolveManagedSession(childSessionId)
+        if (entry === undefined || entry.leaseManager.snapshot().state !== 'running') return
+        const lease = entry.leaseManager.acquireLease('tool')
+        try {
+          await entry.subagents.onSubagentTurnEnd(childSessionId, { includeDiff: false, signal })
+        } finally {
+          lease.release()
+        }
+      },
+      releaseKilledWorkerWorkspace: async (childSessionId, signal) => {
+        if (this.inheritedSubagents.has(childSessionId)) {
+          this.releaseInheritedSubagent(childSessionId)
+          return
+        }
+        const entry = this.resolveManagedSession(childSessionId)
+        if (entry === undefined) return
+        const isRunning = entry.leaseManager.snapshot().state === 'running'
+        const lease = isRunning ? entry.leaseManager.acquireLease('tool') : null
+        try {
+          await entry.subagents.releaseSubagent(childSessionId, { unmount: isRunning, signal })
+        } finally {
+          lease?.release()
+        }
+      },
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
 
     ctx.inject(['tools'], toolCtx => {
       toolCtx.effect(() => registerSandboxBranchTools(toolCtx, this.createBranchController()))
       toolCtx.effect(() => registerSandboxTransferTools(toolCtx, this.createTransferController()))
+      toolCtx.effect(() => registerSandboxSwarmTools(toolCtx, this.swarm))
     })
 
     ctx.inject(['systemPrompt'], promptCtx => {
@@ -1042,8 +1081,12 @@ export class MayflySandboxService extends Service {
   async unbindSession(sessionId: string): Promise<void> {
     const hostRoot = this.sessionToWorkspace.get(sessionId)
     if (hostRoot === undefined) return
+    const childIds = [...this.subagentToParent.entries()]
+      .filter(([childId, parentId]) => parentId === sessionId || this.resolveRootSessionId(childId) === sessionId)
+      .map(([childId]) => childId)
     this.sessionToWorkspace.delete(sessionId)
     this.sessionAgents.delete(sessionId)
+    this.swarm.unbindRootSession(sessionId)
 
     const entry = this.workspaces.get(hostRoot)
     if (entry === undefined) return
@@ -1056,11 +1099,12 @@ export class MayflySandboxService extends Service {
       }
     }
 
-    const childIds = [...this.subagentToParent.entries()]
-      .filter(([, parentId]) => parentId === sessionId)
-      .map(([childId]) => childId)
     for (const childId of childIds) {
-      await entry.subagents.releaseSubagent(childId, { unmount: false })
+      if (this.inheritedSubagents.has(childId)) {
+        this.releaseInheritedSubagent(childId)
+      } else {
+        await entry.subagents.releaseSubagent(childId, { unmount: false })
+      }
     }
 
     if (entry.agent?.id === sessionId) {
@@ -1179,6 +1223,11 @@ export class MayflySandboxService extends Service {
     }
   }
 
+  /** Expose the Host Swarm coordinator for tests and internal diagnostics. */
+  getSwarmCoordinator(): SandboxSwarmCoordinator {
+    return this.swarm
+  }
+
   /** Auto-bind main `mayfly-cloud` agents (in `cold` state) and fork branches for their subagents. */
   async handleAgentCreated(payload: unknown): Promise<void> {
     if (this.disposed || !isRecord(payload) || !isRecord(payload['agent'])) return
@@ -1196,13 +1245,34 @@ export class MayflySandboxService extends Service {
     const header = agent.session?.header
     const parentSessionId = header?.parentSession
     if (typeof parentSessionId === 'string') {
-      const parent = this.resolveWorkspaceForSession(parentSessionId)
-      if (parent !== undefined && !this.subagentToParent.has(agent.id)) {
-        await parent.subagents.onSubagentSpawn({
-          parentBinding: this.toMainBinding(parent, parentSessionId, this.sessionAgents.get(parentSessionId) ?? parent.agent),
+      const parentEntry = this.resolveManagedSession(parentSessionId)
+      if (parentEntry !== undefined && !this.subagentToParent.has(agent.id)) {
+        const rootSessionId = this.resolveRootSessionId(parentSessionId) ?? parentEntry.sessionId
+        const parentSub = this.subagentRuntimes.get(parentSessionId)?.runtime.binding
+        const parentBinding = parentSub ?? this.toMainBinding(
+          parentEntry,
+          rootSessionId,
+          this.sessionAgents.get(rootSessionId) ?? parentEntry.agent,
+        )
+        const pendingSwarm = this.swarm.consumePendingSpawn(agent.id)
+        const resumedSwarm = pendingSwarm === undefined ? this.swarm.getWorkerWorkspaceMode(agent.id) : undefined
+        const effectiveWorkspace = pendingSwarm?.workspaceMode ?? resumedSwarm?.workspace
+        const effectiveLabel = pendingSwarm?.rosterName ?? resumedSwarm?.rosterName ?? agent.id.slice(0, 12)
+
+        if (effectiveWorkspace === 'inherit') {
+          this.bindInheritedSubagent(parentEntry, parentSessionId, parentBinding, agent)
+          this.swarm.recordWorkerBranch(agent.id, parentBinding.branchName)
+          this.swarm.onAgentCreated(agent)
+          return
+        }
+
+        const childBinding = await parentEntry.subagents.onSubagentSpawn({
+          parentBinding,
           childAgent: agent,
-          childLabel: agent.id.slice(0, 12),
+          childLabel: effectiveLabel,
         })
+        this.swarm.recordWorkerBranch(agent.id, childBinding.branchName)
+        this.swarm.onAgentCreated(agent)
         return
       }
     }
@@ -1212,6 +1282,7 @@ export class MayflySandboxService extends Service {
       ? header.cwd
       : process.cwd()
     this.bindSession({ sessionId: agent.id, hostRoot, agent })
+    this.swarm.onAgentCreated(agent)
   }
 
   /** Clean up bound cloud sandbox or subagent workspace when its live Agent disposes. */
@@ -1219,9 +1290,14 @@ export class MayflySandboxService extends Service {
     if (this.disposed || !isRecord(payload) || !isRecord(payload['agent'])) return
     const agentId = payload['agent']['id']
     if (typeof agentId !== 'string' || agentId === '') return
+    this.swarm.onAgentDisposed(agentId)
+    if (this.inheritedSubagents.has(agentId)) {
+      this.releaseInheritedSubagent(agentId)
+      return
+    }
     const parentId = this.subagentToParent.get(agentId)
     if (parentId !== undefined) {
-      const parent = this.resolveWorkspaceForSession(parentId)
+      const parent = this.resolveManagedSession(parentId)
       if (parent !== undefined) {
         const isRunning = parent.leaseManager.snapshot().state === 'running'
         const lease = isRunning ? parent.leaseManager.acquireLease('tool') : null
@@ -1275,30 +1351,45 @@ export class MayflySandboxService extends Service {
   async handleTurnEnd(sessionId: string): Promise<void> {
     if (this.disposed) return
     const subParentId = this.subagentToParent.get(sessionId)
-    const entry = subParentId !== undefined
-      ? this.resolveWorkspaceForSession(subParentId)
-      : this.resolveWorkspaceForSession(sessionId)
-    if (entry === undefined || entry.leaseManager.snapshot().state !== 'running') return
-
-    const capturedGen = this.generation
-    const run = (async () => {
-      if (subParentId !== undefined) {
-        await entry.subagents.onSubagentTurnEnd(sessionId, { includeDiff: false })
-        return
-      }
-      const lease = entry.leaseManager.acquireLease('tool')
-      try {
-        if (this.disposed || this.generation !== capturedGen) return
-        await entry.bridge.workspaceCommit(entry.workspaceKey, 'mayfly: turn checkpoint')
-      } finally {
-        lease.release()
-      }
-    })()
-    entry.pendingTurnEnds.add(run)
+    const entry = this.resolveManagedSession(sessionId)
     try {
-      await run
+      if (entry === undefined || entry.leaseManager.snapshot().state !== 'running') return
+
+      const capturedGen = this.generation
+      const run = (async () => {
+        if (this.inheritedSubagents.has(sessionId)) {
+          const sharedWsKey = this.subagentRuntimes.get(sessionId)?.runtime.binding.workspaceKey ?? entry.workspaceKey
+          const lease = entry.leaseManager.acquireLease('tool')
+          try {
+            if (this.disposed || this.generation !== capturedGen) return
+            await entry.bridge.workspaceCommit(sharedWsKey, 'mayfly: swarm-inherit turn checkpoint')
+          } finally {
+            lease.release()
+          }
+          return
+        }
+        if (subParentId !== undefined) {
+          await entry.subagents.onSubagentTurnEnd(sessionId, { includeDiff: false })
+          return
+        }
+        const lease = entry.leaseManager.acquireLease('tool')
+        try {
+          if (this.disposed || this.generation !== capturedGen) return
+          await entry.bridge.workspaceCommit(entry.workspaceKey, 'mayfly: turn checkpoint')
+        } finally {
+          lease.release()
+        }
+      })()
+      entry.pendingTurnEnds.add(run)
+      try {
+        await run
+      } finally {
+        entry.pendingTurnEnds.delete(run)
+      }
     } finally {
-      entry.pendingTurnEnds.delete(run)
+      if (!this.disposed) {
+        this.swarm.onAgentTurnEnd(sessionId)
+      }
     }
   }
 
@@ -1346,6 +1437,7 @@ export class MayflySandboxService extends Service {
       return emptySandboxStatus(normalized, cachedWorkspace?.workspaceConfig)
     }
     const snap = entry.leaseManager.snapshot()
+    const swarmEnabled = this.swarm.isSwarmEnabled(sessionId)
     return Object.freeze({
       enabled: true,
       state: snap.state,
@@ -1360,6 +1452,7 @@ export class MayflySandboxService extends Service {
       hostRoot: entry.hostRoot,
       workspaceConfigPath: workspaceSandboxConfigPath(entry.hostRoot),
       workspaceConfig: entry.workspaceConfig,
+      ...(swarmEnabled ? { swarmEnabled: true } : {}),
     })
   }
 
@@ -1389,6 +1482,9 @@ export class MayflySandboxService extends Service {
 
     if (request.action === 'save-config') {
       return this.performSaveConfig(sessionId, request)
+    }
+    if (request.action === 'configure-swarm') {
+      return this.performConfigureSwarm(sessionId, request)
     }
 
     const entry = await this.ensureSessionForAction(sessionId, request, combinedSignal)
@@ -1592,6 +1688,10 @@ export class MayflySandboxService extends Service {
       await entry.leaseManager.dispose()
       await entry.bridge.closeResidentSession()
       await entry.isolatedCtx.fiber.dispose()
+    }
+    this.swarm.dispose()
+    for (const childId of [...this.inheritedSubagents]) {
+      this.releaseInheritedSubagent(childId)
     }
     this.subagentToParent.clear()
     this.subagentRuntimes.clear()
@@ -3236,6 +3336,43 @@ export class MayflySandboxService extends Service {
     }
   }
 
+  private performConfigureSwarm(
+    sessionId: string,
+    request: MayflySandboxActionRequest,
+  ): MayflySandboxActionResult {
+    const boundEntry = this.resolveManagedSession(sessionId)
+    const rawHostRoot = boundEntry?.hostRoot ?? this.resolveSessionHostRoot(sessionId)
+    if (rawHostRoot === undefined) {
+      throw new RemoteError(
+        'mayflyHost/sandbox-unavailable',
+        `Session "${sessionId}" has no local Host working directory`,
+        { sessionId: request.sessionId },
+      )
+    }
+    if (boundEntry === undefined) {
+      const agents = this.ownerCtx.get('agents') as { get?: (id: string) => Agent | undefined } | undefined
+      const liveAgent = agents?.get?.(sessionId)
+      this.bindSession({
+        sessionId,
+        hostRoot: normalizeWorkspaceRoot(rawHostRoot),
+        ...(liveAgent === undefined ? {} : { agent: liveAgent }),
+      })
+    }
+    const rootSessionId = this.resolveRootSessionId(sessionId) ?? sessionId
+    const enabled = request.swarmEnabled !== false
+    this.swarm.configureSession(rootSessionId, {
+      enabled,
+      title: request.swarmTitle,
+    })
+    return {
+      action: 'configure-swarm',
+      status: this.getStatus(sessionId),
+      message: enabled
+        ? 'Cloud Swarm Mode enabled for session'
+        : 'Cloud Swarm Mode disabled for session',
+    }
+  }
+
   private async ensureSessionForAction(
     sessionId: string,
     request: MayflySandboxActionRequest,
@@ -3433,11 +3570,93 @@ export class MayflySandboxService extends Service {
     return hostRoot === undefined ? undefined : this.workspaces.get(hostRoot)
   }
 
+  private resolveRootSessionId(sessionId: string): string | undefined {
+    if (this.sessionToWorkspace.has(sessionId)) return sessionId
+    let current: string | undefined = sessionId
+    const visited = new Set<string>()
+    while (current !== undefined && !visited.has(current)) {
+      visited.add(current)
+      const parentId = this.subagentToParent.get(current)
+      if (parentId === undefined) break
+      if (this.sessionToWorkspace.has(parentId)) return parentId
+      current = parentId
+    }
+    return undefined
+  }
+
+  private resolveBranchForSession(sessionId: string): string | null {
+    const sub = this.subagentRuntimes.get(sessionId)
+    if (sub !== undefined) return sub.runtime.binding.branchName
+    const entry = this.resolveWorkspaceForSession(sessionId)
+    return entry === undefined ? null : entry.currentBranch
+  }
+
+  private bindInheritedSubagent(
+    entry: ManagedSandboxSession,
+    parentSessionId: string,
+    parentBinding: SandboxAgentBinding,
+    childAgent: Agent,
+  ): void {
+    const childId = String(childAgent.id)
+    this.inheritedSubagents.add(childId)
+    this.subagentToParent.set(childId, parentSessionId)
+    const subCtx = new Context()
+    const isRootWorkspace = parentBinding.workspaceKey === entry.workspaceKey
+    const subMapper = isRootWorkspace
+      ? entry.mapper
+      : new WorkspacePathMapper(parentBinding.hostRoot, parentBinding.workspaceMountPath || DEFAULT_SANDBOX_ROOT)
+    const ensureSandboxRoot = isRootWorkspace
+      ? async (signal?: AbortSignal): Promise<void> => {
+        if (
+          entry.leaseManager.snapshot().state !== 'running'
+          || entry.workspaceMountPath === DEFAULT_SANDBOX_ROOT
+        ) {
+          await entry.leaseManager.ensureAwake(signal)
+        }
+      }
+      : undefined
+    const subFs = new SandboxFileSystem(subCtx, {
+      bridge: entry.bridge,
+      mapper: subMapper,
+      scope: { workspaceKey: parentBinding.workspaceKey },
+      ...(ensureSandboxRoot === undefined ? {} : { ensureSandboxRoot }),
+    })
+    const subProc = new SandboxSubprocessRuntime(subCtx, {
+      bridge: entry.bridge,
+      mapper: subMapper,
+      workspaceKey: parentBinding.workspaceKey,
+      ...(ensureSandboxRoot === undefined ? {} : { ensureSandboxRoot }),
+    })
+    const binding: SandboxAgentBinding = {
+      sessionId: childId,
+      agent: childAgent,
+      isMainAgent: false,
+      hostRoot: parentBinding.hostRoot,
+      sandboxName: parentBinding.sandboxName,
+      branchName: parentBinding.branchName,
+      workspaceName: parentBinding.workspaceName,
+      workspaceKey: parentBinding.workspaceKey,
+      workspaceMountPath: parentBinding.workspaceMountPath,
+    }
+    this.subagentRuntimes.set(childId, {
+      ctx: subCtx,
+      runtime: { binding, fileSystem: subFs, subprocess: subProc },
+    })
+  }
+
+  private releaseInheritedSubagent(childSessionId: string): void {
+    this.inheritedSubagents.delete(childSessionId)
+    this.subagentToParent.delete(childSessionId)
+    const sub = this.subagentRuntimes.get(childSessionId)
+    this.subagentRuntimes.delete(childSessionId)
+    if (sub !== undefined) {
+      void sub.ctx.fiber.dispose()
+    }
+  }
+
   private resolveManagedSession(sessionId: string): ManagedSandboxSession | undefined {
-    const direct = this.resolveWorkspaceForSession(sessionId)
-    if (direct !== undefined) return direct
-    const parentId = this.subagentToParent.get(sessionId)
-    return parentId === undefined ? undefined : this.resolveWorkspaceForSession(parentId)
+    const rootId = this.resolveRootSessionId(sessionId)
+    return rootId === undefined ? undefined : this.resolveWorkspaceForSession(rootId)
   }
 
   private resolveAgentBindingForAgent(agent: Agent): SandboxAgentBinding | undefined {
@@ -3473,12 +3692,15 @@ export class MayflySandboxService extends Service {
         const binding = this.resolveAgentBindingForAgent(agent)
         if (binding === undefined) return undefined
         const entry = this.requireManagedSession(binding.sessionId)
-        const activeSubagentBranches = entry.subagents
-          .listBindings()
-          .map(sub => sub.branchName)
-          .sort((a, b) => a.localeCompare(b))
+        const swarmActor = this.swarm.resolveActor(agent)
+        const activeSubagentBranches = swarmActor !== undefined && swarmActor.activeWorkerBranches.length > 0
+          ? swarmActor.activeWorkerBranches
+          : entry.subagents
+            .listBindings()
+            .map(sub => sub.branchName)
+            .sort((a, b) => a.localeCompare(b))
         let teamEnabled = false
-        if (binding.isMainAgent) {
+        if (binding.isMainAgent && swarmActor === undefined) {
           const ctx = this.ownerCtx
           const agentTeams = ctx.get('agentTeams') as { isEnabled?: (target: Agent) => boolean } | undefined
           if (typeof agentTeams?.isEnabled === 'function') {
@@ -3497,6 +3719,19 @@ export class MayflySandboxService extends Service {
           mainMutationCount: entry.mainMutationCount,
           spawnedSubagentCount: entry.spawnedSubagentBranches.size,
           teamEnabled,
+          ...(swarmActor === undefined
+            ? {}
+            : {
+              swarm: {
+                enabled: true,
+                role: swarmActor.role,
+                memberName: swarmActor.name,
+                workspace: swarmActor.workspace,
+                title: swarmActor.swarmTitle,
+                headSeq: swarmActor.headSeq,
+                workerCount: swarmActor.workerCount,
+              },
+            }),
         }
       },
       branchList: async (binding, includeCommits, signal) => {

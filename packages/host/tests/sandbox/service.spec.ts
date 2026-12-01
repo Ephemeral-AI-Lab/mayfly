@@ -324,8 +324,8 @@ describe('MayflySandboxService', () => {
     expect(bound.mapper.sandboxRoot).toBe('/var/lib/layerfs/sbx/workspaces/ws-root')
     expect(service.shouldBypassGitProbe('sess-1')).toBe(false)
 
-    // Execute all 6 branch_* tools + 2 sandbox_* transfer tools registered on ctx.tools
-    expect(registeredTools.size).toBe(8)
+    // Execute all 6 branch_* tools + 2 sandbox_* transfer tools + 4 swarm tools registered on ctx.tools
+    expect(registeredTools.size).toBe(12)
     for (const transferTool of SANDBOX_TRANSFER_TOOL_NAMES) {
       expect(registeredTools.has(transferTool)).toBe(true)
     }
@@ -4265,5 +4265,238 @@ describe('MayflySandboxService', () => {
     await ctx.fiber.dispose()
     expect(registeredSections.size).toBe(0)
     expect(registeredContexts.size).toBe(0)
+  })
+
+  it('supports configure-swarm action, share/inherit Swarm worker bindings, checkpoints, and kill cleanup', async () => {
+    const hostRoot = await makeTempDir()
+    const fake = makeFakeDriver()
+    const ctx = new Context()
+    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredSections = new Map<string, SandboxSystemPromptLike['section'] extends (s: infer S) => unknown ? S : never>()
+    const liveAgents = new Map<string, Agent>()
+    const sessions = new Map<string, { header?: { cwd?: string } }>([
+      ['sess-swarm', { header: { cwd: hostRoot } }],
+    ])
+
+    ctx.provide('tools')
+    ctx.set('tools', {
+      register(def: ToolDefinition) {
+        registeredTools.set(def.name, def)
+        return () => { registeredTools.delete(def.name) }
+      },
+    } as never)
+    ctx.provide('systemPrompt')
+    ctx.set('systemPrompt', {
+      section(s: { name: string, order: number, text: string | ((c: SandboxAssembleContextLike) => string) }) {
+        registeredSections.set(s.name, s as never)
+        return () => { registeredSections.delete(s.name) }
+      },
+      context() {
+        return () => undefined
+      },
+      getSectionOrder: () => 50,
+      getContextOrder: () => 50,
+    } as never)
+    ctx.provide('agents')
+    ctx.set('agents', { get: (id: string) => liveAgents.get(String(id)) } as never)
+    ctx.provide('sessions')
+    ctx.set('sessions', { get: (id: string) => sessions.get(String(id)) } as never)
+
+    const service = new MayflySandboxService(ctx, {
+      driverFactory: () => fake.driver,
+      resolveApiKey: async () => 'e2b-key',
+    })
+
+    // Rejects configure-swarm when session has no local Host working directory
+    await expect(
+      service.performAction(
+        'unknown-sess',
+        { sessionId: 'unknown-sess' as SessionId, action: 'configure-swarm', swarmEnabled: true },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('no local Host working directory')
+
+    const rootAgent = {
+      id: 'sess-swarm' as SessionId,
+      status: 'running',
+      options: { provider: 'deepseek', model: 'deepseek-flash' },
+      session: { header: { cwd: hostRoot, agentPreset: MAYFLY_CLOUD_PRESET_ID } },
+    } as unknown as Agent
+    liveAgents.set('sess-swarm', rootAgent)
+
+    // Enable Swarm Mode via sandboxAction on unbound blank session (auto-binds in cold state with zero VM wake!)
+    const enabledRes = await service.performAction(
+      'sess-swarm',
+      { sessionId: 'sess-swarm' as SessionId, action: 'configure-swarm', swarmEnabled: true, swarmTitle: 'Cloud Swarm' },
+      new AbortController().signal,
+    )
+    expect(enabledRes.action).toBe('configure-swarm')
+    expect(enabledRes.status.swarmEnabled).toBe(true)
+    expect(enabledRes.status.state).toBe('cold')
+    expect(fake.createdCount()).toBe(0)
+    expect(registeredTools.has('swarm')).toBe(true)
+    expect(registeredTools.has('post_message')).toBe(true)
+    expect(registeredTools.has('read_board')).toBe(true)
+    expect(registeredTools.has('swarm_wait')).toBe(true)
+
+    // Wake sandbox so LayerFS branches/mounts run against fake driver
+    await service.performAction(
+      'sess-swarm',
+      { sessionId: 'sess-swarm' as SessionId, action: 'wake' },
+      new AbortController().signal,
+    )
+
+    // Wire subagents.startActivation to emit handleAgentCreated synchronously like real Harness
+    ctx.provide('subagents')
+    ctx.set('subagents', {
+      startActivation: async (spec: { childId?: SessionId, parent: Agent, name?: string }) => {
+        const cid = String(spec.childId ?? 'w-1')
+        const child = {
+          id: cid as SessionId,
+          status: 'running',
+          session: { header: { parentSession: String(spec.parent.id), cwd: hostRoot } },
+        } as unknown as Agent
+        liveAgents.set(cid, child)
+        await service.handleAgentCreated({ agent: child })
+        const done = Promise.withResolvers<{ output: never[], stopReason: 'completed' }>()
+        return {
+          childId: cid as SessionId,
+          name: spec.name ?? cid,
+          result: done.promise,
+          dispose: async () => {
+            liveAgents.delete(cid)
+            await service.handleAgentDisposed({ agent: child })
+            done.resolve({ output: [], stopReason: 'completed' })
+          },
+        }
+      },
+      interrupt: vi.fn(),
+      sendMessage: vi.fn(async () => 'm-1'),
+    } as never)
+
+    const swarmCoord = service.getSwarmCoordinator()
+    const sig = new AbortController().signal
+
+    // Spawn 1 CoW "share" worker and 1 "inherit" verifier worker
+    const shareRes = await swarmCoord.executeSwarm(
+      rootAgent,
+      { action: 'add', name: 'coder', brief: 'Edit feature', workspace: 'share' },
+      sig,
+    )
+    const inheritRes = await swarmCoord.executeSwarm(
+      rootAgent,
+      { action: 'add', name: 'checker', brief: 'Inspect workspace', workspace: 'inherit' },
+      sig,
+    )
+    const coderInfo = (shareRes['added'] as Array<Record<string, unknown>>)[0]!
+    const checkerInfo = (inheritRes['added'] as Array<Record<string, unknown>>)[0]!
+    const coderId = String(coderInfo['sessionId'])
+    const checkerId = String(checkerInfo['sessionId'])
+
+    expect(String(coderInfo['branch'])).toContain('subagent-coder-')
+    expect(checkerInfo['branch']).toBe('work')
+
+    // Inherited runtime routes to root workspaceKey without creating a separate LayerFS branch
+    const checkerRuntime = service.resolveSessionRuntime(checkerId)
+    expect(checkerRuntime?.binding.branchName).toBe('work')
+    expect(checkerRuntime?.binding.isMainAgent).toBe(false)
+
+    // Prompt section reflects Swarm Coordinator and Swarm Worker roles
+    const secEntry = registeredSections.get(SANDBOX_PROMPT_SECTION_NAME)!
+    const evalSec = (a: Agent) => (typeof secEntry.text === 'function' ? secEntry.text({ agent: a }) : secEntry.text)
+    expect(evalSec(rootAgent)).toContain('Mayfly Cloud LayerFS CoW Swarm Mode')
+    expect(evalSec(liveAgents.get(checkerId)!)).toContain('Workspace mode "inherit"')
+
+    // Turn-end and pre-wait checkpoints commit both share and inherit workers cleanly
+    await swarmCoord.postMessage(rootAgent, '@coder @checker Ready for checkpoint', sig)
+    const coderFastWait = await swarmCoord.waitForBoard(liveAgents.get(coderId)!, { since: 0, mentionsOnly: true }, sig)
+    expect(coderFastWait['woke']).toBe('message')
+    // Park both inherit and share workers so checkpointWorkerWorkspace exercises running + paused paths
+    const checkerWait = swarmCoord.waitForBoard(liveAgents.get(checkerId)!, { since: 99, mentionsOnly: true }, sig)
+    await new Promise(resolve => { setTimeout(resolve, 20) })
+    await swarmCoord.postMessage(rootAgent, '@checker Inspect again', sig)
+    await expect(checkerWait).resolves.toMatchObject({ woke: 'message' })
+
+    const coderWait = swarmCoord.waitForBoard(liveAgents.get(coderId)!, { since: 99, mentionsOnly: true }, sig)
+    await new Promise(resolve => { setTimeout(resolve, 20) })
+    await swarmCoord.postMessage(liveAgents.get(checkerId)!, '@coder Inspected workspace', sig)
+    await expect(coderWait).resolves.toMatchObject({ woke: 'message' })
+
+    await service.handleTurnEnd(checkerId)
+    await service.handleTurnEnd(coderId)
+
+    // Spawn extra workers with non-disposing handle so releaseKilledWorkerWorkspace and unbindSession exercise direct cleanup paths
+    ctx.set('subagents', {
+      startActivation: async (spec: { childId?: SessionId, parent: Agent, name?: string }) => {
+        const cid = String(spec.childId ?? 'w-2')
+        const child = {
+          id: cid as SessionId,
+          status: 'idle',
+          session: { header: { parentSession: String(spec.parent.id), cwd: hostRoot } },
+        } as unknown as Agent
+        liveAgents.set(cid, child)
+        await service.handleAgentCreated({ agent: child })
+        return {
+          childId: cid as SessionId,
+          name: spec.name ?? cid,
+          result: Promise.resolve({ output: [], stopReason: 'completed' as const }),
+          dispose: async () => {},
+        }
+      },
+      interrupt: vi.fn(),
+      sendMessage: vi.fn(async () => 'm-2'),
+    } as never)
+
+    await swarmCoord.executeSwarm(
+      rootAgent,
+      { action: 'add', name: 'cold-coder', brief: 'Cold share worker', workspace: 'share' },
+      sig,
+    )
+    await swarmCoord.executeSwarm(
+      rootAgent,
+      { action: 'add', name: 'cold-checker', brief: 'Cold inherit worker', workspace: 'inherit' },
+      sig,
+    )
+    const extraInheritKeep = await swarmCoord.executeSwarm(
+      rootAgent,
+      { action: 'add', name: 'unbind-checker', brief: 'Unbind inherit worker', workspace: 'inherit' },
+      sig,
+    )
+    await swarmCoord.executeSwarm(
+      rootAgent,
+      { action: 'add', name: 'live-kill-coder', brief: 'Kill while running', workspace: 'branch' },
+      sig,
+    )
+    const unbindCheckerId = String((extraInheritKeep['added'] as Array<Record<string, unknown>>)[0]!['sessionId'])
+    await new Promise(resolve => { setTimeout(resolve, 10) })
+
+    // Kill both running inherit and running share workers directly while sandbox is running
+    await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'cold-checker' }, sig)
+    await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'live-kill-coder' }, sig)
+    await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'checker' }, sig)
+
+    // Pause sandbox and test checkpoint + kill while sandbox is paused (unmount: false)
+    await service.performAction('sess-swarm', { sessionId: 'sess-swarm' as SessionId, action: 'pause' }, sig)
+    const pausedWait = swarmCoord.waitForBoard(liveAgents.get(coderId)!, { since: 999, mentionsOnly: true }, sig)
+    await new Promise(resolve => { setTimeout(resolve, 20) })
+    await swarmCoord.postMessage(rootAgent, '@coder Wake while paused', sig)
+    await expect(pausedWait).resolves.toMatchObject({ woke: 'message' })
+    await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'cold-coder' }, sig)
+    await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'coder' }, sig)
+    expect(service.resolveSessionRuntime(checkerId)).toBeUndefined()
+
+    // Disable Swarm Mode via configure-swarm, then unbind session with active inherit subagent
+    const disabledRes = await service.performAction(
+      'sess-swarm',
+      { sessionId: 'sess-swarm' as SessionId, action: 'configure-swarm', swarmEnabled: false },
+      sig,
+    )
+    expect(disabledRes.status.swarmEnabled).toBeUndefined()
+    expect(service.isSessionBound(unbindCheckerId)).toBe(true)
+    await service.unbindSession('sess-swarm')
+    expect(service.isSessionBound(unbindCheckerId)).toBe(false)
+
+    await service.dispose()
+    await ctx.fiber.dispose()
   })
 })

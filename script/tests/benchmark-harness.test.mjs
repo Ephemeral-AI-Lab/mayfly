@@ -30,6 +30,7 @@ import {
 import { loadManifest, materializeTaskWorkspace } from '../benchmark/fetch-datasets.mjs'
 import {
   classifyTaskFailure,
+  classifyToolCategory,
   computePassAtK,
   computePassPowerK,
   computePatchStats,
@@ -1911,4 +1912,25 @@ test('multiagent workerRoles prompts, subtest parsing, collaboration overlap tel
   assert.ok(rep.markdown.includes('d1_concurrent_overlap'))
   assert.ok(rep.markdown.includes('[feat 1/2]'))
   assert.ok(rep.markdown.includes('[feat 2/2]'))
+})
+
+test('benchmark harness supports --swarm flag, rejects --team + --swarm, and classifies swarm tools', () => {
+  const parsed = parseBenchmarkArgs(['--track', 'cloud', '--suite', 'multiagent', '--scenario', '1', '--swarm'])
+  assert.equal(parsed.swarm, true)
+  assert.equal(parsed.team, false)
+  assert.throws(() => parseBenchmarkArgs(['--team', '--swarm']), /cannot be combined/u)
+
+  const swarmPrompt = buildCloudTaskPrompt({
+    task: { id: 'multi-cooper-chi-56', title: 'Chi 56' },
+    basePrompt: 'Implement all three features.',
+    activeScenarios: ['1'],
+    swarm: true,
+  })
+  assert.ok(swarmPrompt.includes('Swarm Mode + LayerFS CoW'))
+  assert.ok(swarmPrompt.includes('swarm({ action: "add", ... })'))
+  assert.ok(swarmPrompt.includes('sandbox_export'))
+
+  for (const toolName of ['swarm', 'post_message', 'read_board', 'swarm_wait']) {
+    assert.equal(classifyToolCategory(toolName), 'subagent')
+  }
 })
