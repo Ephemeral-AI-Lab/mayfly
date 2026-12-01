@@ -12,6 +12,7 @@ import type { ApprovalListener, ApprovalOutcome, ApprovalRequest, QuestionAnswer
 import {
   DEFAULT_HEADLESS_TIMEOUT_MS,
   MAX_HEADLESS_GRACE_PERIOD_MS,
+  MAX_TEAM_HEADLESS_GRACE_PERIOD_MS,
   MIN_HEADLESS_WIND_DOWN_TIMEOUT_MS,
   runHeadless,
   type HeadlessJsonlEvent,
@@ -1185,6 +1186,7 @@ describe('headless runner', () => {
   it('delivers pre-timeout grace-period steer notices before hard timeout and clears timers on settlement', async () => {
     expect(MIN_HEADLESS_WIND_DOWN_TIMEOUT_MS).toBe(60_000)
     expect(MAX_HEADLESS_GRACE_PERIOD_MS).toBe(90_000)
+    expect(MAX_TEAM_HEADLESS_GRACE_PERIOD_MS).toBe(210_000)
 
     await expect(runHeadless({ startupUrl, task: 'hi', timeoutMs: 10_000, gracePeriodMs: -1 }))
       .rejects.toThrow('gracePeriodMs must be a non-negative integer smaller than --timeout')
@@ -1276,6 +1278,124 @@ describe('headless runner', () => {
       expect((await earlyRun.promise).text).toBe('Fast finish')
       await vi.advanceTimersByTimeAsync(95_000)
       expect(hEarly.prompt).toHaveBeenCalledTimes(1)
+
+      // 5. `--team` uses adaptive 210s grace window on 30-min runs (fires at 1_590_000ms) and steers running subagents while releasing child references!
+      const childSteerPrompt = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+      const childReleaseOk = vi.fn()
+      const childReleaseErr = vi.fn()
+      const hTeamWind = createMockHarness({
+        hasSandbox: false,
+        hasAgentTeams: true,
+        subagents: [
+          {
+            kind: 'child',
+            id: SessionId('sub-running'),
+            parentId: SessionId('sess-1'),
+            depth: 1,
+            activity: 'running',
+            label: 'fields-worker',
+            tokens: { input: 0, output: 0, total: 0 },
+            toolCalls: 2,
+            durationMs: 100,
+          } as unknown as MayflySubagentTreeEntry,
+          {
+            kind: 'child',
+            id: SessionId('sub-err'),
+            parentId: SessionId('sess-1'),
+            depth: 1,
+            activity: 'running',
+            label: 'flaky-worker',
+            tokens: { input: 0, output: 0, total: 0 },
+            toolCalls: 1,
+            durationMs: 50,
+          } as unknown as MayflySubagentTreeEntry,
+          {
+            kind: 'child',
+            id: SessionId('sub-settled'),
+            parentId: SessionId('sess-1'),
+            depth: 1,
+            activity: 'inactive',
+            label: 'done-worker',
+            tokens: { input: 0, output: 0, total: 0 },
+            toolCalls: 3,
+            durationMs: 200,
+          } as unknown as MayflySubagentTreeEntry,
+        ],
+      })
+      const baseRetain = hTeamWind.client.sessions.retain
+      hTeamWind.client.sessions.retain = vi.fn((targetId: SessionId, retainOpts) => {
+        if (String(targetId) === 'sub-running') {
+          const ref: SessionReference = {
+            sessionId: targetId,
+            binding: { sessionId: targetId, session: { prompt: childSteerPrompt } } as unknown as SessionBinding,
+            ready: Promise.resolve({ sessionId: targetId, session: { prompt: childSteerPrompt } } as unknown as SessionBinding),
+            release: childReleaseOk,
+            [Symbol.dispose]: childReleaseOk,
+          }
+          return ref
+        }
+        if (String(targetId) === 'sub-err') {
+          const ref: SessionReference = {
+            sessionId: targetId,
+            binding: undefined as unknown as SessionBinding,
+            ready: Promise.reject(new Error('child detached')),
+            release: childReleaseErr,
+            [Symbol.dispose]: childReleaseErr,
+          }
+          return ref
+        }
+        return baseRetain(targetId, retainOpts)
+      }) as typeof hTeamWind.client.sessions.retain
+
+      const teamWindRun = runWith(hTeamWind, { timeoutMs: 1_800_000, team: true })
+      await vi.waitFor(() => { expect(hTeamWind.prompt).toHaveBeenCalledOnce() })
+      hTeamWind.sessionSnap.set({ ...hTeamWind.sessionSnap.getSnapshot(), running: true })
+      hTeamWind.factsProj.set({ phase: 'composing', active: true, turn: 1, flowDownChars: 5, agentCalls: [] })
+
+      await vi.advanceTimersByTimeAsync(1_589_000)
+      expect(hTeamWind.prompt).toHaveBeenCalledTimes(1)
+      expect(childSteerPrompt).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1_500)
+      await vi.waitFor(() => { expect(childSteerPrompt).toHaveBeenCalledOnce() })
+      expect(hTeamWind.prompt).toHaveBeenCalledTimes(2)
+      expect(childSteerPrompt).toHaveBeenCalledWith(
+        [{ type: 'text', text: expect.stringContaining('Approximately 210s remain in the parent CLI run') }],
+        'steer',
+        expect.any(AbortSignal),
+      )
+      expect(childReleaseOk).toHaveBeenCalledOnce()
+      expect(childReleaseErr).toHaveBeenCalledOnce()
+
+      // Settle subagents to completed so subagent quiescence passes on completion
+      hTeamWind.subagentTree.mockResolvedValue({ ok: true as const, value: [] })
+      hTeamWind.convProj.set({
+        entries: [{ kind: 'assistant', id: 'a-team-wrap', seq: 2, updatedSeq: 2, turn: 1, step: 2, text: 'Team merged and exported', streaming: false }],
+        streaming: false,
+        settledSteps: ['1:2'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 1_600, outcome: 'completed' }],
+      })
+      hTeamWind.factsProj.set({ phase: 'idle', active: false, turn: 1, flowDownChars: 20, runOutcome: 'completed', agentCalls: [] })
+      hTeamWind.sessionSnap.set({ ...hTeamWind.sessionSnap.getSnapshot(), running: false })
+      await vi.advanceTimersByTimeAsync(300)
+      expect((await teamWindRun.promise).text).toBe('Team merged and exported')
+
+      // 6. `--team` wind-down when zero running subagents remain skips child retain cleanly
+      const hTeamIdleChildren = createMockHarness({ hasSandbox: false, hasAgentTeams: true, subagents: [] })
+      const idleTeamRun = runWith(hTeamIdleChildren, { timeoutMs: 100_000, team: true })
+      await vi.waitFor(() => { expect(hTeamIdleChildren.prompt).toHaveBeenCalledOnce() })
+      hTeamIdleChildren.sessionSnap.set({ ...hTeamIdleChildren.sessionSnap.getSnapshot(), running: true })
+      await vi.advanceTimersByTimeAsync(88_500)
+      expect(hTeamIdleChildren.prompt).toHaveBeenCalledTimes(2)
+      expect(hTeamIdleChildren.retain).toHaveBeenCalledTimes(1)
+      hTeamIdleChildren.convProj.set({
+        entries: [{ kind: 'assistant', id: 'a-idle-team', seq: 2, updatedSeq: 2, turn: 1, step: 2, text: 'Idle team done', streaming: false }],
+        streaming: false,
+        settledSteps: ['1:2'],
+        turns: [{ turn: 1, startedAt: 1, endedAt: 90, outcome: 'completed' }],
+      })
+      hTeamIdleChildren.sessionSnap.set({ ...hTeamIdleChildren.sessionSnap.getSnapshot(), running: false })
+      expect((await idleTeamRun.promise).text).toBe('Idle team done')
     } finally {
       vi.useRealTimers()
     }

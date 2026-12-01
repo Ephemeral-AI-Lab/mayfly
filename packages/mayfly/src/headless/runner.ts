@@ -35,8 +35,11 @@ export const DEFAULT_HEADLESS_TIMEOUT_MS = 300_000
 /** Minimum `--timeout` (60 seconds) at which automatic pre-timeout wind-down notices activate. */
 export const MIN_HEADLESS_WIND_DOWN_TIMEOUT_MS = 60_000
 
-/** Maximum automatic pre-timeout wind-down grace window (90 seconds). */
+/** Maximum automatic pre-timeout wind-down grace window for standard runs (90 seconds). */
 export const MAX_HEADLESS_GRACE_PERIOD_MS = 90_000
+
+/** Maximum automatic pre-timeout wind-down grace window for `--team` multi-agent runs (210 seconds). */
+export const MAX_TEAM_HEADLESS_GRACE_PERIOD_MS = 210_000
 
 const SANDBOX_POLL_INTERVAL_MS = 2_000
 const SUBAGENT_POLL_INTERVAL_MS = 250
@@ -124,7 +127,8 @@ export interface HeadlessRunOptions {
   readonly timeoutMs?: number
   /**
    * Optional wind-down grace window (ms) before hard `timeoutMs` aborts the run.
-   * When omitted, runs with `timeoutMs >= 60_000` default to `min(90_000, floor(timeoutMs * 0.1))`.
+   * When omitted, runs with `timeoutMs >= 60_000` default to `min(90_000, floor(timeoutMs * 0.1))`
+   * (`min(210_000, floor(timeoutMs * 0.12))` when `team: true`).
    * Pass `0` to disable the pre-timeout wind-down steer notice.
    */
   readonly gracePeriodMs?: number
@@ -397,11 +401,59 @@ async function cancelTurnSafely(client: HostClient, binding: SessionBinding): Pr
   }
 }
 
-function resolveHeadlessGracePeriodMs(timeoutMs: number, gracePeriodMs: number | undefined): number {
+async function steerRunningSubagentsForWindDown(
+  client: HostClient,
+  rootSessionId: SessionId,
+  remainingSec: number,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) return
+  const children = await readSubagents(client, rootSessionId, signal)
+  const runningChildren = children.filter(
+    child => child.activity === 'running' && child.sessionId !== String(rootSessionId),
+  )
+  if (runningChildren.length === 0 || signal.aborted) return
+
+  const childNotice = `[System headless --timeout notice] Approximately ${String(remainingSec)}s remain in the parent CLI run (including parent branch integration and verification). Stop starting new searches or test loops now: keep modified files syntactically valid, remove temporary scratch files, and finish your turn immediately with your summary so the Lead can integrate your work before timeout.`
+
+  await Promise.allSettled(runningChildren.map(async child => {
+    const controller = new AbortController()
+    const combined = AbortSignal.any([signal, controller.signal])
+    const timer = setTimeout(() => { controller.abort() }, PROBE_GRACE_MS)
+    timer.unref()
+    let childRef: SessionReference | undefined
+    try {
+      childRef = client.sessions.retain(SessionId(child.sessionId), {
+        source: mayflySessionReferenceSource,
+        signal: combined,
+      })
+      const childBinding = await childRef.ready
+      if (!combined.aborted) {
+        await childBinding.session.prompt(
+          [{ type: 'text', text: childNotice }],
+          'steer',
+          combined,
+        )
+      }
+    } catch {
+      // Best-effort child steer; parent wind-down continues regardless.
+    } finally {
+      clearTimeout(timer)
+      childRef?.release()
+    }
+  }))
+}
+
+function resolveHeadlessGracePeriodMs(
+  timeoutMs: number,
+  gracePeriodMs: number | undefined,
+  team: boolean,
+): number {
   if (gracePeriodMs === undefined) {
-    return timeoutMs >= MIN_HEADLESS_WIND_DOWN_TIMEOUT_MS
-      ? Math.min(MAX_HEADLESS_GRACE_PERIOD_MS, Math.floor(timeoutMs * 0.1))
-      : 0
+    if (timeoutMs < MIN_HEADLESS_WIND_DOWN_TIMEOUT_MS) return 0
+    return team
+      ? Math.min(MAX_TEAM_HEADLESS_GRACE_PERIOD_MS, Math.floor(timeoutMs * 0.12))
+      : Math.min(MAX_HEADLESS_GRACE_PERIOD_MS, Math.floor(timeoutMs * 0.1))
   }
   if (!Number.isSafeInteger(gracePeriodMs) || gracePeriodMs < 0 || gracePeriodMs >= timeoutMs) {
     throw new Error('gracePeriodMs must be a non-negative integer smaller than --timeout')
@@ -425,7 +477,7 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new Error('--timeout must be a positive integer in milliseconds')
   }
-  const effectiveGraceMs = resolveHeadlessGracePeriodMs(timeoutMs, options.gracePeriodMs)
+  const effectiveGraceMs = resolveHeadlessGracePeriodMs(timeoutMs, options.gracePeriodMs, options.team === true)
 
   const write = options.stdout ?? ((chunk: string) => { process.stdout.write(chunk) })
   const emitJsonl = (event: HeadlessJsonlEvent): void => {
@@ -968,9 +1020,12 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
         const elapsedMs = Math.max(0, Date.now() - startedAt)
         const delayMs = Math.max(0, timeoutMs - effectiveGraceMs - elapsedMs)
         const remainingSec = Math.max(1, Math.round(Math.max(1, timeoutMs - elapsedMs - delayMs) / 1_000))
-        const windDownNotice = `[System headless --timeout notice] Approximately ${String(remainingSec)}s remain before this non-interactive CLI run reaches its hard --timeout (${String(timeoutMs)}ms) and is aborted. Wrap up in-progress edits now: keep modified files syntactically valid, remove temporary debug or scratch files, integrate ready subagent branches (and checkpoint/export if requested), run one fast check if time permits, and write your final summary.`
+        const windDownNotice = `[System headless --timeout notice] Approximately ${String(remainingSec)}s remain before this non-interactive CLI run reaches its hard --timeout (${String(timeoutMs)}ms) and is aborted. Do NOT start new long waits or searches: wrap up in-progress edits now, keep modified files syntactically valid, remove temporary debug or scratch files, integrate ready subagent branches (and checkpoint/export if requested), run one fast check if time permits, and write your final summary.`
         windDownTimer = setTimeout(() => {
           windDownTimer = undefined
+          if (sawSubagentDispatch || options.team === true) {
+            void steerRunningSubagentsForWindDown(activeClient, activeSessionId, remainingSec, runController.signal)
+          }
           void activeBinding.session.prompt(
             [{ type: 'text', text: windDownNotice }],
             'steer',

@@ -572,18 +572,18 @@ const MAIN_AGENT_COW_POLICY_SECTION = [
 
 const TEAM_LEAD_COW_POLICY_SECTION = [
   'Mayfly Cloud LayerFS CoW Agent Teams override (supersedes `team:policy` and `TOOL_SUBAGENT` shared-filesystem claims above):',
-  '- CRITICAL CoW difference: Teammates spawned via `subagent` or `subagent_fork` (ALWAYS omit `cwd`) do NOT share your working directory, and their edits are NOT automatically visible on your branch. Each teammate automatically receives its own isolated LayerFS Copy-on-Write branch (`subagent-<slug>`) and private mount.',
-  '- Overlapping write scopes ARE safe: Because each teammate works on an isolated CoW branch, you may freely split work by independent feature, module group, or competing algorithmic strategy even when teammates modify overlapping files (e.g. shared routers, schemas, compilers, or outputs). Keep coordination lightweight: pass complete self-contained instructions directly in each `subagent` prompt (skip `team_task_*` board ceremony unless multi-stage dependencies require it).',
+  '- CRITICAL CoW difference: Teammates spawned via `subagent` or `subagent_fork` (ALWAYS omit `cwd`) do NOT share your working directory, and their edits are NOT automatically visible on your branch or to each other. Each teammate automatically receives its own isolated LayerFS Copy-on-Write branch (`subagent-<slug>`) and private mount.',
+  '- Overlapping write scopes ARE safe, and NEVER spawn wait-only QA teammates: Because each teammate works on an isolated CoW branch, you may freely split work by independent feature, module group, or competing algorithmic strategy even when teammates modify overlapping files (e.g. shared routers, schemas, compilers, or outputs). Never spawn an idle QA/integration teammate that waits or polls for sibling teammates\' files (its isolated mount will never see them); spawn only active implementation/exploration teammates and run cross-module integration tests yourself AFTER `branch_merge`. Keep coordination lightweight: pass complete self-contained instructions directly in each `subagent` prompt (skip `team_task_*` board ceremony unless multi-stage dependencies require it).',
   '- Mandatory Team Lead integration: After launching 2-4 parallel `subagent` teammates in one response and waiting via `wait_agent` until all teammates finish (`list_agents` shows no `running` descendants), their changes remain on their `subagent-*` branches until you merge them. Inspect with `branch_list` / `branch_diff` and integrate every accepted teammate branch onto your working branch via `branch_merge` (if `status: "conflict"`, read the inline conflict `patch` / `branch_diff` and combine all teammates\' logic on your branch so zero work is lost), remove scratch files, run full verification tests, and export via `sandbox_export` when Host files are expected.',
 ].join('\n')
 
 function formatSubagentWorkerPolicySection(branchName: string): string {
   return [
     `Mayfly Cloud CoW subagent worker contract (branch "${branchName}"):`,
-    '- You operate inside an isolated Copy-on-Write LayerFS workspace forked from the parent branch (superseding any shared-directory statement above: your edits stay isolated on this branch until the Lead runs `branch_merge`). Main-agent-only `branch_checkout`, `branch_merge`, `branch_publish`, `sandbox_import`, and `sandbox_export` are disabled; `branch_list`, `branch_diff`, and own-branch `branch_rewind` remain available.',
+    '- You operate inside an isolated Copy-on-Write LayerFS workspace forked from the parent branch (superseding any shared-directory statement above: your edits stay isolated on this branch until the Lead runs `branch_merge`, and sibling teammates\' edits will NEVER appear in your workspace during your turn). Main-agent-only `branch_checkout`, `branch_merge`, `branch_publish`, `sandbox_import`, and `sandbox_export` are disabled; `branch_list`, `branch_diff`, and own-branch `branch_rewind` remain available.',
     `- Begin your final completion summary with \`LayerFS branch: "${branchName}"\` followed by changed files, targeted test outcomes, and integration notes.`,
-    '- Implement your assigned feature, module, or strategy directly from your prompt (skip `team_task_*` board ceremony unless explicitly requested), avoid modifying read-only test suites unless requested, and delete any temporary debug, scratch, or reproduction files before finishing so your branch diff merges cleanly.',
-    '- Run fast, targeted checks (<30s) for your assigned scope rather than full-repository slow suites unless requested.',
+    '- Never block on sibling branches: NEVER call `wait_agent` or `bash` `sleep` loops waiting for another teammate\'s module or files to land on disk (they cannot appear on your isolated CoW mount). Verify your assigned scope directly (using minimal local stubs if a sibling module is still unimplemented), delete any temporary debug, scratch, or reproduction files before finishing so your branch diff merges cleanly, and end your turn immediately once your own scope is ready.',
+    '- Implement your assigned feature, module, or strategy directly from your prompt (skip `team_task_*` board ceremony unless explicitly requested), avoid modifying read-only test suites unless requested, run fast targeted checks (<30s) rather than full-repository slow suites unless requested, and await any background job you started via `job_output({ wait: true, timeout_ms })` rather than `bash` `sleep` polling.',
   ].join('\n')
 }
 
@@ -628,7 +628,7 @@ export function registerSandboxPromptContributions(
       const state = resolveState(assembleCtx)
       if (state === undefined) return ''
       if (!state.binding.isMainAgent) {
-        return `LayerFS worker context: isolated CoW branch "${state.binding.branchName}". Start your final answer with LayerFS branch: "${state.binding.branchName}", keep edits within your assigned scope, remove temporary scratch files before finishing, and run targeted verification.`
+        return `LayerFS worker context: isolated CoW branch "${state.binding.branchName}" (sibling edits never appear here — never wait/sleep for other teammates' files). Start your final answer with LayerFS branch: "${state.binding.branchName}", keep edits within your assigned scope, remove temporary scratch files before finishing, and finish your turn promptly after targeted verification.`
       }
       const activeList = state.activeSubagentBranches.length === 0
         ? 'none'
