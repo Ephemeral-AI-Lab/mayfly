@@ -72,6 +72,15 @@ export class BarVisibility {
     this.timer.unref?.()
   }
 
+  /** Reveal the scrollbar (e.g. on pointer hover or grab) and refresh its linger timer; returns true when it transitioned from hidden to shown. */
+  reveal(): boolean {
+    if (this.focusGated && !this.focused) return false
+    const wasShown = this.shown
+    this.moved()
+    if (!wasShown) this.repaint()
+    return !wasShown
+  }
+
   private hide(): void {
     if (this.timer !== undefined) { clearTimeout(this.timer); this.timer = undefined }
     this.shown = false
@@ -125,11 +134,11 @@ interface ScrollRegionOptions {
   readonly counters?: MayflyWorkCounters | undefined
 }
 
-/** Semantic hit target inside a scroll region's painted chrome, carrying its control-local hover rect. */
+/** Semantic hit target inside a scroll region's painted chrome, carrying its control-local hover rect when highlighted. */
 export type ScrollRegionHit =
   | { readonly kind: 'pill', readonly rect: PointerRect }
   | { readonly kind: 'more', readonly rect: PointerRect }
-  | { readonly kind: 'scrollbar', readonly ratio: number, readonly rect: PointerRect }
+  | { readonly kind: 'scrollbar', readonly ratio: number }
 
 export class ScrollRegion implements Component, UiScrollControl {
   /** The compiler lays this region out itself, so it never takes the layout-driven frame. */
@@ -218,6 +227,12 @@ export class ScrollRegion implements Component, UiScrollControl {
     return this.offset !== before || this.following !== wasFollowing || this.away !== wasAway
   }
 
+  /** Reveal the scrollbar when this region overflows and holds focus; returns true when it became visible. */
+  revealScrollbar(): boolean {
+    if (!this.lastBarred || this.rows <= this.viewport) return false
+    return this.bar.reveal()
+  }
+
   /** Hit-test scroll chrome (scrollbar column, tail pill, or `↓ N more` row) in 0-based region-local coordinates. */
   hitAt(localX: number, localY: number): ScrollRegionHit | undefined {
     if (!Number.isFinite(localX) || !Number.isFinite(localY)) return undefined
@@ -226,7 +241,7 @@ export class ScrollRegion implements Component, UiScrollControl {
     if (row < 0 || row >= this.viewport || col < 0 || col >= this.lastColumns) return undefined
     if (this.lastBarred && this.rows > this.viewport && col >= this.width) {
       const ratio = this.viewport <= 1 ? 0 : Math.max(0, Math.min(1, row / (this.viewport - 1)))
-      return { kind: 'scrollbar', ratio, rect: { x: Math.max(0, this.lastColumns - 1), y: 0, width: 1, height: Math.max(1, this.viewport) } }
+      return { kind: 'scrollbar', ratio }
     }
     if (this.lastPillWidth > 0 && row === this.viewport - 1 && col >= Math.max(0, this.width - this.lastPillWidth) && col < this.width) {
       const pillStart = Math.max(0, this.width - this.lastPillWidth)
@@ -443,6 +458,15 @@ export class BarredScrollView extends ScrollView {
   /** The columns the bar keeps at the right of the view. */
   get barColumns(): number { return this.barred ? BAR_COLUMNS : 0 }
 
+  /** Whether this view currently overflows its viewport and owns a scrollbar track. */
+  get isOverflowing(): boolean { return this.barred && this.bar.overflowing }
+
+  /** Reveal the scrollbar when overflowing (waking it after linger expiry); returns true if it became visible. */
+  revealScrollbar(): boolean {
+    if (!this.barred || !this.bar.overflowing) return false
+    return this.bar.visibility.reveal()
+  }
+
   /** The width the content itself wraps at, beside the bar. */
   protected innerWidth(width: number): number { return this.barred && width > BAR_COLUMNS ? width - BAR_COLUMNS : width }
 
@@ -459,7 +483,7 @@ export class BarredScrollView extends ScrollView {
     const row = Math.floor(localY)
     if (row < 0 || row >= height || col < width - BAR_COLUMNS || col >= width) return undefined
     const ratio = height <= 1 ? 0 : Math.max(0, Math.min(1, row / (height - 1)))
-    return { kind: 'scrollbar', ratio, rect: { x: width - 1, y: 0, width: 1, height } }
+    return { kind: 'scrollbar', ratio }
   }
 
   /** Jump proportionally along the scrollbar track (`ratio` in `[0, 1]`). */

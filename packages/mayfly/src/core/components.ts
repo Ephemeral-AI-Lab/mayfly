@@ -191,6 +191,7 @@ class EditorAdapter implements MayflyEditor {
   private lastPaddingX = 0
 
   onTokenChange: ((token: MayflyEditorToken | undefined) => void) | undefined
+  onTokenActivate: ((token: MayflyEditorToken) => void) | undefined
 
   constructor(
     private readonly editor: Editor,
@@ -608,7 +609,7 @@ class EditorAdapter implements MayflyEditor {
     editor.updateAutocomplete()
   }
 
-  placeCursorAtPoint(localCol: number, localRow: number): boolean {
+  placeCursorAtPoint(localCol: number, localRow: number, options?: { readonly activate?: boolean }): boolean {
     if (!Number.isFinite(localCol) || !Number.isFinite(localRow)) return false
     const internals = this.editor as unknown as {
       state: { lines: string[], cursorLine: number, cursorCol: number }
@@ -645,11 +646,65 @@ class EditorAdapter implements MayflyEditor {
     if (!matched) {
       charCol = isLastSegmentOfLine ? vl.startCol + vl.length : vl.length > 0 ? lastSegStart : vl.startCol
     }
-    const tokenRange = this.rangesOf(logicalLine).find(range => charCol > range.start && charCol < range.end)
-    if (tokenRange !== undefined) charCol = tokenRange.start
-    this.selectedToken = undefined
+    const tokenRange = this.rangesOf(logicalLine).find(range => charCol >= range.start && charCol < range.end)
+    if (tokenRange !== undefined) {
+      charCol = tokenRange.start
+      this.selectedToken = {
+        line: vl.logicalLine,
+        start: tokenRange.start,
+        end: tokenRange.end,
+        text: logicalLine.slice(tokenRange.start, tokenRange.end),
+        kind: tokenRange.kind,
+      }
+    } else {
+      this.selectedToken = undefined
+    }
     internals.state.cursorLine = vl.logicalLine
     internals.setCursorCol(charCol)
+    this.closeCompletion()
+    this.announceToken()
+    this.editor.invalidate()
+    if (options?.activate === true && tokenRange !== undefined) {
+      const active = this.activeToken()
+      if (active !== undefined) this.onTokenActivate?.(active)
+    }
+    return true
+  }
+
+  private verticalScrollMetrics() {
+    const internals = this.editor as unknown as {
+      lastWidth: number
+      scrollOffset: number
+      tui: { terminal: { rows: number } }
+      buildVisualLineMap(width: number): Array<{ logicalLine: number, startCol: number, length: number }>
+      findCurrentVisualLine(visualLines: Array<{ logicalLine: number, startCol: number, length: number }>): number
+      moveToVisualLine(visualLines: Array<{ logicalLine: number, startCol: number, length: number }>, current: number, target: number): void
+    }
+    const visualLines = internals.buildVisualLineMap(Math.max(1, internals.lastWidth))
+    const maxVisibleLines = Math.max(5, Math.floor(internals.tui.terminal.rows * 0.3))
+    const maxScrollOffset = Math.max(0, visualLines.length - maxVisibleLines)
+    return { internals, visualLines, maxVisibleLines, maxScrollOffset }
+  }
+
+  canScrollVertically(): boolean {
+    return this.verticalScrollMetrics().maxScrollOffset > 0
+  }
+
+  scrollByWheel(direction: 'up' | 'down', lines = 3): boolean {
+    const { internals, visualLines, maxVisibleLines, maxScrollOffset } = this.verticalScrollMetrics()
+    if (maxScrollOffset <= 0) return false
+    const step = Math.max(1, Math.min(Math.floor(lines), Math.max(1, maxVisibleLines - 1)))
+    const before = Math.max(0, Math.min(internals.scrollOffset, maxScrollOffset))
+    const next = Math.max(0, Math.min(maxScrollOffset, before + (direction === 'up' ? -step : step)))
+    if (next === before) return false
+    internals.scrollOffset = next
+    const currentVisual = internals.findCurrentVisualLine(visualLines)
+    if (currentVisual < next) {
+      internals.moveToVisualLine(visualLines, currentVisual, next)
+    } else if (currentVisual >= next + maxVisibleLines) {
+      internals.moveToVisualLine(visualLines, currentVisual, next + maxVisibleLines - 1)
+    }
+    this.selectedToken = undefined
     this.closeCompletion()
     this.announceToken()
     this.editor.invalidate()

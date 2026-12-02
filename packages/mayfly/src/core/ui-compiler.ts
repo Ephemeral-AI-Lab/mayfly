@@ -114,6 +114,7 @@ import { listSelectedIds } from './ui-list-selection.ts'
 import type { MayflyPointerEvent, MayflyPointerHit, MayflyPointerTarget, PointerRect } from './mouse.ts'
 import {
   UiPointerRegistry,
+  beginDragForSurface,
   handlePointerForSurface,
   handleWheelForSurface,
   hitChildSpanForSurface,
@@ -4451,6 +4452,13 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
   /** Handle a stationary left click or double-click in surface-local 0-based coordinates. */
   handlePointer(event: MayflyPointerEvent, width: number, height: number): boolean {
     return this.runPointer(false, host => handlePointerForSurface(host, event, width, height))
+  }
+
+  /** Begin an interactive drag gesture (scrollbar scrubbing) in surface-local 0-based coordinates. */
+  beginDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    const drag = this.runPointer(undefined, host => beginDragForSurface(host, localX, localY, width, height))
+    if (drag === undefined) return undefined
+    return (nextLocalX, nextLocalY) => this.runPointer(false, () => drag(nextLocalX, nextLocalY))
   }
 
   /** Handle a vertical pointer wheel step at surface-local 0-based coordinates. */

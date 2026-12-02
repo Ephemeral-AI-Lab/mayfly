@@ -507,41 +507,40 @@ describe('pure painter geometry helpers', () => {
     expect(painter.hitAt(-1, 1)).toBeUndefined()
     expect(painter.hitAt(2, 999)).toBeUndefined()
 
-    // Collapsed header (1 row full-block band)
+    // Collapsed header
     const hdrClosedY = painter.locate('hdr-closed')!
-    expect(painter.hitAt(2, hdrClosedY)).toMatchObject({ itemId: 'hdr-closed', isHeadRow: true, onDisclosure: true, isCollapsed: true, isExpandable: true, isMoreRow: false, disabled: false, rect: { x: 1, y: hdrClosedY, width: 28, height: 1 } })
-    expect(painter.hitAt(10, hdrClosedY)).toMatchObject({ itemId: 'hdr-closed', isHeadRow: true, onDisclosure: false, isCollapsed: true, isExpandable: true, rect: { x: 1, y: hdrClosedY, width: 28, height: 1 } })
+    expect(painter.hitAt(2, hdrClosedY)).toMatchObject({ itemId: 'hdr-closed', isHeadRow: true, onDisclosure: true, isCollapsed: true, isExpandable: true, isMoreRow: false, disabled: false })
+    expect(painter.hitAt(10, hdrClosedY)).toMatchObject({ itemId: 'hdr-closed', isHeadRow: true, onDisclosure: false, isCollapsed: true, isExpandable: true })
 
     // Open header
     const hdrOpenY = painter.locate('hdr-open')!
-    expect(painter.hitAt(2, hdrOpenY)).toMatchObject({ itemId: 'hdr-open', isHeadRow: true, onDisclosure: true, isCollapsed: false, isExpandable: true, rect: { x: 1, y: hdrOpenY, width: 28, height: 1 } })
-    expect(painter.hitAt(10, hdrOpenY)).toMatchObject({ itemId: 'hdr-open', isHeadRow: true, onDisclosure: false, isCollapsed: false, isExpandable: true, rect: { x: 1, y: hdrOpenY, width: 28, height: 1 } })
+    expect(painter.hitAt(2, hdrOpenY)).toMatchObject({ itemId: 'hdr-open', isHeadRow: true, onDisclosure: true, isCollapsed: false, isExpandable: true })
+    expect(painter.hitAt(10, hdrOpenY)).toMatchObject({ itemId: 'hdr-open', isHeadRow: true, onDisclosure: false, isCollapsed: false, isExpandable: true })
 
-    // Folded prompt wrapMax more row: BOTH head and more rows yield full 2-row block rect
+    // Folded prompt wrapMax more row
     const promptY = painter.locate('prompt1')!
-    expect(painter.hitAt(4, promptY)).toMatchObject({ itemId: 'prompt1', isHeadRow: true, isMoreRow: false, rect: { x: 1, y: promptY, width: 28, height: 2 } })
-    expect(painter.hitAt(4, promptY + 1)).toMatchObject({ itemId: 'prompt1', rowOffsetInItem: 1, isHeadRow: false, isMoreRow: true, isCollapsed: true, rect: { x: 1, y: promptY, width: 28, height: 2 } })
+    expect(painter.hitAt(4, promptY)).toMatchObject({ itemId: 'prompt1', isHeadRow: true, isMoreRow: false })
+    expect(painter.hitAt(4, promptY + 1)).toMatchObject({ itemId: 'prompt1', rowOffsetInItem: 1, isHeadRow: false, isMoreRow: true, isCollapsed: true })
 
-    // Sub-item `under` resolution to owner: head, body, and more ALL yield the full 3-row tool block rect
+    // Sub-item `under` resolution to owner
     const toolHeadY = painter.locate('tool1')!
     const toolBodyY = painter.locate('tool1.body.0')!
     const toolMoreY = painter.locate('tool1.more')!
-    const fullToolRect = { x: 1, y: toolHeadY, width: 28, height: toolMoreY - toolHeadY + 1 }
-    expect(painter.hitAt(4, toolHeadY)).toMatchObject({ itemId: 'tool1', rawItemId: 'tool1', isHeadRow: true, isMoreRow: false, disabled: false, rect: fullToolRect })
-    expect(painter.hitAt(4, toolBodyY)).toMatchObject({ itemId: 'tool1', rawItemId: 'tool1.body.0', isHeadRow: false, isMoreRow: false, disabled: false, rect: fullToolRect })
-    expect(painter.hitAt(4, toolMoreY)).toMatchObject({ itemId: 'tool1', rawItemId: 'tool1.more', isHeadRow: false, isMoreRow: true, disabled: false, rect: fullToolRect })
+    expect(painter.hitAt(4, toolHeadY)).toMatchObject({ itemId: 'tool1', rawItemId: 'tool1', isHeadRow: true, isMoreRow: false, disabled: false })
+    expect(painter.hitAt(4, toolBodyY)).toMatchObject({ itemId: 'tool1', rawItemId: 'tool1.body.0', isHeadRow: false, isMoreRow: false, disabled: false })
+    expect(painter.hitAt(4, toolMoreY)).toMatchObject({ itemId: 'tool1', rawItemId: 'tool1.more', isHeadRow: false, isMoreRow: true, disabled: false })
 
-    // Native expandable body + disclosure glyph + `… +3 more` body row -> full 3-row block rect
+    // Native expandable body + disclosure glyph + `… +3 more` body row
     const expY = painter.locate('exp1')!
-    expect(painter.hitAt(2, expY)).toMatchObject({ itemId: 'exp1', isHeadRow: true, onDisclosure: true, isExpandable: true, isCollapsed: false, rect: { x: 1, y: expY, width: 28, height: 3 } })
-    expect(painter.hitAt(6, expY + 2)).toMatchObject({ itemId: 'exp1', isHeadRow: false, isMoreRow: true, rect: { x: 1, y: expY, width: 28, height: 3 } })
+    expect(painter.hitAt(2, expY)).toMatchObject({ itemId: 'exp1', isHeadRow: true, onDisclosure: true, isExpandable: true, isCollapsed: false })
+    expect(painter.hitAt(6, expY + 2)).toMatchObject({ itemId: 'exp1', isHeadRow: false, isMoreRow: true })
 
-    // Disabled owner stays disabled with single-row rect
+    // Disabled owner stays disabled
     const deadSubY = painter.locate('dead-owner.sub')!
-    expect(painter.hitAt(4, deadSubY)).toMatchObject({ itemId: 'dead-owner', rawItemId: 'dead-owner.sub', disabled: true, rect: { x: 1, y: deadSubY, width: 28, height: 1 } })
+    expect(painter.hitAt(4, deadSubY)).toMatchObject({ itemId: 'dead-owner', rawItemId: 'dead-owner.sub', disabled: true })
   })
 
-  it('computes full Ctrl+X block rects in FlowListPainter for nested tool runs, leading sub-items, group headings, and missing parents', () => {
+  it('resolves owner items in FlowListPainter for nested tool runs, leading sub-items, group headings, and missing parents', () => {
     const items: MayflyListItem[] = [
       { id: 'grouped', label: 'Grouped item', group: 'Section A' },
       { id: 'run1', label: '▸ 2 tool calls' },
@@ -567,34 +566,33 @@ describe('pure painter geometry helpers', () => {
       options: { rows: [], cursorId: undefined, focused: false, marker: ' ', selectedIds: [], flow: true },
     })
 
-    // Group heading row returns undefined; item row excludes group heading (`lead`) from its band rect
+    // Group heading row returns undefined; item row resolves cleanly
     const groupedY = painter.locate('grouped')!
     expect(groupedY).toBe(1)
     expect(painter.hitAt(4, 0)).toBeUndefined()
-    expect(painter.hitAt(4, groupedY)).toMatchObject({ itemId: 'grouped', rect: { x: 1, y: groupedY, width: 38, height: 1 } })
+    expect(painter.hitAt(4, groupedY)).toMatchObject({ itemId: 'grouped', disabled: false })
 
-    // Nested tool run: hovering run head spans head + all calls + all call bodies (matching `bandRow`)
+    // Nested tool run: run head resolves to run1; calls and their disabled bodies resolve to each call
     const runY = painter.locate('run1')!
     const call0Y = painter.locate('run1.item.0')!
     const call0BodyY = painter.locate('run1.item.0.body.0')!
     const call1Y = painter.locate('run1.item.1')!
     const call1BodyY = painter.locate('run1.item.1.body.0')!
-    expect(painter.hitAt(4, runY)).toMatchObject({ itemId: 'run1', rect: { x: 1, y: runY, width: 38, height: call1BodyY - runY + 1 } })
-    // Hovering an individual call or its disabled body spans ONLY that call + its body
-    expect(painter.hitAt(4, call0Y)).toMatchObject({ itemId: 'run1.item.0', rect: { x: 1, y: call0Y, width: 38, height: 2 } })
-    expect(painter.hitAt(4, call0BodyY)).toMatchObject({ itemId: 'run1.item.0', rawItemId: 'run1.item.0.body.0', rect: { x: 1, y: call0Y, width: 38, height: 2 } })
-    expect(painter.hitAt(4, call1Y)).toMatchObject({ itemId: 'run1.item.1', rect: { x: 1, y: call1Y, width: 38, height: 2 } })
-    expect(painter.hitAt(4, call1BodyY)).toMatchObject({ itemId: 'run1.item.1', rawItemId: 'run1.item.1.body.0', rect: { x: 1, y: call1Y, width: 38, height: 2 } })
+    expect(painter.hitAt(4, runY)).toMatchObject({ itemId: 'run1', rawItemId: 'run1' })
+    expect(painter.hitAt(4, call0Y)).toMatchObject({ itemId: 'run1.item.0', rawItemId: 'run1.item.0' })
+    expect(painter.hitAt(4, call0BodyY)).toMatchObject({ itemId: 'run1.item.0', rawItemId: 'run1.item.0.body.0' })
+    expect(painter.hitAt(4, call1Y)).toMatchObject({ itemId: 'run1.item.1', rawItemId: 'run1.item.1' })
+    expect(painter.hitAt(4, call1BodyY)).toMatchObject({ itemId: 'run1.item.1', rawItemId: 'run1.item.1.body.0' })
 
-    // Sub-item placed BEFORE its owner expands backward cleanly
+    // Sub-item placed BEFORE its owner resolves cleanly back to its owner
     const preEarlierY = painter.locate('pre.earlier')!
     const preY = painter.locate('pre')!
-    expect(painter.hitAt(4, preEarlierY)).toMatchObject({ itemId: 'pre', rawItemId: 'pre.earlier', isMoreRow: true, rect: { x: 1, y: preEarlierY, width: 38, height: 2 } })
-    expect(painter.hitAt(4, preY)).toMatchObject({ itemId: 'pre', rawItemId: 'pre', rect: { x: 1, y: preEarlierY, width: 38, height: 2 } })
+    expect(painter.hitAt(4, preEarlierY)).toMatchObject({ itemId: 'pre', rawItemId: 'pre.earlier', isMoreRow: true })
+    expect(painter.hitAt(4, preY)).toMatchObject({ itemId: 'pre', rawItemId: 'pre' })
 
     // Missing parent stops cleanly without crashing
     const orphanY = painter.locate('orphan')!
-    expect(painter.hitAt(4, orphanY)).toMatchObject({ itemId: 'orphan', disabled: false, rect: { x: 1, y: orphanY, width: 38, height: 1 } })
+    expect(painter.hitAt(4, orphanY)).toMatchObject({ itemId: 'orphan', disabled: false })
   })
 
   it('hit-tests windowed paintList rows, disclosure, input, filter, overflow arrows/more, and segment footer', () => {
@@ -803,9 +801,14 @@ describe('pure painter geometry helpers', () => {
     expect(region.contentOffset).toBe(5)
     lines = Array.from({ length: 24 }, (_, i) => `row ${String(i)}`)
     const regionLines = region.render(40).map(l => stripVTControlCharacters(l))
-    // Scrollbar at cols 38..39 -> 1-col scrollbar rect at col 39 spanning viewport height
-    expect(region.hitAt(39, 0)).toEqual({ kind: 'scrollbar', ratio: 0, rect: { x: 39, y: 0, width: 1, height: 5 } })
-    expect(region.hitAt(39, 4)).toEqual({ kind: 'scrollbar', ratio: 1, rect: { x: 39, y: 0, width: 1, height: 5 } })
+    // Scrollbar at cols 38..39 -> scrollbar hit omits hover rect and exposes revealScrollbar
+    expect(region.hitAt(39, 0)).toEqual({ kind: 'scrollbar', ratio: 0 })
+    expect(region.hitAt(39, 4)).toEqual({ kind: 'scrollbar', ratio: 1 })
+    expect(region.revealScrollbar()).toBe(false) // focusGated and unfocused
+    region.setScrollbarActive(true)
+    expect(region.revealScrollbar()).toBe(true) // wakes cleanly when hidden and focused
+    expect(region.revealScrollbar()).toBe(false) // already shown -> no duplicate transition
+    region.setScrollbarActive(false)
     // Tail pill on right side of last row -> exact pill span
     const pillText = ' ↓ 4 new · End '
     const pillStart = 38 - pillText.length
@@ -825,15 +828,23 @@ describe('pure painter geometry helpers', () => {
     expect(region.contentOffset).toBe(19)
     expect(region.jumpToTail()).toBe(false)
 
-    // BarredScrollView scrollbar hit & jumpToRatio
+    // BarredScrollView scrollbar hit, revealScrollbar, isOverflowing, & jumpToRatio
+    let barredRepaints = 0
     const barred = new BarredScrollView(child, {
       scrollbar: true,
       colors: () => colors,
       focusGated: false,
-      repaint: () => {},
+      repaint: () => { barredRepaints += 1 },
     })
+    expect(barred.isOverflowing).toBe(false)
+    expect(barred.revealScrollbar()).toBe(false)
     barred.updateLayout(24, 6, () => {})
-    expect(barred.hitAt(39, 3, 40, 6)).toEqual({ kind: 'scrollbar', ratio: 3 / 5, rect: { x: 39, y: 0, width: 1, height: 6 } })
+    expect(barred.isOverflowing).toBe(true)
+    expect(barred.revealScrollbar()).toBe(true)
+    expect(barredRepaints).toBe(1)
+    expect(barred.revealScrollbar()).toBe(false)
+    expect(barredRepaints).toBe(1)
+    expect(barred.hitAt(39, 3, 40, 6)).toEqual({ kind: 'scrollbar', ratio: 3 / 5 })
     expect(barred.hitAt(10, 3, 40, 6)).toBeUndefined()
     expect(barred.jumpToRatio(0.5)).toBe(true)
     expect(barred.scrollTop).toBe(9)
@@ -1006,7 +1017,7 @@ describe('CompiledSurface pointer interactions', () => {
     expect(emptyView.events.some(e => e.kind === 'activate' && e.actionId === 'create')).toBe(true)
   })
 
-  it('supports Ctrl+X full-block hover, selectable drag coexistence, and 1st-click focus vs 2nd-click/direct toggle in TranscriptView flow list', async () => {
+  it('omits hover bands in TranscriptView flow list while keeping selectable drag coexistence and 1st-click focus vs 2nd-click/direct toggle', async () => {
     const facts: TranscriptViewFacts = {
       turns: [{
         id: 'turn-1',
@@ -1043,70 +1054,57 @@ describe('CompiledSurface pointer interactions', () => {
     expect(view.surface.hitKind?.(interrupted.x, interrupted.y, 60, lines.length)).toEqual({ kind: 'none' })
     expect(view.surface.hitKind?.(closing.x, closing.y, 60, lines.length)).toEqual({ kind: 'none' })
 
-    // Every enabled conversation block highlights its FULL Ctrl+X block rect and classifies text as `'selectable'`
-    // so dragging across text hands off to TuiAltScreen drag-to-select & copy.
-    const promptRect = { x: 1, y: promptHead.y, width: 58, height: promptWrap.y - promptHead.y + 1 }
-    expect(promptRect.height).toBeGreaterThanOrEqual(2)
+    // Every enabled conversation block omits `hoverRect` so moving or scrolling over the stream stays visually calm,
+    // while classifying text as `'selectable'` for drag-to-select & copy coexistence.
+    expect(promptWrap.y).toBeGreaterThan(promptHead.y)
     expect(view.surface.hitKind?.(promptHead.x, promptHead.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.prompt',
-      hoverRect: promptRect,
     })
     expect(view.surface.hitKind?.(promptWrap.x, promptWrap.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.prompt',
-      hoverRect: promptRect,
     })
 
-    const ansRect = { x: 1, y: prose1.y, width: 58, height: prose2.y - prose1.y + 1 }
-    expect(ansRect.height).toBeGreaterThanOrEqual(2)
+    expect(prose2.y).toBeGreaterThan(prose1.y)
     expect(view.surface.hitKind?.(prose1.x, prose1.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.ans',
-      hoverRect: ansRect,
     })
     expect(view.surface.hitKind?.(prose2.x, prose2.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.ans',
-      hoverRect: ansRect,
     })
 
-    // Tool call head, body, and `… +8 more` ALL share the exact same full-block Ctrl+X band!
-    const toolRect = { x: 1, y: toolHead.y, width: 58, height: toolMore.y - toolHead.y + 1 }
-    expect(toolRect.height).toBe(3)
+    // Tool call head, body, and `… +8 more` share the owner targetKey without painting hover bands
+    expect(toolMore.y - toolHead.y + 1).toBe(3)
     expect(view.surface.hitKind?.(toolHead.x, toolHead.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.tool',
-      hoverRect: toolRect,
     })
     expect(view.surface.hitKind?.(toolBody.x, toolBody.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.tool',
-      hoverRect: toolRect,
     })
     expect(view.surface.hitKind?.(toolMore.x, toolMore.y, 60, lines.length)).toEqual({
       kind: 'chrome',
       targetKey: 'flow:stream:turn-1.tool',
-      hoverRect: toolRect,
     })
 
-    // Collapsed header disclosure glyph returns `chrome`, header text returns `selectable` (both full-block band)
+    // Collapsed header disclosure glyph returns `chrome`, header text returns `selectable`, both without hoverRect
     expect(view.surface.hitKind?.(hdrDisc.x, hdrDisc.y, 60, lines.length)).toEqual({
       kind: 'chrome',
       targetKey: 'flow:stream:turn-1.hdr',
-      hoverRect: { x: 1, y: hdr.y, width: 58, height: 1 },
     })
     expect(view.surface.hitKind?.(hdr.x, hdr.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.hdr',
-      hoverRect: { x: 1, y: hdr.y, width: 58, height: 1 },
     })
 
-    // Queued message is selectable with its own band
+    // Queued message is selectable without hoverRect
     expect(view.surface.hitKind?.(queued.x, queued.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:queued.q1',
-      hoverRect: { x: 1, y: queued.y, width: 58, height: 1 },
     })
 
     // 1st stationary click on an expanded block (assistant answer) focuses it WITHOUT emitting selection-accept!
@@ -1115,8 +1113,7 @@ describe('CompiledSurface pointer interactions', () => {
     expect(view.model.choice({ pagePath: [], controlId: 'stream' })?.focusedId).toBe('turn-1.ans')
     expect(view.events.filter(e => e.kind === 'selection-accept')).toHaveLength(0)
 
-    // Once focused (`Ctrl+X` mode active), hovering the ALREADY-focused block omits `hoverRect` (no double-highlight),
-    // while hovering any OTHER block still paints its full-block `hoverRect`!
+    // Once focused (`Ctrl+X` mode active), hovering neither the selected block nor any other block paints a hover band
     view.surface.focused = true
     expect(view.surface.hitKind?.(prose1.x, prose1.y, 60, lines.length)).toEqual({
       kind: 'selectable',
@@ -1125,8 +1122,20 @@ describe('CompiledSurface pointer interactions', () => {
     expect(view.surface.hitKind?.(toolBody.x, toolBody.y, 60, lines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:stream:turn-1.tool',
-      hoverRect: toolRect,
     })
+
+    // Non-virtual flow list (e.g. stream search-select with `highlight.current`) also omits `hoverRect` and stays selectable
+    const searchedView = mountInteractive(
+      TranscriptStream(facts, undefined, { pattern: 'assistant', caseSensitive: false, current: 0 }),
+      { flow: true, width: 60 },
+    )
+    const searchedLines = searchedView.renderPlain(60)
+    const searchedProse = findTextCell(searchedLines, 'assistant answer paragraph')
+    expect(searchedView.surface.hitKind?.(searchedProse.x, searchedProse.y, 60, searchedLines.length)).toEqual({
+      kind: 'selectable',
+      targetKey: 'list:stream:turn-1.ans',
+    })
+    expect(searchedView.surface.handlePointer?.(makePointerEvent(searchedProse.x, searchedProse.y), 60, searchedLines.length)).toBe(true)
 
     // Clicking a DIFFERENT expanded block (`toolBody`) moves focus without prematurely toggling it
     expect(view.surface.handlePointer?.(makePointerEvent(toolBody.x, toolBody.y), 60, lines.length)).toBe(true)
@@ -1182,7 +1191,6 @@ describe('CompiledSurface pointer interactions', () => {
     expect(soloSurface.hitKind?.(beta.x, beta.y, 40, soloLines.length)).toEqual({
       kind: 'selectable',
       targetKey: 'flow:solo-flow:b',
-      hoverRect: { x: 1, y: beta.y, width: 38, height: 1 },
     })
     // 1st click focuses 'b' without activating; 2nd click while focused activates!
     expect(soloSurface.handlePointer?.(makePointerEvent(beta.x, beta.y), 40, soloLines.length)).toBe(true)
@@ -1705,10 +1713,10 @@ describe('CompiledSurface pointer interactions', () => {
     expect(oob.surface.handleWheel?.('up', 0, 99, 60, oobLines.length)).toBe(false)
     expect(oob.surface.hitChildId?.(Number.NaN, 0, 60, oobLines.length)).toBeUndefined()
     expect(oob.surface.hitChildId?.(0, 99, 60, oobLines.length)).toBeUndefined()
-    // Clicking already-selected `choose` multiple row unchecks it
+    // Clicking already-selected `choose` multiple row unchecks it; row text is `'selectable'` for drag-to-copy
     const aRow = findTextCell(oobLines, 'Alpha')
     expect(oob.surface.hitKind?.(aRow.x, aRow.y, 60, oobLines.length)).toEqual({
-      kind: 'chrome',
+      kind: 'selectable',
       targetKey: 'list:nums:a',
       hoverRect: { x: 1, y: aRow.y, width: 58, height: 1 },
     })
@@ -2396,7 +2404,7 @@ describe('CompiledSurface pointer interactions', () => {
     }), { width: 32, height: 8 })
     const wLines = wrapped.renderPlain(32)
     expect(wrapped.surface.hitKind?.(4, 0, 32, wLines.length)).toEqual({
-      kind: 'chrome',
+      kind: 'selectable',
       targetKey: 'list:wrap:w1',
       hoverRect: { x: 1, y: 0, width: 30, height: 2 },
     })
@@ -2449,7 +2457,7 @@ describe('CompiledSurface pointer interactions', () => {
       hoverRect: { x: trigCell.x - 1, y: trigCell.y, width: 9, height: 1 },
     })
 
-    // 7. Expanded scroll: hovering collapse hint & scrollbar return exact surface-local hoverRect
+    // 7. Expanded scroll: hovering collapse hint keeps hoverRect; scrollbar omits hoverRect and supports drag scrubbing
     const exp = mountInteractive(ui.stack.column([
       ui.child(ui.scroll(ui.text(Array.from({ length: 20 }, (_, i) => `Doc ${String(i)}`).join('\n')), { scrollbar: true }), { basis: 0, grow: 1 }),
     ]), { width: 40, height: 8 })
@@ -2464,8 +2472,51 @@ describe('CompiledSurface pointer interactions', () => {
     expect(exp.surface.hitKind?.(39, 3, 40, 8)).toEqual({
       kind: 'chrome',
       targetKey: 'scroll:scrollbar',
-      hoverRect: { x: 39, y: 0, width: 1, height: 7 },
+      draggable: true,
     })
+    const expDrag = exp.surface.beginDrag?.(39, 3, 40, 8)
+    expect(expDrag).toBeDefined()
+    expect(expDrag!(10, 6)).toBe(true)
+    expect(exp.renderPlain(40).join('\n')).toContain('Doc 19')
+    expect(expDrag!(10, -5)).toBe(true)
+    expect(exp.renderPlain(40).join('\n')).toContain('Doc 0')
+    expect(exp.surface.beginDrag?.(5, 3, 40, 8)).toBeUndefined()
+
+    // ScrollRegion scrollbar also omits hoverRect and supports beginDrag scrubbing, while refusing when decisionOpen
+    const regScroll = mountInteractive(ui.surface({
+      title: 'Logs',
+      child: ui.stack.column([
+        ui.scroll(ui.stack.column(Array.from({ length: 20 }, (_, i) => ui.text(`Log ${String(i)}`))), { height: 5, scrollbar: true }),
+        ui.actions({ id: 'log-act', items: [{ id: 'del', label: 'Delete', confirm: { title: 'Sure?' } }] }),
+      ]),
+    }), { width: 40, height: 12 })
+    const regLines = regScroll.renderPlain(40)
+    const log0 = findTextCell(regLines, 'Log 0')
+    expect(regScroll.surface.hitKind?.(38, log0.y, 40, 12)).toEqual({
+      kind: 'chrome',
+      targetKey: 'scroll:scrollbar',
+      draggable: true,
+    })
+    const regDrag = regScroll.surface.beginDrag?.(38, log0.y + 4, 40, 12)
+    expect(regDrag).toBeDefined()
+    expect(regScroll.renderPlain(40).join('\n')).toContain('Log 19')
+    expect(regDrag!(2, log0.y)).toBe(true)
+    expect(regScroll.renderPlain(40).join('\n')).toContain('Log 0')
+    // Non-expanded layout ScrollView beginDrag also works (rows 0..4 are the scroll box; row 5 is the hint row)
+    const viewScroll = mountInteractive(ui.stack.column([
+      ui.child(ui.scroll(ui.text(Array.from({ length: 20 }, (_, i) => `View ${String(i)}`).join('\n')), { scrollbar: true }), { basis: 0, grow: 1 }),
+    ]), { width: 40, height: 6 })
+    viewScroll.renderPlain(40)
+    const viewDrag = viewScroll.surface.beginDrag?.(39, 4, 40, 6)
+    expect(viewDrag).toBeDefined()
+    expect(viewScroll.renderPlain(40).join('\n')).toContain('View 19')
+    expect(viewDrag!(5, 0)).toBe(true)
+    expect(viewScroll.renderPlain(40).join('\n')).toContain('View 0')
+    // Decision lock refuses beginDrag
+    const delBtn = findTextCell(regLines, 'Delete')
+    regScroll.surface.handlePointer?.(makePointerEvent(delBtn.x, delBtn.y), 40, 12)
+    regScroll.renderPlain(40)
+    expect(regScroll.surface.beginDrag?.(38, log0.y, 40, 12)).toBeUndefined()
 
     // 8. 2-row AdmissionRow (with active `mark: 'underline'`): row 0 resolves exact chip span, underline row 1 returns undefined
     const footer = compileMayflyUiNode(ui.stack.row([

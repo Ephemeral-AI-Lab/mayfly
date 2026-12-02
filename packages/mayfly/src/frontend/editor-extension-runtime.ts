@@ -316,18 +316,29 @@ export class EditorExtensionRuntime<Prepared extends { readonly text: string } =
     if (this.disposed || event.button !== 'left') return false
     const screen = this.options.ctx.mayflyScreen as { focusEditor?(): boolean } | undefined
     if (!this.ownFocused && screen?.focusEditor?.() === false) return true
+    const placeOptions = event.kind === 'double-click' && !event.isWindowActivation ? { activate: true } : undefined
     if (this.component === this.options.editor) {
-      return this.options.editor.placeCursorAtPoint?.(event.localX, event.localY) === true
+      return this.options.editor.placeCursorAtPoint?.(event.localX, event.localY, placeOptions) === true
     }
     const shellTarget = this.component as MayflyPointerTarget
     if (shellTarget.handlePointer !== undefined) {
       return shellTarget.handlePointer(event, width, height)
     }
-    return this.options.editor.placeCursorAtPoint?.(event.localX, event.localY) === true
+    return this.options.editor.placeCursorAtPoint?.(event.localX, event.localY, placeOptions) === true
   }
 
-  handleWheel(): boolean {
+  handleWheel(direction?: 'up' | 'down'): boolean {
+    if (this.disposed || direction === undefined) return false
+    if (this.options.editor.scrollByWheel?.(direction) === true) {
+      this.options.ctx.mayflyScreen.requestRender()
+      return true
+    }
     return false
+  }
+
+  containsWheel(): boolean {
+    if (this.disposed) return false
+    return this.options.editor.canScrollVertically?.() === true
   }
   private report(id: string, message: string, severity: MayflyFeedback['severity'] = 'error'): void {
     try { this.options.report(id, { message, severity }) } catch { /* feedback consumers cannot break editor work */ }

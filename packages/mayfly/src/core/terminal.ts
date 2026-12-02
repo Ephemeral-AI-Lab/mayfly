@@ -23,7 +23,7 @@ import {
   type TuiInputListener,
 } from '@earendil-works/pi-tui'
 import { decodePrintableKey } from '@earendil-works/pi-tui/dist/keys.js'
-import { getScrollViewBox, type LayoutBox, type LayoutFrame } from '@earendil-works/pi-tui/dist/layout.js'
+import { getScrollbarGeometry, getScrollViewBox, type LayoutBox, type LayoutFrame } from '@earendil-works/pi-tui/dist/layout.js'
 import { LAYOUT_NODE, type LayoutNode } from '@earendil-works/pi-tui/dist/layout-node.js'
 import { isImageLine } from '@earendil-works/pi-tui/dist/terminal-image.js'
 import { extractAnsiCode, getGraphemeSegmenter, visibleWidth } from '@earendil-works/pi-tui/dist/utils.js'
@@ -398,6 +398,7 @@ class SurfaceLaneContainer implements Component, MayflyPointerTarget {
       kind: hit.kind,
       targetKey: hit.targetKey === undefined ? `pane:${pane.id}` : `pane:${pane.id}:${hit.targetKey}`,
       ...(hoverRect === undefined ? {} : { hoverRect }),
+      ...(hit.draggable === true ? { draggable: true } : {}),
     }
   }
 
@@ -436,6 +437,23 @@ class SurfaceLaneContainer implements Component, MayflyPointerTarget {
     return component.handlePointer?.({ ...event, localY: paneLocalY }, width, paneHeight) === true || true
   }
 
+  beginDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    const { paneRects } = this.recordGeometry(width, height)
+    const pane = paneRects.find(candidate => localY >= candidate.y && localY < candidate.y + candidate.height)
+    if (pane === undefined) return undefined
+    const focusTarget = surfaceFocusTarget(pane.entry)
+    if (focusTarget !== null) {
+      if (!this.canSwitchFocus()) return undefined
+      this.manager.activate(this.placement, pane.id)
+      this.focusPane(focusTarget)
+    }
+    const paneLocalY = localY - pane.y + pane.rowOffset
+    const paneHeight = pane.height + pane.rowOffset
+    const component = pane.entry.component as ChildHitComponent
+    const drag = component.beginDrag?.(localX, paneLocalY, width, paneHeight)
+    return drag === undefined ? undefined : (nextX, nextY) => drag(nextX, nextY - pane.y + pane.rowOffset)
+  }
+
   handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
     const { paneRects } = this.recordGeometry(width, height)
     const pane = paneRects.find(candidate => localY >= candidate.y && localY < candidate.y + candidate.height)
@@ -444,6 +462,17 @@ class SurfaceLaneContainer implements Component, MayflyPointerTarget {
     const paneHeight = pane.height + pane.rowOffset
     const component = pane.entry.component as ChildHitComponent
     return component.handleWheel?.(direction, localX, paneLocalY, width, paneHeight) === true
+  }
+
+  containsWheel(localX: number, localY: number, width: number, height: number): boolean {
+    const { paneRects } = this.recordGeometry(width, height)
+    const pane = paneRects.find(candidate => localY >= candidate.y && localY < candidate.y + candidate.height)
+    if (pane === undefined) return false
+    if (surfaceFocusTarget(pane.entry) !== null) return true
+    const paneLocalY = localY - pane.y + pane.rowOffset
+    const paneHeight = pane.height + pane.rowOffset
+    const component = pane.entry.component as ChildHitComponent
+    return component.containsWheel?.(localX, paneLocalY, width, paneHeight) === true
   }
 
   /**
@@ -838,6 +867,8 @@ export interface MayflyTerminalRuntime {
    */
   contentStart(component: MayflyComponent): number | undefined
   setContentScrollHandler(handler: ((data: string) => boolean) | undefined): () => void
+  /** Register screen-level dismissal for blank clicks in the conversation stream (e.g. open Views, focused panes, active search). */
+  setContentBlankDismissHandler?(handler: { readonly canDismiss: () => boolean, readonly dismiss: () => boolean } | undefined): () => void
   /**
    * Show an overlay on the live renderer.
    * @param component - the overlay component.
@@ -1312,13 +1343,17 @@ export function startMayflyTerminal(
   let renderColumns = terminal.columns
   let renderRows = terminal.rows
   let pointerRouter: PointerRouter | undefined
+  let lastLayoutSnapshot: PointerLayoutSnapshot | undefined
   // pi-tui routes resize through requestRender too. A new viewport must
   // preempt its streaming frame timer just as keyboard input does.
   current.requestRender = (force = false) => {
     const resized = renderColumns !== terminal.columns || renderRows !== terminal.rows
     renderColumns = terminal.columns
     renderRows = terminal.rows
-    if (resized) pointerRouter?.reset()
+    if (resized) {
+      lastLayoutSnapshot = undefined
+      pointerRouter?.reset()
+    }
     requestRender(force || resized)
   }
   // TuiAltScreen registers its viewport listener in its constructor. Move it
@@ -1338,6 +1373,7 @@ export function startMayflyTerminal(
   const bottomChildren = new Set<MayflyComponent>()
   const bottomPinned = new Set<MayflyComponent>()
   let contentScrollHandler: ((data: string) => boolean) | undefined
+  let contentBlankDismissHandler: { readonly canDismiss: () => boolean, readonly dismiss: () => boolean } | undefined
   const removeContentScrollHandler = current.addInputListener(data => {
     /* exercised by the real PTY input path */
     if (contentScrollHandler?.(data) === true) {
@@ -1651,8 +1687,11 @@ export function startMayflyTerminal(
       ...(editorOverlay === undefined ? {} : { editorOverlay }),
     }
   }
-  const getLayout = (): PointerLayoutSnapshot | undefined =>
-    snapshotLayout((current as unknown as { currentLayout?: LayoutFrame }).currentLayout)
+  const getLayout = (): PointerLayoutSnapshot | undefined => {
+    const fresh = snapshotLayout((current as unknown as { currentLayout?: LayoutFrame }).currentLayout)
+    if (fresh !== undefined) lastLayoutSnapshot = fresh
+    return fresh ?? lastLayoutSnapshot
+  }
   const altSelection = current instanceof TuiAltScreen
     ? current as unknown as {
         selectionAnchor?: unknown
@@ -1672,6 +1711,24 @@ export function startMayflyTerminal(
     requestRender: () => { current.requestRender() },
     getOverlays,
     getLayout,
+    canDismissOnBlankClick: () => contentBlankDismissHandler?.canDismiss() === true,
+    dismissOnBlankClick: () => contentBlankDismissHandler?.dismiss() === true,
+    ...(scrollView === undefined ? {} : {
+      contentScrollbar: {
+        isOverflowing: () => scrollView.isOverflowing,
+        reveal: () => scrollView.revealScrollbar(),
+        isOnThumb: (screenX, screenY) => {
+          const layout = (current as unknown as { currentLayout?: LayoutFrame }).currentLayout
+          const box = layout === undefined ? undefined : getScrollViewBox(layout, scrollView)
+          const geometry = box === undefined ? undefined : getScrollbarGeometry(box)
+          return geometry !== undefined
+            && screenX === geometry.column
+            && screenY >= geometry.thumbTop
+            && screenY < geometry.thumbTop + geometry.thumbHeight
+        },
+        jumpToRatio: ratio => scrollView.jumpToRatio(ratio),
+      },
+    }),
     ...(altSelection === undefined ? {} : {
       clearSelection: () => {
         const hadBounds = altSelection.getSelectionBounds() !== undefined
@@ -1872,6 +1929,12 @@ export function startMayflyTerminal(
       contentScrollHandler = handler
       return () => {
         if (contentScrollHandler === handler) contentScrollHandler = undefined
+      }
+    },
+    setContentBlankDismissHandler(handler) {
+      contentBlankDismissHandler = handler
+      return () => {
+        if (contentBlankDismissHandler === handler) contentBlankDismissHandler = undefined
       }
     },
     showOverlay(component, options) {

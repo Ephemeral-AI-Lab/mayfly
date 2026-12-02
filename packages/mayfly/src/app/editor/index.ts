@@ -117,6 +117,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
   const previousSubmit = editor.onSubmit
   const previousKey = editor.onKey
   const previousTokenChange = editor.onTokenChange
+  const previousTokenActivate = editor.onTokenActivate
 
   const closePreview = (): void => {
     const active = preview
@@ -519,6 +520,7 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
       editor.onSubmit = previousSubmit
       editor.onKey = previousKey
       editor.onTokenChange = previousTokenChange
+      editor.onTokenActivate = previousTokenActivate
       if (options.extensionRuntime === undefined) editor.setAutocompleteProvider(EMPTY_PROVIDER)
       editor.setTokenSource(undefined)
       if (options.extensionRuntime === undefined) editor.setSubmitBarrier(undefined)
@@ -550,6 +552,12 @@ export function attachEditorFeatures(options: EditorFeatureOptions): EditorFeatu
     previousTokenChange?.(token)
     feedback.token(token)
     if (token !== undefined) options.notice.set('')
+  }
+  editor.onTokenActivate = token => {
+    if (disposed) return
+    previousTokenActivate?.(token)
+    if (token.kind === 'image') showImage(token)
+    else void editToken(token)
   }
   editor.onChange = text => {
     if (disposed) return

@@ -176,3 +176,66 @@ describe('SearchLine status', () => {
     expect(host.requestRender).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('SearchLine pointer interactions', () => {
+  const click = (localX: number, localY: number, overrides: Partial<{ button: 'left' | 'right', isWindowActivation: boolean }> = {}) => ({
+    kind: 'click' as const,
+    button: overrides.button ?? 'left',
+    localX,
+    localY,
+    screenX: localX,
+    screenY: localY,
+    modifiers: { shift: false, alt: false, ctrl: false },
+    isWindowActivation: overrides.isWindowActivation ?? false,
+  })
+
+  it('places the cursor on editable clicks (ASCII, CJK, and horizontally scrolled) and resumes edit when clicking a frozen line', () => {
+    const onReedit = vi.fn()
+    const options = { prefix: '/', onChange: vi.fn(), onAccept: vi.fn(), onAbandon: vi.fn(), onReedit } satisfies MayflySearchLineOptions
+    const host = { colors: () => undefined, keymap: () => undefined, requestRender: vi.fn() }
+    const search = new SearchLine(options, host)
+    search.focused = true
+    search.handleInput('ab中文cd')
+
+    // Row 1 (status), out-of-bounds, NaN, and non-left clicks are inert.
+    expect(search.hitKind(4, 1, 40)).toEqual({ kind: 'none' })
+    expect(search.hitKind(Number.NaN, 0, 40)).toEqual({ kind: 'none' })
+    expect(search.hitKind(50, 0, 40)).toEqual({ kind: 'none' })
+    expect(search.handlePointer(click(4, 1), 40)).toBe(false)
+    expect(search.handlePointer(click(4, 0, { button: 'right' }), 40)).toBe(false)
+
+    // Editable row 0 is `'selectable'` with no hover band and places cursor accurately on ASCII & wide CJK graphemes.
+    expect(search.hitKind(6, 0, 40)).toEqual({ kind: 'selectable', targetKey: 'search-line:input' })
+    // `  / ab中文cd`: col 4='a', 5='b', 6..7='中', 8..9='文', 10='c', 11='d'.
+    expect(search.handlePointer(click(5, 0), 40)).toBe(true)
+    search.handleInput('X')
+    expect(options.onChange).toHaveBeenLastCalledWith('aXb中文cd')
+    // Clicking second cell of wide char '中' (col 8 after inserting 'X') lands at '中'.
+    expect(search.handlePointer(click(8, 0), 40)).toBe(true)
+    search.handleInput('Y')
+    expect(options.onChange).toHaveBeenLastCalledWith('aXbY中文cd')
+    // Clicking past the end lands at end of pattern.
+    expect(search.handlePointer(click(35, 0), 40)).toBe(true)
+    search.handleInput('Z')
+    expect(options.onChange).toHaveBeenLastCalledWith('aXbY中文cdZ')
+
+    // Horizontally scrolled long pattern maps clicks accurately near end, middle, and start of the window.
+    search.handleInput('0123456789abcdefghij')
+    search.render(16)
+    expect(search.handlePointer(click(6, 0), 16)).toBe(true)
+    // Cursor is now in the middle of the long string -> clicking again exercises middle scroll window.
+    expect(search.handlePointer(click(8, 0), 16)).toBe(true)
+
+    // Frozen row 0 emits chrome hoverRect; window-activation click swallows without re-editing; regular click invokes onReedit.
+    search.setEditable(false)
+    expect(search.hitKind(5, 0, 40)).toEqual({
+      kind: 'chrome',
+      targetKey: 'search-line:edit',
+      hoverRect: { x: 2, y: 0, width: 38, height: 1 },
+    })
+    expect(search.handlePointer(click(5, 0, { isWindowActivation: true }), 40)).toBe(true)
+    expect(onReedit).not.toHaveBeenCalled()
+    expect(search.handlePointer(click(5, 0), 40)).toBe(true)
+    expect(onReedit).toHaveBeenCalledOnce()
+  })
+})

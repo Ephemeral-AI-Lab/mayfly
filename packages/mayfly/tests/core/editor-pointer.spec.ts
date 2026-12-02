@@ -116,17 +116,53 @@ describe('EditorAdapter.placeCursorAtPoint', () => {
     expect(editor.placeCursorAtPoint?.(25, 0)).toBe(true)
     expect(editor.caretOffset()).toBe(5)
 
-    // Mention token snaps mid-token clicks to token start and activates the token.
+    // Mention token snaps start & mid-token clicks to token start, marks it selected, and double-click fires onTokenActivate.
+    const activated: string[] = []
+    editor.onTokenActivate = token => { activated.push(`${token.kind}:${token.text}:${String(token.selected)}`) }
     editor.setTokenSource(line => {
       const start = line.indexOf('@src/app.ts')
       return start < 0 ? [] : [{ start, end: start + '@src/app.ts'.length, kind: 'mention' }]
     })
     editor.setText('see @src/app.ts now')
     editor.render(30)
-    // 'see ' is cols 2..5, '@src/app.ts' starts at col 6 (char 4); clicking col 10 (inside token) snaps to 4.
+    // 'see ' is cols 2..5, '@src/app.ts' starts at col 6 (char 4); clicking col 10 (inside token) snaps to 4 and selects it.
     expect(editor.placeCursorAtPoint?.(10, 0)).toBe(true)
     expect(editor.caretOffset()).toBe(4)
-    expect(editor.activeToken()).toEqual({ kind: 'mention', text: '@src/app.ts', selected: false })
+    expect(editor.activeToken()).toEqual({ kind: 'mention', text: '@src/app.ts', selected: true })
+    expect(activated).toEqual([])
+    // Clicking the token's first char with `{ activate: true }` activates it; clicking plain text clears selection without activating.
+    expect(editor.placeCursorAtPoint?.(6, 0, { activate: true })).toBe(true)
+    expect(activated).toEqual(['mention:@src/app.ts:true'])
+    expect(editor.placeCursorAtPoint?.(3, 0, { activate: true })).toBe(true)
+    expect(editor.activeToken()).toBeUndefined()
+    expect(activated).toEqual(['mention:@src/app.ts:true'])
+  })
+
+  it('scrolls overflowing multi-line drafts with mouse wheel while preserving short-draft passthrough', async () => {
+    const { editor } = await createEditorHarness(20, 16)
+    editor.setText('short\ndraft')
+    editor.render(20)
+    expect(editor.canScrollVertically?.()).toBe(false)
+    expect(editor.scrollByWheel?.('up')).toBe(false)
+    expect(editor.scrollByWheel?.('down')).toBe(false)
+
+    // 14 lines overflows maxVisibleLines (5 on 16-row terminal): caret starts at bottom (line 13), scrollOffset > 0.
+    editor.setText(Array.from({ length: 14 }, (_, i) => `row-${String(i)}`).join('\n'))
+    editor.render(20)
+    expect(editor.canScrollVertically?.()).toBe(true)
+    // Already at bottom -> wheel down returns false.
+    expect(editor.scrollByWheel?.('down')).toBe(false)
+    // Wheel up scrolls upward and moves cursor into the new visible window so subsequent render keeps the scrolled viewport!
+    expect(editor.scrollByWheel?.('up')).toBe(true)
+    const midRows = editor.render(20).map(row => row.replace(/\x1b\[[0-9;]*m|\x1b_pi:c\x07/gu, ''))
+    expect(midRows.join('\n')).not.toContain('row-13')
+    // Keep wheeling up until top (row-0 visible), then further wheel up returns false.
+    while (editor.scrollByWheel?.('up')) {}
+    expect(editor.scrollByWheel?.('up')).toBe(false)
+    expect(editor.render(20).map(row => row.replace(/\x1b\[[0-9;]*m|\x1b_pi:c\x07/gu, '')).join('\n')).toContain('row-0')
+    // Wheel down scrolls back downward cleanly.
+    expect(editor.scrollByWheel?.('down')).toBe(true)
+    expect(editor.render(20).map(row => row.replace(/\x1b\[[0-9;]*m|\x1b_pi:c\x07/gu, '')).join('\n')).not.toContain('row-0')
   })
 })
 
@@ -317,6 +353,8 @@ describe('EditorExtensionRuntime pointer integration', () => {
     expect(rendered[1]).toMatch(/^> hello world\s*$/u)
     expect(rendered.at(-1)).toBe('─'.repeat(40))
     expect(runtime.handleWheel()).toBe(false)
+    expect(runtime.handleWheel('up')).toBe(false)
+    expect(runtime.containsWheel()).toBe(false)
 
     // Focus gate: if focusEditor() returns false (e.g. capturing overlay open), click is swallowed.
     const focusSpy = vi.spyOn(screen, 'focusEditor').mockReturnValue(false)
@@ -336,7 +374,28 @@ describe('EditorExtensionRuntime pointer integration', () => {
     expect(runtime.handlePointer(pointerClick(8, 1), 40, 3)).toBe(true)
     expect(editor.caretOffset()).toBe(6)
 
-    // Plain shell fallback when frame fails validation calls placeCursorAtPoint directly.
+    // Double-clicking a token in the compiled shell activates it; window-activation double-click does not.
+    const runtimeActivated: string[] = []
+    editor.onTokenActivate = token => { runtimeActivated.push(token.text) }
+    editor.setTokenSource(line => {
+      const start = line.indexOf('@tok')
+      return start < 0 ? [] : [{ start, end: start + 4, kind: 'mention' }]
+    })
+    editor.setText('a @tok b')
+    runtime.render(40)
+    expect(runtime.handlePointer(pointerClick(5, 1, { kind: 'double-click', isWindowActivation: true }), 40, 3)).toBe(true)
+    expect(runtimeActivated).toEqual([])
+    expect(runtime.handlePointer(pointerClick(5, 1, { kind: 'double-click' }), 40, 3)).toBe(true)
+    expect(runtimeActivated).toEqual(['@tok'])
+
+    // Overflowing multi-line draft routes wheel through EditorExtensionRuntime and contains overscroll.
+    editor.setText(Array.from({ length: 14 }, (_, i) => `draft-${String(i)}`).join('\n'))
+    runtime.render(40)
+    expect(runtime.containsWheel()).toBe(true)
+    expect(runtime.handleWheel('down')).toBe(false)
+    expect(runtime.handleWheel('up')).toBe(true)
+
+    // Plain shell fallback when frame fails validation calls placeCursorAtPoint directly (and supports double-click token activate).
     const plainRuntime = new EditorExtensionRuntime({
       ctx,
       editor,
@@ -346,15 +405,20 @@ describe('EditorExtensionRuntime pointer integration', () => {
       frame: () => ({ kind: 'invalid' } as never),
     })
     plainRuntime.focused = true
+    editor.setText('a @tok b')
     editor.render(40)
     expect(plainRuntime.hitKind(3, 0, 40, 1)).toEqual({ kind: 'selectable', targetKey: 'editor:prompt' })
     expect(plainRuntime.handlePointer(pointerClick(3, 0), 40, 1)).toBe(true)
-    expect(editor.caretOffset()).toBe(3)
+    expect(editor.caretOffset()).toBe(2)
+    expect(plainRuntime.handlePointer(pointerClick(3, 0, { kind: 'double-click' }), 40, 1)).toBe(true)
+    expect(runtimeActivated).toEqual(['@tok', '@tok'])
 
     // Disposed runtime becomes inert.
     plainRuntime.dispose()
     expect(plainRuntime.hitKind(0, 0, 40, 1)).toEqual({ kind: 'none' })
     expect(plainRuntime.handlePointer(pointerClick(0, 0), 40, 1)).toBe(false)
+    expect(plainRuntime.handleWheel('up')).toBe(false)
+    expect(plainRuntime.containsWheel()).toBe(false)
     runtime.dispose()
   })
 })

@@ -457,12 +457,12 @@ type ResolvedSurfaceTarget =
   | { readonly kind: 'action', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'actions' }>, readonly item: MayflyActionItem, readonly hoverRect?: PointerRect | undefined }
   | { readonly kind: 'field-action', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'field-actions' }>, readonly actionId: string, readonly hoverRect?: PointerRect | undefined }
   | { readonly kind: 'form-field', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'form-field' }>, readonly hit: FormFieldHit, readonly hoverRect?: PointerRect | undefined }
-  | { readonly kind: 'flow-list', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'list' }>, readonly hit: FlowListHit, readonly hoverRect?: PointerRect | undefined }
+  | { readonly kind: 'flow-list', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'list' }>, readonly hit: FlowListHit }
   | { readonly kind: 'list', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'list' }>, readonly hit: ListHit, readonly hasSplitDetail: boolean, readonly hoverRect?: PointerRect | undefined }
   | { readonly kind: 'prompt', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'prompt' }>, readonly hit: PromptHit, readonly hoverRect?: PointerRect | undefined }
   | { readonly kind: 'hosted-prompt', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'hosted-prompt' }>, readonly col: number, readonly row: number }
-  | { readonly kind: 'scroll-region', readonly region: ScrollRegion, readonly hit: ScrollRegionHit, readonly hoverRect?: PointerRect | undefined }
-  | { readonly kind: 'scroll-view', readonly scroll: BarredScrollView, readonly hit: ScrollRegionHit, readonly hoverRect?: PointerRect | undefined }
+  | { readonly kind: 'scroll-region', readonly region: ScrollRegion, readonly hit: ScrollRegionHit, readonly hoverRect?: PointerRect | undefined, readonly track?: { readonly y: number, readonly height: number } | undefined }
+  | { readonly kind: 'scroll-view', readonly scroll: BarredScrollView, readonly hit: ScrollRegionHit, readonly track?: { readonly y: number, readonly height: number } | undefined }
   | { readonly kind: 'loader-cancel', readonly meta: Extract<PointerComponentMeta, { readonly kind: 'loader-cancel' }>, readonly hoverRect?: PointerRect | undefined }
 
 /** Resolve the clickable hint fragment at `localX` of a hint box, along with its control-local span rect. */
@@ -527,8 +527,7 @@ function hitListBox(
     const painter = host.flowListPainter(node)
     const hit = painter?.hitAt(localX, bodyY)
     if (hit === undefined || hit.disabled) return undefined
-    const localRect: PointerRect = { ...hit.rect, y: hit.rect.y + bodyTop }
-    return { kind: 'flow-list', meta, hit, hoverRect: projectBoxRect(host, box, localRect, safeW, safeH) }
+    return { kind: 'flow-list', meta, hit }
   }
   const focus = host.patternFocusFor(host.listGroupKey(node.id, pagePath))
   const fallbackLimit = host.flow && focus.focused ? host.viewport.rows : host.listRowLimit()
@@ -568,7 +567,13 @@ function hitListBox(
   )
   if (hit === undefined) return undefined
   const localRect: PointerRect = { ...hit.rect, y: hit.rect.y + bodyTop }
-  return { kind: 'list', meta, hit, hasSplitDetail, hoverRect: projectBoxRect(host, box, localRect, safeW, safeH) }
+  return {
+    kind: 'list',
+    meta,
+    hit,
+    hasSplitDetail,
+    ...(host.flow ? {} : { hoverRect: projectBoxRect(host, box, localRect, safeW, safeH) }),
+  }
 }
 
 function resolvePointerPath(
@@ -612,7 +617,7 @@ function resolveSurfaceTarget(host: PointerSurfaceHost, localX: number, localY: 
     }
     if (row < scrollHeight) {
       const scrollHit = expanded.scroll.hitAt(col, row, safeW, scrollHeight)
-      if (scrollHit !== undefined) return { kind: 'scroll-view', scroll: expanded.scroll, hit: scrollHit, hoverRect: scrollHit.rect }
+      if (scrollHit !== undefined) return { kind: 'scroll-view', scroll: expanded.scroll, hit: scrollHit, track: { y: 0, height: scrollHeight } }
     }
     return undefined
   }
@@ -712,12 +717,21 @@ function resolveSurfaceTarget(host: PointerSurfaceHost, localX: number, localY: 
       }
       case 'scroll-region': {
         const hit = meta.region.hitAt(cx, cy)
-        if (hit !== undefined) return { kind: 'scroll-region', region: meta.region, hit, hoverRect: projectBoxRect(host, box, hit.rect, safeW, safeH) }
+        if (hit !== undefined) {
+          if (hit.kind === 'scrollbar') {
+            const track = projectBoxRect(host, box, { x: 0, y: 0, width: box.rect.width, height: meta.region.viewportHeight }, safeW, safeH)
+            return { kind: 'scroll-region', region: meta.region, hit, track: track ?? { y: 0, height: meta.region.viewportHeight } }
+          }
+          return { kind: 'scroll-region', region: meta.region, hit, hoverRect: projectBoxRect(host, box, hit.rect, safeW, safeH) }
+        }
         break
       }
       case 'scroll-view': {
         const hit = meta.scroll.hitAt(cx, cy, box.rect.width, box.rect.height)
-        if (hit !== undefined) return { kind: 'scroll-view', scroll: meta.scroll, hit, hoverRect: projectBoxRect(host, box, hit.rect, safeW, safeH) }
+        if (hit !== undefined) {
+          const track = projectBoxRect(host, box, { x: 0, y: 0, width: box.rect.width, height: box.rect.height }, safeW, safeH)
+          return { kind: 'scroll-view', scroll: meta.scroll, hit, track: track ?? { y: 0, height: box.rect.height } }
+        }
         break
       }
       case 'loader-cancel': {
@@ -768,11 +782,9 @@ export function hitKindForSurface(host: PointerSurfaceHost, localX: number, loca
       return withHover('selectable', `field:${form.id}:${field.id}`, target.hoverRect)
     }
     case 'flow-list': {
-      const { node, pagePath } = target.meta
-      const currentFocusedId = flowFocusedId(host, node, pagePath)
-      const hoverRect = host.focused && currentFocusedId === target.hit.itemId ? undefined : target.hoverRect
+      const { node } = target.meta
       const kind = target.hit.onDisclosure || target.hit.isMoreRow ? 'chrome' : 'selectable'
-      return withHover(kind, `flow:${node.id}:${target.hit.itemId}`, hoverRect)
+      return { kind, targetKey: `flow:${node.id}:${target.hit.itemId}` }
     }
     case 'list': {
       const { hit, meta } = target
@@ -781,7 +793,7 @@ export function hitKindForSurface(host: PointerSurfaceHost, localX: number, loca
       if (hit.isInputRow) return withHover('selectable', `list:${meta.node.id}:${hit.itemId}`, target.hoverRect)
       if (hit.onDisclosure) return withHover('chrome', `list-disclosure:${meta.node.id}:${hit.itemId}`, target.hoverRect)
       if (hit.onSegment) return withHover('chrome', `list-segment:${meta.node.id}:${hit.itemId}`, target.hoverRect)
-      return withHover('chrome', `list:${meta.node.id}:${hit.itemId}`, target.hoverRect)
+      return withHover('selectable', `list:${meta.node.id}:${hit.itemId}`, target.hoverRect)
     }
     case 'prompt': {
       const { hit, meta } = target
@@ -791,8 +803,11 @@ export function hitKindForSurface(host: PointerSurfaceHost, localX: number, loca
     }
     case 'hosted-prompt': return { kind: 'selectable', targetKey: `editor:${target.meta.node.id}` }
     case 'scroll-region':
+      return target.hit.kind === 'scrollbar'
+        ? { kind: 'chrome', targetKey: 'scroll:scrollbar', draggable: true }
+        : withHover('chrome', `scroll:${target.hit.kind}`, target.hoverRect)
     case 'scroll-view':
-      return withHover('chrome', `scroll:${target.hit.kind}`, target.hoverRect)
+      return { kind: 'chrome', targetKey: 'scroll:scrollbar', draggable: true }
     case 'loader-cancel': return withHover('chrome', `loader-cancel:${target.meta.cancelActionId}`, target.hoverRect)
   }
 }
@@ -932,8 +947,8 @@ export function handlePointerForSurface(host: PointerSurfaceHost, event: MayflyP
     }
     case 'hosted-prompt': {
       host.focusEditor()
-      const editor = host.editor as (MayflyEditor & { placeCursorAtPoint?(col: number, row: number): boolean }) | undefined
-      editor?.placeCursorAtPoint?.(target.col, target.row)
+      const editor = host.editor as (MayflyEditor & { placeCursorAtPoint?(col: number, row: number, options?: { readonly activate?: boolean }): boolean }) | undefined
+      editor?.placeCursorAtPoint?.(target.col, target.row, event.kind === 'double-click' ? { activate: true } : undefined)
       host.markDirty()
       return true
     }
@@ -1104,6 +1119,32 @@ function handleListClick(
   }
   host.markDirty()
   return true
+}
+
+/** Start a scrollbar drag gesture when pressing an overflowing `ScrollRegion` or `BarredScrollView` scrollbar column. */
+export function beginDragForSurface(
+  host: PointerSurfaceHost,
+  localX: number,
+  localY: number,
+  width: number,
+  height: number,
+): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+  if (host.decisionOpen) return undefined
+  const target = resolveSurfaceTarget(host, localX, localY, width, height)
+  if (target === undefined || (target.kind !== 'scroll-region' && target.kind !== 'scroll-view') || target.hit.kind !== 'scrollbar') {
+    return undefined
+  }
+  const track = target.track!
+  const scrollTarget = target.kind === 'scroll-region' ? target.region : target.scroll
+  const scrub = (nextLocalY: number): boolean => {
+    const ratio = track.height <= 1 ? 0 : Math.max(0, Math.min(1, (Math.floor(nextLocalY) - track.y) / (track.height - 1)))
+    const revealed = scrollTarget.revealScrollbar()
+    const moved = scrollTarget.jumpToRatio(ratio)
+    if (moved || revealed) host.markDirty()
+    return moved || revealed
+  }
+  scrub(localY)
+  return (_nextLocalX, nextLocalY) => scrub(nextLocalY)
 }
 
 /** Route vertical pointer wheel steps to the innermost scroll region, scroll view, or windowed list under `(localX, localY)`. */

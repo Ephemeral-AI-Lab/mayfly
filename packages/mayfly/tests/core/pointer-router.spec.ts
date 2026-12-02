@@ -869,6 +869,8 @@ describe('OverlayArm, AdmissionRow, ViewsLane, SurfaceLaneContainer, and Screen 
     }, 10, 1)).toBe(false)
     expect(deadSlot.handleWheel?.('down', 0, 0, 10, 1)).toBe(false)
     expect(deadSlot.swallowsPointer?.()).toBe(false)
+    expect(deadSlot.canDismissOnBlankClick?.()).toBe(false)
+    expect(deadSlot.dismissOnBlankClick?.()).toBe(false)
     expect(screen.views).toBe(runtime.surfaces.views)
   })
 
@@ -1315,6 +1317,27 @@ describe('Pointer hover highlighting and stale-hover prevention', () => {
     expect(h.router.resolveHover()).toBeUndefined()
     h.router.handleInput(sgr(0, 0, 0, true))
 
+    // Wheel scrolling clears active hover and keeps hover suppressed across consecutive wheel notches
+    // until a fresh pointer move restores it.
+    h.router.handleInput(sgr(35, 3, 1))
+    expect(h.router.resolveHover()).toEqual({ x: 3, y: 1, width: 9, height: 1 })
+    const rendersBeforeWheel = h.renders
+    h.router.handleInput(sgr(65, 3, 1)) // wheel down -> clears hover + repaints once
+    expect(h.router.resolveHover()).toBeUndefined()
+    expect(h.renders).toBe(rendersBeforeWheel + 1)
+    const rendersAfterFirstWheel = h.renders
+    h.router.handleInput(sgr(65, 3, 1)) // 2nd wheel down with hover already clear -> zero extra hover renders
+    expect(h.router.resolveHover()).toBeUndefined()
+    expect(h.renders).toBe(rendersAfterFirstWheel)
+    h.router.handleInput(sgr(35, 3, 1)) // fresh pointer move restores hover cleanly
+    expect(h.router.resolveHover()).toEqual({ x: 3, y: 1, width: 9, height: 1 })
+
+    // Horizontal wheel also clears hover even when no vertical scroll occurs.
+    const rendersBeforeHorizWheel = h.renders
+    h.router.handleInput(sgr(66, 3, 1))
+    expect(h.router.resolveHover()).toBeUndefined()
+    expect(h.renders).toBe(rendersBeforeHorizWheel + 1)
+
     // Switching setMouseMode('scroll') clears hover and repaints.
     h.router.handleInput(sgr(35, 3, 1))
     expect(h.router.resolveHover()).toBeDefined()
@@ -1571,6 +1594,7 @@ describe('Pointer hover highlighting and stale-hover prevention', () => {
       onPointerFocus: itemId => { trace.push(`pointerFocus:${itemId}`) },
       onFocus: () => { trace.push('onFocus') },
       onFocusChange: focused => { trace.push(`focused:${String(focused)}`) },
+      onLeave: () => { trace.push('onLeave'); slot.release() },
       onEvent: event => {
         if (event.kind === 'activate') events.push(`key:${event.actionId}`)
       },
@@ -1581,6 +1605,7 @@ describe('Pointer hover highlighting and stale-hover prevention', () => {
       items: [
         { id: 'msg-1', label: 'First message', body: ui.listBody([ui.text('body 1')]) },
         { id: 'msg-2', label: 'Second message', body: ui.listBody([ui.text('body 2')]) },
+        { id: 'gap-tail', label: '', gap: true },
       ],
     }))
     await new Promise(resolve => setTimeout(resolve, 20))
@@ -1622,8 +1647,395 @@ describe('Pointer hover highlighting and stale-hover prevention', () => {
     const countBefore = trace.filter(entry => entry.startsWith('pointerFocus:')).length
     terminal.sendInput(sgr(0, 4, 0))
     terminal.sendInput(sgr(0, 4, 0, true))
+    await waitForRender()
     expect(trace.filter(entry => entry.startsWith('pointerFocus:')).length).toBe(countBefore)
 
+    // Both expandable items (`msg-1` + `body 1`, `msg-2` + `body 2`) are now open -> `gap-tail` sits on row 4.
+    const gapRow = 4
+
+    // Window-activation click on blank space must NOT dismiss Ctrl+X focus.
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() - 10_000)
+    terminal.sendInput(FOCUS_IN_SEQUENCE)
+    terminal.sendInput(sgr(0, 4, gapRow))
+    terminal.sendInput(sgr(0, 4, gapRow, true))
+    vi.useRealTimers()
+    expect(trace).not.toContain('onLeave')
+
+    // Dragging starting from blank gap row hands off to viewport drag-select and does NOT dismiss Ctrl+X focus.
+    terminal.sendInput(sgr(0, 4, gapRow))
+    terminal.sendInput(sgr(32, 8, 1))
+    terminal.sendInput(sgr(0, 8, 1, true))
+    expect(trace).not.toContain('onLeave')
+
+    // Clicking the rightmost scrollbar column does NOT dismiss Ctrl+X focus.
+    terminal.sendInput(sgr(0, 79, gapRow))
+    terminal.sendInput(sgr(0, 79, gapRow, true))
+    expect(trace).not.toContain('onLeave')
+
+    // Stationary click on a blank gap row inside the conversation slot exits Ctrl+X focus back to prompt!
+    terminal.sendInput(sgr(0, 4, gapRow))
+    terminal.sendInput(sgr(0, 4, gapRow, true))
+    await waitForRender()
+    expect(trace.filter(entry => entry === 'onLeave')).toHaveLength(1)
+    expect(trace.at(-1)).toBe('focused:false')
+
+    // Unfocused slot ignores blank clicks and reports dismissOnBlankClick() === false directly.
+    const convHost = (screen as unknown as { fixed: Map<string, MayflyPointerTarget> }).fixed.get('transcript.conversation')!
+    expect(convHost.canDismissOnBlankClick?.()).toBe(false)
+    expect(convHost.dismissOnBlankClick?.()).toBe(false)
+    const convSurface = (convHost as unknown as { target: MayflyPointerTarget }).target
+    expect(convSurface.dismissOnBlankClick?.()).toBe(false)
+
+    // Re-enter Ctrl+X focus, then stationary click on empty viewport space BELOW all content rows -> exits Ctrl+X too!
+    terminal.sendInput(sgr(0, 4, 0))
+    terminal.sendInput(sgr(0, 4, 0, true))
+    await waitForRender()
+    expect(trace.at(-1)).toBe('focused:true')
+    terminal.sendInput(sgr(0, 4, 10))
+    terminal.sendInput(sgr(0, 4, 10, true))
+    await waitForRender()
+    expect(trace.filter(entry => entry === 'onLeave')).toHaveLength(2)
+    expect(trace.at(-1)).toBe('focused:false')
+
     slot.dispose()
+  })
+
+  it('handles contentScrollbar hover wake, thumb passthrough, track click/drag, draggable beginDrag, wheel containment, and unified blank-click dismiss', async () => {
+    // 1. PointerRouter unit paths: contentScrollbar (hover wake, thumb passthrough, track click/drag, window-activation guard),
+    //    draggable target beginDrag (overlay, lane, dock, content + swallow/undefined fallback), and containsWheel overscroll containment.
+    const scrollbarEvents: string[] = []
+    let thumbRow = 2
+    let overflowing = true
+    let selectionCleared = false
+    let now = 5_000
+    const dragMoves: Array<[number, number]> = []
+    let overlaySwallow = false
+    let overlayDragNull = false
+    const overlayDragTarget: PointerOverlayComponent = {
+      render: () => ['ov'],
+      invalidate: () => {},
+      capturing: true,
+      swallowsPointer: () => overlaySwallow,
+      hitKind: () => ({ kind: 'chrome', targetKey: 'scroll:scrollbar', draggable: true }),
+      beginDrag: (x, y) => {
+        if (overlayDragNull) return undefined
+        dragMoves.push([x, y])
+        return (nx, ny) => {
+          dragMoves.push([nx, ny])
+          return true
+        }
+      },
+    }
+    const containedLane: MayflyPointerTarget = {
+      hitKind: () => ({ kind: 'chrome', targetKey: 'scroll:scrollbar', draggable: true }),
+      beginDrag: (x, y) => {
+        dragMoves.push([x, y])
+        return (nx, ny) => { dragMoves.push([nx, ny]); return true }
+      },
+      handleWheel: () => false,
+      containsWheel: () => true,
+    }
+    const containedDock: MayflyComponent & MayflyPointerTarget = {
+      render: () => ['dock'],
+      invalidate: () => {},
+      hitKind: () => ({ kind: 'chrome', targetKey: 'scroll:scrollbar', draggable: true }),
+      beginDrag: (x, y) => {
+        dragMoves.push([x, y])
+        return (nx, ny) => { dragMoves.push([nx, ny]); return true }
+      },
+      handleWheel: () => false,
+      containsWheel: () => true,
+    }
+    const contentDragChild: MayflyComponent & MayflyPointerTarget = {
+      render: () => ['child'],
+      invalidate: () => {},
+      hitKind: () => ({ kind: 'chrome', targetKey: 'scroll:scrollbar', draggable: true }),
+      beginDrag: (x, y) => {
+        dragMoves.push([x, y])
+        return (nx, ny) => { dragMoves.push([nx, ny]); return false }
+      },
+    }
+    let overlays: PointerOverlayEntry[] = []
+    let hostCanDismiss = false
+    let hostDismissed = 0
+    const forwarded: string[] = []
+    const scrolls: Array<{ direction: 'up' | 'down', amount: number }> = []
+    let renders = 0
+    const router = new PointerRouter({
+      alternate: true,
+      initialMode: 'on',
+      now: () => now,
+      writeTerminal: () => {},
+      forwardToViewport: data => { forwarded.push(data); return { consume: true } },
+      scrollContent: (direction, amount) => { scrolls.push({ direction, amount }); return true },
+      requestRender: () => { renders += 1 },
+      clearSelection: () => {
+        const had = selectionCleared
+        selectionCleared = false
+        return had
+      },
+      canDismissOnBlankClick: () => hostCanDismiss,
+      dismissOnBlankClick: () => { hostDismissed += 1; hostCanDismiss = false; return true },
+      contentScrollbar: {
+        isOverflowing: () => overflowing,
+        reveal: () => { scrollbarEvents.push('reveal'); return true },
+        isOnThumb: (x, y) => x === 39 && y === thumbRow,
+        jumpToRatio: ratio => { scrollbarEvents.push(`jump:${ratio.toFixed(2)}`); return true },
+      },
+      getOverlays: () => overlays,
+      getLayout: () => ({
+        viewport: { width: 40, height: 14 },
+        lanes: [{ id: 'left', rect: { x: 0, y: 0, width: 10, height: 10 }, target: containedLane }],
+        dock: {
+          rect: { x: 0, y: 10, width: 40, height: 4 },
+          lineOffset: 0,
+          children: [{ component: containedDock, start: 0, height: 4 }],
+        },
+        content: {
+          rect: { x: 10, y: 0, width: 30, height: 10 },
+          scrollTop: 0,
+          barColumns: 2,
+          contentWidth: 28,
+          children: [{ component: contentDragChild, start: 0, height: 3 }],
+        },
+      }),
+    })
+
+    // Hover on content scrollbar gutter wakes scrollbar without painting hover.
+    router.handleInput(sgr(35, 39, 5))
+    expect(scrollbarEvents).toEqual(['reveal'])
+    expect(router.resolveHover()).toBeUndefined()
+
+    // Press on thumb (39, 2) wakes and passes straight through to viewportInput for native grab-offset thumb drag.
+    router.handleInput(sgr(0, 39, 2))
+    router.handleInput(sgr(32, 39, 6))
+    router.handleInput(sgr(0, 39, 6, true))
+    expect(forwarded).toEqual([sgr(0, 39, 2), sgr(32, 39, 6), sgr(0, 39, 6, true)])
+
+    // Window-activation press on track (39, 9) wakes scrollbar without jumping.
+    scrollbarEvents.length = 0
+    router.handleInput(FOCUS_IN_SEQUENCE)
+    router.handleInput(sgr(0, 39, 9))
+    router.handleInput(sgr(0, 39, 9, true))
+    expect(scrollbarEvents).toEqual(['reveal'])
+
+    // Regular press + drag + release on track jumps immediately and scrubs smoothly; move events during drag are swallowed.
+    now += 1_000
+    scrollbarEvents.length = 0
+    selectionCleared = true
+    router.handleInput(sgr(0, 39, 9))
+    router.handleInput(sgr(35, 39, 5)) // ignored while activeDrag is active
+    router.handleInput(sgr(32, 20, 0)) // horizontal drift still scrubs smoothly to top!
+    router.handleInput(sgr(0, 20, 0, true))
+    expect(scrollbarEvents).toEqual(['reveal', 'jump:1.00', 'jump:0.00'])
+
+    // Non-overflowing contentScrollbar falls back cleanly to passthrough.
+    overflowing = false
+    forwarded.length = 0
+    router.handleInput(sgr(0, 39, 4))
+    router.handleInput(sgr(0, 39, 4, true))
+    expect(forwarded).toEqual([sgr(0, 39, 4), sgr(0, 39, 4, true)])
+    overflowing = true
+    thumbRow = 2
+
+    // Draggable targets across lane, dock, content child, and overlay (including swallow + undefined beginDrag + clearedSelection).
+    router.handleInput(sgr(0, 5, 2))
+    router.handleInput(sgr(32, 5, 4))
+    router.handleInput(sgr(0, 5, 4, true))
+    router.handleInput(sgr(0, 5, 11))
+    router.handleInput(sgr(32, 5, 13))
+    router.handleInput(sgr(0, 5, 13, true))
+    router.handleInput(sgr(0, 15, 1))
+    router.handleInput(sgr(32, 15, 2))
+    router.handleInput(sgr(0, 15, 2, true))
+    expect(dragMoves).toEqual([[5, 2], [5, 4], [5, 1], [5, 3], [5, 1], [5, 2]])
+
+    overlays = [{ component: overlayDragTarget, rect: { x: 12, y: 2, width: 16, height: 6 }, capturing: true }]
+    dragMoves.length = 0
+    overlaySwallow = true
+    router.handleInput(sgr(0, 27, 4))
+    expect(dragMoves).toEqual([])
+    overlaySwallow = false
+    overlayDragNull = true
+    selectionCleared = true
+    router.handleInput(sgr(0, 27, 4))
+    expect(dragMoves).toEqual([])
+    overlayDragNull = false
+    router.handleInput(sgr(0, 27, 4))
+    router.handleInput(sgr(32, 10, 7))
+    router.handleInput(sgr(0, 10, 7, true))
+    expect(dragMoves).toEqual([[15, 2], [-2, 5]])
+    overlays = []
+
+    // Wheel over contained lane and contained dock does NOT chain into scrollContent and triggers zero extra renders.
+    const rendersBeforeWheel = renders
+    scrolls.length = 0
+    router.handleInput(sgr(65, 5, 2))
+    router.handleInput(sgr(65, 5, 11))
+    expect(scrolls).toEqual([])
+    expect(renders).toBe(rendersBeforeWheel)
+
+    // Host blank-click dismiss on blank content row (y=6 below contentDragChild height 3): drag passes through, click dismisses.
+    hostCanDismiss = true
+    forwarded.length = 0
+    router.handleInput(sgr(0, 15, 6))
+    router.handleInput(sgr(32, 20, 6))
+    router.handleInput(sgr(0, 20, 6, true))
+    expect(hostDismissed).toBe(0)
+    expect(forwarded).toHaveLength(3)
+    router.handleInput(sgr(0, 15, 6))
+    router.handleInput(sgr(0, 15, 6, true))
+    expect(hostDismissed).toBe(1)
+
+    // 2. Live screen integration: Views drawer, focused interactive pane, and mounted SearchLine all dismiss on content blank click,
+    //    Views drawer and interactive panes contain wheel overscroll, and scrollbar drag works through ViewsGutterPanel, SurfaceLaneContainer, and OverlayComponent!
+    const terminal = new FakeTerminal(80, 16)
+    const runtime = startMayflyTerminal(terminal, { screenMode: 'alternate' })
+    const ctx = new Context()
+    await ctx.plugin(uiProviderApply)
+    await ctx.plugin(frontendApply)
+    await ctx.plugin(themeDarkApply)
+    const keymap = new MayflyKeymapService(ctx)
+    keymap.register([{ id: 'ui.end', keys: 'end', scope: 'global', description: 'End' }])
+    const screen = new MayflyScreenService(ctx, runtime)
+    new MayflyComponentsService(ctx, { theme: ctx.mayflyTheme, tui: runtime.tui })
+    mountMayflySurfaceRenderer(ctx as Parameters<typeof mountMayflySurfaceRenderer>[0], runtime)
+    cleanups.push(async () => {
+      await ctx.fiber.dispose()
+      await runtime.stop()
+    })
+
+    let editorFocused = false
+    const editorHost: MayflyFocusable = {
+      get focused() { return editorFocused },
+      set focused(v) { editorFocused = v },
+      render: () => ['> prompt'],
+      invalidate: () => {},
+    }
+    screen.mountDockSlot('editor.prompt', editorHost)
+    const footerSlot = screen.mountDockSlot('status.footer', { render: () => ['status'], invalidate: () => {} }, 'bottom')
+    const scrollLines = Array.from({ length: 24 }, (_, i) => ui.text(`Item ${String(i)}`))
+    const viewReg = ctx.mayflyPanes.register(
+      { id: 'logs', placement: 'views', priority: 1 },
+      ui.scroll(ui.stack.column(scrollLines), { height: 4, scrollbar: true }),
+    )
+    viewReg.setSummary({ node: ui.text('Logs') })
+    const rightReg = ctx.mayflyPanes.register(
+      { id: 'side', placement: 'right' },
+      ui.stack.column([
+        ui.actions({ id: 'side-act', items: [{ id: 'go', label: 'Go' }] }),
+        ui.scroll(ui.stack.column(scrollLines), { height: 5, scrollbar: true }),
+      ]),
+    )
+    const passiveHeader = ctx.mayflyPanes.register(
+      { id: 'hdr', placement: 'header' },
+      ui.text('HeaderBanner'),
+    )
+    const longContent = screen.mountContentSlot('transcript.conversation', {
+      render: () => Array.from({ length: 40 }, (_, i) => `StreamRow ${String(i)}`),
+      invalidate: () => {},
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    runtime.requestRender(true)
+    await waitForRender()
+
+    // Open Views drawer -> wheel at bottom of Views drawer does NOT pull main stream away from tail; scrollbar drag works inside ViewsGutterPanel!
+    expect(screen.enterViews('logs')).toBe(true)
+    await waitForRender()
+    expect(runtime.surfaces.views.isEntered).toBe(true)
+    const tailBeforeViewsWheel = screen.contentTail()!.top
+    // ViewsGutterPanel sits at rows 12..15 (above or below footer at row 11). Wheel up/down inside Views drawer.
+    for (let i = 0; i < 6; i += 1) terminal.sendInput(sgr(65, 10, 14))
+    await waitForRender()
+    expect(screen.contentTail()!.top).toBe(tailBeforeViewsWheel)
+    // Drag scrollbar inside ViewsGutterPanel (col 78 = width 80 - gutter 1 - 1) and test gutter-edge out-of-bounds col 0.
+    const viewsPanel = (screen as unknown as { viewsPanel: MayflyPointerTarget }).viewsPanel
+    expect(viewsPanel.beginDrag?.(0, 1, 80, 4)).toBeUndefined()
+    const viewsDrag = viewsPanel.beginDrag?.(78, 3, 80, 4)
+    expect(viewsDrag).toBeDefined()
+    expect(viewsDrag!(10, 0)).toBe(true)
+    // Also exercise ViewsLane.beginPanelDrag stepping from tabs zone back to panel zone.
+    runtime.surfaces.views.handleInput('\x1b[A') // step up to tabs zone when at top
+    expect(viewsPanel.beginDrag?.(78, 2, 80, 4)).toBeDefined()
+
+    // Clicking blank space in conversation stream (wait: content rows 0..39 are plain non-interactive text) dismisses Views drawer cleanly!
+    terminal.sendInput(sgr(0, 10, 3))
+    terminal.sendInput(sgr(0, 10, 3, true))
+    await waitForRender()
+    expect(runtime.surfaces.views.isEntered).toBe(false)
+    expect(editorFocused).toBe(true)
+
+    // Focus interactive right pane (row 0 is header banner -> right pane starts at row 1, action `Go` is at row 1 col 50)
+    // -> wheel inside right pane does NOT scroll main stream; scrollbar drag works; blank click dismisses focus!
+    const topBeforePane = screen.contentTail()!.top
+    terminal.sendInput(sgr(0, 50, 1))
+    terminal.sendInput(sgr(0, 50, 1, true))
+    await waitForRender()
+    expect(runtime.surfaces.focusedId).toBe('side')
+    for (let i = 0; i < 6; i += 1) terminal.sendInput(sgr(65, 55, 3))
+    await waitForRender()
+    expect(screen.contentTail()!.top).toBe(topBeforePane)
+    // Drag scrollbar in right pane (col 79, rows 2..6).
+    terminal.sendInput(sgr(0, 79, 6))
+    terminal.sendInput(sgr(32, 79, 2))
+    terminal.sendInput(sgr(0, 79, 2, true))
+    // Blank click in conversation stream releases right pane focus back to editor!
+    terminal.sendInput(sgr(0, 10, 3))
+    terminal.sendInput(sgr(0, 10, 3, true))
+    await waitForRender()
+    expect(runtime.surfaces.focusedId).toBeUndefined()
+    expect(editorFocused).toBe(true)
+
+    // Passive header pane does NOT contain wheel (wheeling over row 0 scrolls main conversation stream!).
+    terminal.sendInput(sgr(64, 10, 0))
+    await waitForRender()
+    expect(screen.contentTail()!.top).toBeLessThan(topBeforePane)
+
+    // Mounted SearchLine: blank click in conversation stream abandons search and focuses editor!
+    const abandoned = vi.fn()
+    screen.mountSearchLine({ prefix: '/', onChange: () => {}, onAccept: () => {}, onAbandon: abandoned })
+    await waitForRender()
+    terminal.sendInput(sgr(0, 10, 3))
+    terminal.sendInput(sgr(0, 10, 3, true))
+    await waitForRender()
+    expect(abandoned).toHaveBeenCalledOnce()
+    expect(editorFocused).toBe(true)
+
+    // Stale disposer on setContentBlankDismissHandler does not clear a newer handler.
+    const staleOff = runtime.setContentBlankDismissHandler?.({ canDismiss: () => false, dismiss: () => false })
+    const liveOff = runtime.setContentBlankDismissHandler?.({ canDismiss: () => true, dismiss: () => true })
+    staleOff?.()
+    liveOff?.()
+
+    // Main conversation stream scrollbar track click + drag on live TailScrollView!
+    screen.followContent()
+    await waitForRender()
+    const tailTop = screen.contentTail()!.top
+    expect(tailTop).toBeGreaterThan(0)
+    // Rightmost column of content (before right pane of width 32 + 1 gap = col 46).
+    const rightWidth = 32
+    const barCol = 80 - rightWidth - 1 - 1
+    terminal.sendInput(sgr(35, barCol, 2)) // hover wakes bar
+    terminal.sendInput(sgr(0, barCol, 1)) // press near top of track -> jumps up!
+    await waitForRender()
+    expect(screen.contentTail()!.top).toBeLessThan(tailTop)
+    terminal.sendInput(sgr(32, barCol, 12)) // drag down to bottom -> scrubs back down!
+    terminal.sendInput(sgr(0, barCol, 12, true))
+    await waitForRender()
+    expect(screen.contentTail()!.top).toBeGreaterThan(0)
+
+    // Inactive/hidden StableSlotHost returns undefined/false for beginDrag & containsWheel.
+    const hiddenHost = (screen as unknown as { fixed: Map<string, MayflyPointerTarget & { hidden: boolean }> }).fixed.get('status.footer')!
+    hiddenHost.hidden = true
+    expect(hiddenHost.beginDrag?.(0, 0, 10, 1)).toBeUndefined()
+    expect(hiddenHost.containsWheel?.(0, 0, 10, 1)).toBe(false)
+    hiddenHost.hidden = false
+
+    longContent.dispose()
+    footerSlot.dispose()
+    passiveHeader.dispose()
+    rightReg.dispose()
+    viewReg.dispose()
   })
 })

@@ -370,6 +370,18 @@ export class ViewsLane implements MayflyViewsSource {
     return target.handlePointer(event, width, height) === true
   }
 
+  /** Begin an interactive drag gesture (scrollbar scrubbing) inside the entered view's active panel. */
+  beginPanelDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    const target = this.activePointerTarget()
+    if (target?.beginDrag === undefined) return undefined
+    if (this.zone === 'tabs') {
+      this.zone = 'panel'
+      this.syncFocus(this.component.focused)
+      this.changed()
+    }
+    return target.beginDrag(localX, localY, width, height)
+  }
+
   /** Dispatch a vertical wheel step to the entered view's active panel. */
   handlePanelWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
     const target = this.activePointerTarget()

@@ -947,8 +947,6 @@ export interface FlowListHit {
   readonly isMoreRow: boolean
   /** True when the resolved owner item is disabled/non-interactive. */
   readonly disabled: boolean
-  /** Control-local 0-based hover band rectangle spanning the owner's full Ctrl+X block (1-column margin). */
-  readonly rect: PointerRect
 }
 
 const recordKey = (values: Readonly<Record<string, string>> | undefined): string => values === undefined
@@ -1237,24 +1235,10 @@ export class FlowListPainter implements RowSource {
     return this.tree.sum(index - 1) + this.blocks[index]!.lead
   }
 
-  /** Whether `candidate` is `ownerId` or sits under it via `under` (matching {@link within} for `bandRow`). */
-  private belongsToBlock(candidate: MayflyListItem, ownerId: string): boolean {
-    if (candidate.id === ownerId) return true
-    let parent = candidate.under
-    for (let depth = 0; parent !== undefined && depth < 4; depth += 1) {
-      if (parent === ownerId) return true
-      const parentIndex = this.byId.get(parent)
-      if (parentIndex === undefined) break
-      parent = this.blocks[parentIndex]!.item.under
-    }
-    return false
-  }
-
   /**
    * Hit-test a flow list at 0-based `(localX, localY)` in O(log N) via {@link RowFenwick.locate}.
-   * Resolves `disabled: true` sub-items carrying `under` back to their owner id, computes the full
-   * contiguous `Ctrl+X` block band matching {@link within}, and distinguishes disclosure/collapsed
-   * headers and `… +N more` rows from selectable block text.
+   * Resolves `disabled: true` sub-items carrying `under` back to their owner id and distinguishes
+   * disclosure/collapsed headers and `… +N more` rows from selectable block text.
    */
   hitAt(localX: number, localY: number): FlowListHit | undefined {
     this.settle()
@@ -1277,11 +1261,9 @@ export class FlowListPainter implements RowSource {
     const item = block.item
     const rawItemId = item.id
     let owner = item
-    let ownerIndex = at
     for (let depth = 0; owner.disabled === true && owner.under !== undefined && depth < 4; depth += 1) {
       const parentIndex = this.byId.get(owner.under)
       if (parentIndex === undefined) break
-      ownerIndex = parentIndex
       owner = this.blocks[parentIndex]!.item
     }
     const itemId = owner.id
@@ -1309,19 +1291,7 @@ export class FlowListPainter implements RowSource {
       isExpandable = true
       isCollapsed = true
     }
-    let rect: PointerRect
-    if (disabled) {
-      rect = listBandRect(this.declared, row, 1)
-    } else {
-      let firstIdx = Math.min(at, ownerIndex)
-      let lastIdx = Math.max(at, ownerIndex)
-      while (firstIdx > 0 && this.belongsToBlock(this.blocks[firstIdx - 1]!.item, itemId)) firstIdx -= 1
-      while (lastIdx + 1 < this.blocks.length && this.belongsToBlock(this.blocks[lastIdx + 1]!.item, itemId)) lastIdx += 1
-      const blockTop = this.tree.sum(firstIdx - 1) + this.blocks[firstIdx]!.lead
-      const blockBottom = this.tree.sum(lastIdx)
-      rect = listBandRect(this.declared, blockTop, Math.max(1, blockBottom - blockTop))
-    }
-    return { itemId, rawItemId, rowOffsetInItem, isHeadRow, onDisclosure, isCollapsed, isExpandable, isMoreRow, disabled, rect }
+    return { itemId, rawItemId, rowOffsetInItem, isHeadRow, onDisclosure, isCollapsed, isExpandable, isMoreRow, disabled }
   }
 
   private reindex(): void {

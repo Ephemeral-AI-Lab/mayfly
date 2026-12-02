@@ -433,6 +433,7 @@ export class TranscriptController {
       onChange: pattern => { const search = this.search; if (search?.owner === owner) this.patternChanged(search, pattern) },
       onAccept: () => { const search = this.search; if (search?.owner === owner) this.acceptSearch(search) },
       onAbandon: () => { if (this.search?.owner === owner) this.endSearch() },
+      onReedit: () => { const search = this.search; if (search?.owner === owner) this.reeditSearch(search) },
     })
     const model = this.model()
     this.search = { owner, line, forward, pattern: '', read: { kind: 'empty' }, phase: 'input', model, result: EMPTY_RESULT, index: -1, visited: new Set() }
@@ -520,6 +521,16 @@ export class TranscriptController {
     this.options.focusMode?.('search-select')
     this.slot?.focus()
     this.land(search, search.forward ? 1 : -1)
+  }
+
+  /** Clicking the frozen search line resumes editing the pattern. */
+  private reeditSearch(search: StreamSearchState): void {
+    if (search.phase === 'input') return
+    search.phase = 'input'
+    search.line.edit()
+    this.syncKeys()
+    this.options.focusMode?.('search')
+    this.publish()
   }
 
   /** `↑`/`↓` and `n`/`N` on the matches: the cursor moves to the previous or next one, wrapping. */

@@ -70,9 +70,11 @@ export interface MayflyPointerHit {
   /**
    * Optional target-local 0-based rectangle to highlight with `colors.selectedBg` on pointer hover
    * (similar to `Ctrl+X` row selection). Omit when the target should not show a hover band
-   * (e.g. plain editor text area or modal backdrop).
+   * (e.g. conversation stream blocks, scrollbars, plain editor text area, or modal backdrop).
    */
   readonly hoverRect?: PointerRect | undefined
+  /** Whether pressing this target starts an interactive drag gesture (e.g. scrollbar scrubbing). */
+  readonly draggable?: boolean | undefined
 }
 
 /** Core-internal pointer capability implemented by interactive screen components. */
@@ -81,12 +83,20 @@ export interface MayflyPointerTarget {
   hitKind?(localX: number, localY: number, width: number, height: number): MayflyPointerHit | MayflyPointerHitKind
   /** Handle a stationary click or double-click in target-local 0-based coordinates. */
   handlePointer?(event: MayflyPointerEvent, width: number, height: number): boolean
+  /** Begin a pointer drag gesture on press (e.g. scrollbar thumb/track scrubbing); returns a move callback until release. */
+  beginDrag?(localX: number, localY: number, width: number, height: number): ((localX: number, localY: number) => boolean) | undefined
   /** Handle a vertical wheel step at target-local 0-based coordinates. */
   handleWheel?(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean
+  /** Return true when vertical wheel events at this point must stay contained and never chain into the primary stream. */
+  containsWheel?(localX: number, localY: number, width: number, height: number): boolean
   /** Return true while the target must swallow all clicks (e.g. unprompted OverlayArm). */
   swallowsPointer?(): boolean
   /** Request closing a dismissible overlay via its canonical close path (enforcing dirty-form confirmation). */
   requestBackdropClose?(): boolean
+  /** Return true when a stationary click on blank space in the content region should release focus (e.g. focused `Ctrl+X` stream). */
+  canDismissOnBlankClick?(): boolean
+  /** Release focus when the user clicks blank space in the content region. */
+  dismissOnBlankClick?(): boolean
 }
 
 /** A 0-based cell rectangle on the terminal screen. */

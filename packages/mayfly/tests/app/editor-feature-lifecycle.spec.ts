@@ -67,12 +67,13 @@ async function fixture(extra: Partial<EditorFeatureOptions> = {}, withSession = 
     readBytes: vi.fn(async () => ({ ok: true as const, value: { absolutePath: '/host/file', version: 'r1', data: new TextEncoder().encode('Host file') } })),
   }
   const local = { list: () => [], execute: () => ({ kind: 'unhandled' as const }), cwd: () => '/remote/local', exit: vi.fn(), editorCommand: () => 'editor', clipboardBackend: () => 'x11' as const }
-  const previous = { change: vi.fn(), submit: vi.fn(), key: vi.fn(() => false), token: vi.fn() }
+  const previous = { change: vi.fn(), submit: vi.fn(), key: vi.fn(() => false), token: vi.fn(), tokenActivate: vi.fn() }
   if (withPrevious) {
     editor.onChange = previous.change
     editor.onSubmit = previous.submit
     editor.onKey = previous.key
     editor.onTokenChange = previous.token
+    editor.onTokenActivate = previous.tokenActivate
   }
   native.command.mockReturnValue('editor')
   native.edit.mockResolvedValue('edited\r\ntext\n')
@@ -488,10 +489,17 @@ describe('mounted editor routes and ownership', () => {
     const submit = f.editor.onSubmit!
     const key = f.editor.onKey!
     const token = f.editor.onTokenChange!
+    const tokenActivate = f.editor.onTokenActivate!
     const retiredCommands = f.listeners('commands/change')[0]!
     const retiredPreset = f.listeners('agent-preset/selected')[0]!
     token(undefined)
     expect(f.previous.token).toHaveBeenCalledWith(undefined)
+    tokenActivate({ kind: 'image', text: '[image #1]', selected: true })
+    tokenActivate({ kind: 'paste', text: '[paste #1]', selected: true, content: 'pasted' })
+    await Promise.resolve()
+    expect(f.previous.tokenActivate).toHaveBeenCalledTimes(2)
+    expect(native.edit).toHaveBeenCalledTimes(1)
+    native.edit.mockClear()
     f.editor.setText('preserved draft')
     await f.dispose()
     expect(f.listenerCount()).toBe(0)
@@ -500,8 +508,11 @@ describe('mounted editor routes and ownership', () => {
     expect(f.editor.onSubmit).toBe(f.previous.submit)
     expect(f.editor.onKey).toBe(f.previous.key)
     expect(f.editor.onTokenChange).toBe(f.previous.token)
+    expect(f.editor.onTokenActivate).toBe(f.previous.tokenActivate)
     change('late')
     submit('late')
+    tokenActivate({ kind: 'paste', text: '[paste #1]', selected: true, content: 'late' })
+    expect(f.previous.tokenActivate).toHaveBeenCalledTimes(2)
     expect(key('ui.external')).toBe(false)
     retiredCommands()
     retiredPreset(...[f.host.selected.ref.sessionId, 'preset'] as never[])

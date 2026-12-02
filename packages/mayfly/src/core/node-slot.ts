@@ -335,9 +335,25 @@ class NodeSlotSurface implements MayflyFocusable, MayflyPointerTarget {
     return handled
   }
 
+  beginDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    if (this.content && !this.focusedValue && !this.canPointerFocus()) return undefined
+    const surface = this.attachment?.current(this.shown)?.component as PointerSlotSurface | undefined
+    return surface?.beginDrag?.(localX, localY, width, height)
+  }
+
   handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
     const surface = this.attachment?.current(this.shown)?.component as PointerSlotSurface | undefined
     return surface?.handleWheel?.(direction, localX, localY, width, height) === true
+  }
+
+  canDismissOnBlankClick(): boolean {
+    return this.content && this.focusedValue && this.leave !== undefined
+  }
+
+  dismissOnBlankClick(): boolean {
+    if (!this.canDismissOnBlankClick()) return false
+    this.leave!()
+    return true
   }
 
   hitChildId(localX: number, localY: number, width: number, height: number): string | undefined {

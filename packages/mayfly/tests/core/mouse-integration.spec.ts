@@ -1255,7 +1255,7 @@ describe('cross-layer mouse integration', () => {
     editorHandle.dispose()
   })
 
-  it('highlights TranscriptView folded blocks with hoverFollowsPaint on wheel, skips expanded prose, handles CompletionDrawer and editor actions without corrupting CURSOR_MARKER', async () => {
+  it('keeps TranscriptView hover-free across blocks and wheel scrolling while highlighting CompletionDrawer and editor actions without corrupting CURSOR_MARKER', async () => {
     const stack = await mountStack(80, 22)
     const { ctx, vt, screen, flush } = stack
     const { open: hoverOpen, rgb: hoverRgb } = selectedBgInfo(ctx.mayflyTheme.colors)
@@ -1316,8 +1316,7 @@ describe('cross-layer mouse integration', () => {
     editorHandle.editor.setText('hello')
     let grid = await flush()
 
-    // 1. TranscriptView: collapsed `▸ 1 tool call` AND expanded prose blocks BOTH highlight full-block with selectedBg,
-    // while unowned blank gaps between blocks show ZERO hover!
+    // 1. TranscriptView: collapsed `▸ 1 tool call`, expanded prose, folded prompt, and blank gaps show ZERO hover!
     const collapsedRow = findText(grid, '▸ ')
     const proseRow = findText(grid, 'ExpandedProseTarget')
     const gapY = proseRow.y - 1
@@ -1326,39 +1325,25 @@ describe('cross-layer mouse integration', () => {
     moveAt(vt, collapsedRow.x + 3, collapsedRow.y)
     await waitForRender()
     let cells = await vt.activeCells()
-    expect(vt.output.slice(mark)).toContain(hoverOpen)
-    const collapsedBgCols = bgColsOnRow(cells, collapsedRow.y, hoverRgb)
-    expect(collapsedBgCols.length).toBeGreaterThan(20)
-    expect(collapsedBgCols[0]).toBe(1)
+    expect(vt.output.slice(mark)).not.toContain(hoverOpen)
+    expect(bgColsOnRow(cells, collapsedRow.y, hoverRgb)).toEqual([])
 
-    // Hover expanded assistant block -> highlights the block cleanly with selectedBg!
     mark = vt.output.length
     moveAt(vt, proseRow.x + 2, proseRow.y)
     await waitForRender()
     cells = await vt.activeCells()
-    expect(vt.output.slice(mark)).toContain(hoverOpen)
-    expect(bgColsOnRow(cells, proseRow.y, hoverRgb).length).toBeGreaterThan(20)
-    expect(bgColsOnRow(cells, collapsedRow.y, hoverRgb)).toEqual([])
+    expect(vt.output.slice(mark)).not.toContain(hoverOpen)
+    expect(bgColsOnRow(cells, proseRow.y, hoverRgb)).toEqual([])
 
-    // Hover blank gap row between blocks -> ZERO hover band!
     mark = vt.output.length
     moveAt(vt, 5, gapY)
     await waitForRender()
     cells = await vt.activeCells()
     expect(vt.output.slice(mark)).not.toContain(hoverOpen)
     expect(bgColsOnRow(cells, gapY, hoverRgb)).toEqual([])
-    expect(bgColsOnRow(cells, proseRow.y, hoverRgb)).toEqual([])
 
-    // Regression: a zero-width click on an unowned blank gap must NOT leave TuiAltScreen selectionAnchor suppressing future hover!
-    clickAt(vt, 5, gapY)
-    await waitForRender()
-    moveAt(vt, collapsedRow.x + 3, collapsedRow.y)
-    await waitForRender()
-    cells = await vt.activeCells()
-    expect(bgColsOnRow(cells, collapsedRow.y, hoverRgb).length).toBeGreaterThan(20)
-
-    // 2. hoverFollowsPaint: wheel scrolling UP under a stationary cursor over the collapsed row brings different content
-    // under the cursor and updates hover immediately (clearing the old collapsed row highlight)!
+    // 2. Wheel scrolling UP/DOWN over the stream scrolls cleanly without painting any hover band,
+    // and hovering folded prompt blocks at the top also stays hover-free.
     wheelAt(vt, 'up', collapsedRow.x + 3, collapsedRow.y)
     await waitForRender()
     const scrolledRows = await vt.activeRows()
@@ -1370,22 +1355,29 @@ describe('cross-layer mouse integration', () => {
     wheelAt(vt, 'down', collapsedRow.x + 3, collapsedRow.y)
     await waitForRender()
     cells = await vt.activeCells()
-    expect(bgColsOnRow(cells, collapsedRow.y, hoverRgb).length).toBeGreaterThan(20)
+    expect(bgColsOnRow(cells, collapsedRow.y, hoverRgb)).toEqual([])
 
-    // Scroll to top -> hover folded prompt block (all visible wrapped lines + `▸ ... more lines` highlight together)!
     screen.scrollContentTo(0)
     grid = await flush()
     const foldedPrompt = findText(grid, 'more lines')
+    mark = vt.output.length
     moveAt(vt, foldedPrompt.x + 2, foldedPrompt.y)
     await waitForRender()
     cells = await vt.activeCells()
-    expect(bgColsOnRow(cells, foldedPrompt.y, hoverRgb).length).toBeGreaterThan(20)
-    expect(bgColsOnRow(cells, 0, hoverRgb).length).toBeGreaterThan(20)
+    expect(vt.output.slice(mark)).not.toContain(hoverOpen)
+    expect(bgColsOnRow(cells, foldedPrompt.y, hoverRgb)).toEqual([])
+    expect(bgColsOnRow(cells, 0, hoverRgb)).toEqual([])
 
     // 3. Editor text area shows NO hover band, while clickable extension action button DOES highlight and keeps CURSOR_MARKER intact!
+    // Also verify a zero-width click on an unowned blank gap does NOT leave TuiAltScreen selectionAnchor suppressing future hover.
     const helloPos = findText(grid, 'hello')
     const runExtPos = findText(grid, 'RunExt')
     const cursorBefore = await vt.activeCursor()
+    const topGapY = grid.findIndex((row, idx) => idx > foldedPrompt.y && idx < helloPos.y - 2 && row.replace(/[█░\s]/gu, '') === '')
+    expect(topGapY).toBeGreaterThan(foldedPrompt.y)
+
+    clickAt(vt, 5, topGapY)
+    await waitForRender()
 
     mark = vt.output.length
     moveAt(vt, helloPos.x + 2, helloPos.y)
@@ -1404,6 +1396,12 @@ describe('cross-layer mouse integration', () => {
     expect(extCols).toContain(runExtPos.x)
     expect(extCols).toContain(runExtPos.x + 'RunExt'.length - 1)
     expect(await vt.activeCursor()).toEqual(cursorBefore)
+
+    // Wheel while hovering RunExt immediately clears RunExt hover!
+    wheelAt(vt, 'down', runExtPos.x + 2, runExtPos.y)
+    await waitForRender()
+    cells = await vt.activeCells()
+    expect(bgColsOnRow(cells, runExtPos.y, hoverRgb)).toEqual([])
 
     // 4. CompletionDrawer: valid candidate row highlights; problem row, problem note row, and wait row do NOT highlight!
     editorHandle.editor.setText('')
@@ -1592,7 +1590,7 @@ describe('cross-layer mouse integration', () => {
     editorHandle.dispose()
   })
 
-  it('mirrors Ctrl+X conversation selection on mouse hover/click, preserves drag-select & copy, keeps Back to bottom chip + Ctrl+End smooth, and honors ViewsLane confirmation lock', async () => {
+  it('keeps conversation stream hover-free while supporting Ctrl+X click selection, drag-select & copy, Back to bottom chip + wheel hover clear, and ViewsLane confirmation lock', async () => {
     const stack = await mountStack(100, 24)
     const { ctx, vt, runtime, screen, flush } = stack
     ctx.mayflyKeymap.register([...INTERACTION_KEY_ACTIONS])
@@ -1663,7 +1661,7 @@ describe('cross-layer mouse integration', () => {
     expect(screen.contentTail()?.away).toBe(true)
     expect(grid.some(row => row.includes('Back to bottom · End'))).toBe(true)
 
-    // 1. Full-block hover on multi-line prompt + multi-line assistant answer; zero hover on blank gap!
+    // 1. Moving across conversation stream blocks (prompt, answer, tool, blank gap) emits ZERO hover highlight.
     const promptLine1 = findText(grid, 'PromptWrapLine-1')
     const promptMore = findText(grid, 'more lines')
     const firstAnswerLine1 = findText(grid, 'FirstAnswerCopyTarget')
@@ -1671,22 +1669,24 @@ describe('cross-layer mouse integration', () => {
     const blankGapY = firstAnswerLine1.y - 1
     expect(grid[blankGapY]!.replace(/[█░\s]/gu, '')).toBe('')
 
+    let mark = vt.output.length
     moveAt(vt, promptLine1.x + 2, promptLine1.y)
     await waitForRender()
     let cells = await vt.activeCells()
-    // Entire folded prompt block (all wrapped lines + `▸ 2 more lines`) highlights together!
+    expect(vt.output.slice(mark)).not.toContain(hoverOpen)
     for (let y = promptLine1.y; y <= promptMore.y; y += 1) {
-      expect(bgColsOnRow(cells, y, hoverRgb).length).toBeGreaterThan(20)
+      expect(bgColsOnRow(cells, y, hoverRgb)).toEqual([])
     }
 
-    // Hover multi-line assistant answer -> BOTH lines highlight together!
+    // Moving across multi-line assistant answer and blank gap produces zero hover band and zero repaints
+    mark = vt.output.length
     moveAt(vt, firstAnswerLine1.x + 2, firstAnswerLine1.y)
     await waitForRender()
     cells = await vt.activeCells()
-    expect(bgColsOnRow(cells, firstAnswerLine1.y, hoverRgb).length).toBeGreaterThan(20)
-    expect(bgColsOnRow(cells, firstAnswerLine2.y, hoverRgb).length).toBeGreaterThan(20)
+    expect(vt.output.slice(mark)).not.toContain(hoverOpen)
+    expect(bgColsOnRow(cells, firstAnswerLine1.y, hoverRgb)).toEqual([])
+    expect(bgColsOnRow(cells, firstAnswerLine2.y, hoverRgb)).toEqual([])
 
-    // Hover blank gap row -> ZERO hover!
     moveAt(vt, 5, blankGapY)
     await waitForRender()
     cells = await vt.activeCells()
@@ -1703,7 +1703,7 @@ describe('cross-layer mouse integration', () => {
 
     // 3. Stationary 1st click on expanded Turn 1 assistant answer scrolled away from tail:
     //    - Enters Ctrl+X conversation mode right on that block WITHOUT jumping scroll to the bottom!
-    //    - Pins Ctrl+X bandRow on that block (hovering already-selected block does not double-highlight; hovering another block highlights it).
+    //    - Pins Ctrl+X bandRow on that block; hovering neither the selected block nor any other block paints hover highlights.
     //    - NotificationLine shows BOTH block action keys (`f feedback`, `c copy`, `Esc/q back`) AND clickable `Back to bottom · End` pill!
     //    - Clicking `c copy` and `f feedback` act on that exact clicked block!
     const scrollBeforeClick = screen.contentTail()!.top
@@ -1713,10 +1713,10 @@ describe('cross-layer mouse integration', () => {
     expect(screen.contentTail()!.top).toBe(scrollBeforeClick)
     expect(screen.contentTail()?.away).toBe(true)
 
-    // Already-selected block has Ctrl+X bandRow; hovering it produces NO extra hover repaint, while hovering another block highlights it!
+    // Selected block keeps Ctrl+X bandRow; hovering it or another block produces NO hover highlight!
     const selectedLine1 = findText(grid, 'FirstAnswerCopyTarget')
     const toolLine1 = findText(grid, 'Bash(echo turn1)')
-    let mark = vt.output.length
+    mark = vt.output.length
     moveAt(vt, selectedLine1.x + 2, selectedLine1.y)
     await waitForRender()
     expect(vt.output.slice(mark)).not.toContain(hoverOpen)
@@ -1725,8 +1725,9 @@ describe('cross-layer mouse integration', () => {
     moveAt(vt, toolLine1.x + 2, toolLine1.y)
     await waitForRender()
     cells = await vt.activeCells()
-    expect(vt.output.slice(mark)).toContain(hoverOpen)
-    expect(bgColsOnRow(cells, toolLine1.y, hoverRgb).length).toBeGreaterThan(20)
+    expect(vt.output.slice(mark)).not.toContain(hoverOpen)
+    expect(bgColsOnRow(cells, toolLine1.y, hoverRgb)).toEqual([])
+    expect(bgColsOnRow(cells, selectedLine1.y, hoverRgb).length).toBeGreaterThan(20)
 
     // NotificationLine shows BOTH conversation action keys on the left AND `Back to bottom · End` pill on the right!
     const copyCue = findText(grid, 'c copy')
@@ -1748,6 +1749,17 @@ describe('cross-layer mouse integration', () => {
       ...rangeCols(modeChip.x, modeChip.x + ' conversation '.length),
       ...rangeCols(convChip.x - 1, convChip.x + 'Back to bottom · End'.length + 1),
     ])
+
+    // Wheel scrolling while hovering the pill immediately clears pill hover so scrolling never leaves a stale hover!
+    wheelAt(vt, 'down', convChip.x + 2, convChip.y)
+    await waitForRender()
+    cells = await vt.activeCells()
+    expect(primaryPillHoverColsOnRow(cells, convChip.y, primaryRgb)).toEqual(
+      rangeCols(modeChip.x, modeChip.x + ' conversation '.length),
+    )
+    // Scroll back to top so Turn 1 stays in view for the clicks below.
+    screen.scrollContentTo(0)
+    grid = await flush()
 
     // Clicking `c copy` and `f feedback` act on Turn 1's clicked assistant answer (`msg-1`)!
     clickAt(vt, copyCue.x + 1, copyCue.y)
@@ -1810,10 +1822,32 @@ describe('cross-layer mouse integration', () => {
     screen.scrollContentTo(0)
     grid = await flush()
     const topTurn1 = findText(grid, 'FirstAnswerCopyTarget')
+    const topBlankY = topTurn1.y - 1
+    expect(grid[topBlankY]!.replace(/[█░\s]/gu, '')).toBe('')
     clickAt(vt, topTurn1.x + 2, topTurn1.y)
     grid = await flush()
     expect(editorHandle.extensions.focused).toBe(false)
     expect(screen.contentTail()?.away).toBe(true)
+
+    // Dragging starting from a blank gap row while in Ctrl+X mode selects/copies text WITHOUT exiting Ctrl+X!
+    const oscFromBlank = copiedOsc52(vt).length
+    dragAcross(vt, topTurn1.x, topBlankY, topTurn1.x + 10, topTurn1.y)
+    grid = await flush()
+    expect(copiedOsc52(vt).slice(oscFromBlank).some(text => text.includes('FirstAnswer'))).toBe(true)
+    expect(editorHandle.extensions.focused).toBe(false)
+
+    // Stationary click on a blank gap row inside the conversation stream exits Ctrl+X selection cleanly back to prompt!
+    clickAt(vt, 5, topBlankY)
+    grid = await flush()
+    expect(editorHandle.extensions.focused).toBe(true)
+    expect(modes.at(-1)).toBe('prompt')
+    cells = await vt.activeCells()
+    expect(bgColsOnRow(cells, topTurn1.y, hoverRgb)).toEqual([])
+
+    // Re-enter Ctrl+X on Turn 1, then verify Ctrl+End jumps cleanly to bottom!
+    clickAt(vt, topTurn1.x + 2, topTurn1.y)
+    grid = await flush()
+    expect(editorHandle.extensions.focused).toBe(false)
     vt.sendInput('\x1b[1;5F')
     grid = await flush()
     expect(screen.contentTail()?.away).toBe(false)
@@ -1825,6 +1859,28 @@ describe('cross-layer mouse integration', () => {
     grid = await flush()
     expect(editorHandle.extensions.focused).toBe(true)
     expect(modes.at(-1)).toBe('prompt')
+
+    // 7b. Short conversation: clicking empty viewport space BELOW the last message exits Ctrl+X block selection too!
+    const shortModel = createTranscriptModel('sess-short', [
+      { id: 'user:s1', kind: 'transcript-user', seq: 1, updatedSeq: 1, turn: 1, text: 'ShortQuestion', attachments: [] },
+      { id: 'assistant:s1', kind: 'transcript-assistant', seq: 2, updatedSeq: 2, turn: 1, step: 2, messageId: 'short-1', text: 'ShortAnswerTarget', streaming: false },
+    ], false, 1, [{ turn: 1, startedAt: 1_000, endedAt: 1_500, outcome: 'completed' } as never])
+    transcript.setView('short', shortModel)
+    transcript.show('short')
+    grid = await flush()
+    const shortAns = findText(grid, 'ShortAnswerTarget')
+    const queuedShort = findText(grid, 'QueuedFollowupDraft')
+    clickAt(vt, shortAns.x + 2, shortAns.y)
+    grid = await flush()
+    expect(editorHandle.extensions.focused).toBe(false)
+    const emptyBelowY = queuedShort.y + 2
+    expect(grid[emptyBelowY]!.trim()).toBe('')
+    clickAt(vt, 10, emptyBelowY)
+    grid = await flush()
+    expect(editorHandle.extensions.focused).toBe(true)
+    expect(modes.at(-1)).toBe('prompt')
+    transcript.show('main')
+    grid = await flush()
 
     // 8. ViewsLane confirmation lock blocks hovering and clicking conversation blocks so focus stays locked on decisionStrip!
     const lockedPane = ctx.mayflyPanes.register(
@@ -1856,6 +1912,100 @@ describe('cross-layer mouse integration', () => {
     grid = await flush()
     expect(runtime.surfaces.views.isEntered).toBe(true)
     expect(runtime.surfaces.views.blocksPointerLeave()).toBe(true)
+
+    // Clicking blank space in the stream while confirmation-locked STILL keeps Views drawer open!
+    const lockedTop = screen.contentTail()!.top
+    // Scroll up slightly to find a blank row in stream or use gap row between turns.
+    const blankLockedRow = grid.findIndex((row, index) => index > 0 && index < opsChip.y - 2 && row.trim() === '')
+    if (blankLockedRow >= 0) {
+      clickAt(vt, 10, blankLockedRow)
+      grid = await flush()
+      expect(runtime.surfaces.views.isEntered).toBe(true)
+    }
+    // Wheeling inside the open Views drawer never pulls the main stream!
+    wheelAt(vt, 'up', wipeBtn.x + 1, wipeBtn.y)
+    grid = await flush()
+    expect(screen.contentTail()!.top).toBe(lockedTop)
+
+    // Cancel confirmation (press Esc) -> now Views drawer is NOT locked, so blank click in conversation stream dismisses it cleanly!
+    vt.sendInput('\x1b')
+    grid = await flush()
+    expect(runtime.surfaces.views.isEntered).toBe(true)
+    expect(runtime.surfaces.views.blocksPointerLeave()).toBe(false)
+    // Switch to `short` view so empty space below all rows is unambiguously blank stream viewport space.
+    transcript.show('short')
+    grid = await flush()
+    const queuedWhileViews = findText(grid, 'QueuedFollowupDraft')
+    const openBlankRow = queuedWhileViews.y + 2
+    expect(grid[openBlankRow]!.trim()).toBe('')
+    clickAt(vt, 10, openBlankRow)
+    grid = await flush()
+    expect(runtime.surfaces.views.isEntered).toBe(false)
+    expect(editorHandle.extensions.focused).toBe(true)
+    transcript.show('main')
+    grid = await flush()
+
+    // 9. Windowed list in a modal overlay supports direct drag-to-copy without Shift!
+    const modalHandle = ctx.mayflyOverlays.open({
+      id: 'copyable-list',
+      capturing: true,
+      dismissible: true,
+      anchor: 'center',
+      width: 44,
+    }, ui.surface({
+      title: 'Sessions',
+      chrome: 'overlay',
+      child: ui.list({
+        id: 'sess',
+        role: 'browse',
+        items: [
+          { id: 's1', label: 'SessionTokenAlpha99' },
+          { id: 's2', label: 'SessionTokenBeta42' },
+        ],
+      }),
+    }))
+    grid = await flush()
+    const sessPos = findText(grid, 'SessionTokenAlpha99')
+    const oscBeforeListDrag = copiedOsc52(vt).length
+    dragAcross(vt, sessPos.x, sessPos.y, sessPos.x + 'SessionTokenAlpha'.length, sessPos.y)
+    await flush()
+    expect(copiedOsc52(vt).slice(oscBeforeListDrag).some(text => text.includes('SessionTokenAlpha'))).toBe(true)
+    modalHandle.close()
+    await flush()
+
+    // 10. Modal overlay ScrollRegion scrollbar omits full-height selectedBg hover stripe and supports smooth press+drag scrubbing!
+    const scrollModal = ctx.mayflyOverlays.open({
+      id: 'drag-scroll-modal',
+      capturing: true,
+      dismissible: true,
+      anchor: 'center',
+      width: 44,
+    }, ui.surface({
+      title: 'LongLog',
+      chrome: 'overlay',
+      child: ui.scroll(
+        ui.stack.column(Array.from({ length: 24 }, (_, i) => ui.text(`LogLine-${String(i).padStart(2, '0')}`))),
+        { height: 4, scrollbar: true },
+      ),
+    }))
+    grid = await flush()
+    const log0Pos = findText(grid, 'LogLine-00')
+    const ruleRow = grid.find(row => row.includes('━━━━━━'))!
+    const barX = ruleRow.lastIndexOf('━') - 2
+    // Hovering modal scrollbar column emits NO full-height selectedBg stripe!
+    mark = vt.output.length
+    moveAt(vt, barX, log0Pos.y + 1)
+    await waitForRender()
+    expect(vt.output.slice(mark)).not.toContain(hoverOpen)
+    // Press + drag modal scrollbar down to bottom scrubs cleanly to LogLine-23, then dragging back up returns to LogLine-00!
+    dragAcross(vt, barX, log0Pos.y + 1, barX - 4, log0Pos.y + 5)
+    grid = await flush()
+    expect(grid.join('\n')).toContain('LogLine-23')
+    dragAcross(vt, barX, log0Pos.y + 3, barX - 4, log0Pos.y - 2)
+    grid = await flush()
+    expect(grid.join('\n')).toContain('LogLine-00')
+    scrollModal.close()
+    await flush()
 
     lockedPane.dispose()
     offTail()

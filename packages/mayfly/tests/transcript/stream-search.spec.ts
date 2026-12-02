@@ -69,7 +69,7 @@ function fakeScreen(options: { queued?: { id: string, text: string, lane: 'turn'
       return {
         get disposed() { return record.disposed },
         set: (status: string) => { record.status.push(status) },
-        edit: () => {},
+        edit: () => { record.frozen = false },
         freeze: () => { record.frozen = true },
         dispose: () => { record.disposed = true },
       }
@@ -293,6 +293,23 @@ describe('walking the matches', () => {
     expect(s.lines[0]!.status.at(-1)).toBe('2/2 matches')
     // One publish to mount the skipped turn, one to send the cursor: no empty publish closes the walk.
     expect(s.slot.published.length - before).toBe(2)
+  })
+
+  it('re-enters search input mode when clicking a frozen search line', () => {
+    const s = fakeScreen()
+    s.slot.cursor = 'user:1'
+    s.press(STREAM.findDown)
+    s.type('needle')
+    s.accept()
+    expect(s.lines[0]!.frozen).toBe(true)
+    expect(s.focusMode.at(-1)).toBe('search-select')
+    s.lines[0]!.options.onReedit?.()
+    expect(s.lines[0]!.frozen).toBe(false)
+    expect(s.focusMode.at(-1)).toBe('search')
+    // Calling onReedit while already in input mode is a no-op.
+    const modesBefore = s.focusMode.length
+    s.lines[0]!.options.onReedit?.()
+    expect(s.focusMode).toHaveLength(modesBefore)
   })
 })
 

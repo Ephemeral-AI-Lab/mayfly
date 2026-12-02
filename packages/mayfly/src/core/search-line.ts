@@ -7,10 +7,12 @@
  * @module
  */
 import { Input } from '@earendil-works/pi-tui'
+import { getGraphemeSegmenter } from '@earendil-works/pi-tui/dist/utils.js'
 import { ACTION_CANCEL, ACTION_INTERRUPT, ACTION_SUBMIT } from './key-actions.ts'
 import { matchesKeyAction, matchesKeyId } from './key-matching.ts'
+import type { MayflyPointerEvent, MayflyPointerHit, MayflyPointerTarget } from './mouse.ts'
 import type { MayflyFocusable, MayflyKeymap, MayflySemanticColors } from './types.ts'
-import { truncateToWidth } from './width.ts'
+import { truncateToWidth, visibleWidth } from './width.ts'
 
 /** What the owner of a search line hears. */
 export interface MayflySearchLineOptions {
@@ -22,6 +24,8 @@ export interface MayflySearchLineOptions {
   readonly onAccept: () => void
   /** `Esc`, or `Backspace` on an empty pattern: the reader abandons the search. */
   readonly onAbandon: () => void
+  /** Pointer click on a frozen search line: resume editing the pattern. */
+  readonly onReedit?: () => void
 }
 
 /** A lease on the one search line of the screen. */
@@ -45,9 +49,11 @@ interface MayflySearchLineHost {
 }
 
 const MARGIN = '  '
+const LEAD_COLS = 2
+const BODY_START_COL = MARGIN.length + LEAD_COLS
 
 /** The component behind the lease. */
-export class SearchLine implements MayflyFocusable {
+export class SearchLine implements MayflyFocusable, MayflyPointerTarget {
   private readonly input = new Input()
   private status = ''
   private focusedValue = false
@@ -77,6 +83,65 @@ export class SearchLine implements MayflyFocusable {
   }
 
   invalidate(): void { this.input.invalidate() }
+
+  hitKind(localX: number, localY: number, width: number): MayflyPointerHit {
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) return { kind: 'none' }
+    const safeWidth = Math.max(1, Math.floor(width))
+    const col = Math.floor(localX)
+    const row = Math.floor(localY)
+    if (row !== 0 || col < 0 || col >= safeWidth) return { kind: 'none' }
+    if (this.editable) return { kind: 'selectable', targetKey: 'search-line:input' }
+    const hoverX = Math.min(MARGIN.length, safeWidth - 1)
+    return {
+      kind: 'chrome',
+      targetKey: 'search-line:edit',
+      hoverRect: { x: hoverX, y: 0, width: Math.max(1, safeWidth - hoverX), height: 1 },
+    }
+  }
+
+  handlePointer(event: MayflyPointerEvent, width: number): boolean {
+    if (event.button !== 'left' || Math.floor(event.localY) !== 0) return false
+    if (!this.editable) {
+      if (event.isWindowActivation) return true
+      this.placeCursorAt(event.localX, width, false)
+      this.options.onReedit?.()
+      return true
+    }
+    this.placeCursorAt(event.localX, width, true)
+    this.host.requestRender()
+    return true
+  }
+
+  private placeCursorAt(localX: number, width: number, scrolled: boolean): void {
+    const internals = this.input as unknown as { value: string, cursor: number }
+    const value = internals.value
+    let startCol = 0
+    if (scrolled) {
+      const availableWidth = Math.max(1, Math.max(3, Math.floor(width) - MARGIN.length) - LEAD_COLS)
+      const totalWidth = visibleWidth(value)
+      if (totalWidth >= availableWidth) {
+        const scrollWidth = internals.cursor === value.length ? availableWidth - 1 : availableWidth
+        if (scrollWidth > 0) {
+          const cursorCol = visibleWidth(value.slice(0, internals.cursor))
+          const halfWidth = Math.floor(scrollWidth / 2)
+          if (cursorCol > totalWidth - halfWidth) startCol = Math.max(0, totalWidth - scrollWidth)
+          else if (cursorCol >= halfWidth) startCol = Math.max(0, cursorCol - halfWidth)
+        }
+      }
+    }
+    const targetCol = startCol + Math.max(0, Math.floor(localX) - BODY_START_COL)
+    let visCol = 0
+    let cursor = value.length
+    for (const seg of getGraphemeSegmenter().segment(value)) {
+      const w = visibleWidth(seg.segment)
+      if (targetCol < visCol + w) {
+        cursor = seg.index
+        break
+      }
+      visCol += w
+    }
+    internals.cursor = cursor
+  }
 
   render(width: number): string[] {
     const colors = this.host.colors()

@@ -100,6 +100,14 @@ export interface PointerLayoutSnapshot {
   } | undefined
 }
 
+/** Main conversation stream scrollbar bridge for hover wake-up, thumb drag passthrough, and track click/drag scrubbing. */
+export interface PointerContentScrollbar {
+  readonly isOverflowing: () => boolean
+  readonly reveal: () => boolean
+  readonly isOnThumb: (screenX: number, screenY: number) => boolean
+  readonly jumpToRatio: (ratio: number) => boolean
+}
+
 /** Host dependencies bridging {@link PointerRouter} to the L0 terminal runtime. */
 export interface PointerRouterHost {
   readonly alternate: boolean
@@ -110,6 +118,9 @@ export interface PointerRouterHost {
   readonly getOverlays: () => readonly PointerOverlayEntry[]
   readonly getLayout: () => PointerLayoutSnapshot | undefined
   readonly clearSelection?: () => boolean
+  readonly canDismissOnBlankClick?: () => boolean
+  readonly dismissOnBlankClick?: () => boolean
+  readonly contentScrollbar?: PointerContentScrollbar | undefined
   readonly now?: () => number
   readonly initialMode?: MayflyMouseMode | undefined
   readonly env?: Readonly<Record<string, string | undefined>> | undefined
@@ -128,6 +139,7 @@ interface ResolvedTarget {
   readonly localY: number
   readonly swallowsPointer?: () => boolean
   readonly dispatch?: (event: MayflyPointerEvent) => boolean
+  readonly beginDrag?: () => ((localX: number, localY: number) => boolean) | undefined
 }
 
 interface HoverState {
@@ -202,6 +214,7 @@ function asPointerTarget(component: MayflyComponent): MayflyPointerTarget {
 export class PointerRouter {
   private mode: MayflyMouseMode
   private pendingPress: PendingPress | undefined
+  private activeDrag: { readonly originX: number, readonly originY: number, readonly move: (localX: number, localY: number) => boolean } | undefined
   private draggingToViewport = false
   private lastClick: LastClick | undefined
   private hoverPoint: { readonly x: number, readonly y: number } | undefined
@@ -241,6 +254,7 @@ export class PointerRouter {
   /** Clear all transient pointer state (called on Focus-Out, resize, suspend, stop, mode change). */
   reset(repaintHover = false): void {
     this.pendingPress = undefined
+    this.activeDrag = undefined
     this.draggingToViewport = false
     this.lastClick = undefined
     this.clearHover(repaintHover)
@@ -281,6 +295,7 @@ export class PointerRouter {
     if (data === FOCUS_IN_SEQUENCE) {
       this.windowActivatedAt = this.now()
       this.pendingPress = undefined
+      this.activeDrag = undefined
       this.draggingToViewport = false
       this.host.forwardToViewport(data)
       return { consume: true }
@@ -327,6 +342,8 @@ export class PointerRouter {
     }
 
     if (event.kind === 'wheel') {
+      // Clear active hover while wheel-scrolling so content scrolling under a stationary cursor never flickers.
+      this.clearHover(true)
       if (event.direction === 'up' || event.direction === 'down') {
         this.routeWheel(event.direction, event.x, event.y)
       }
@@ -340,6 +357,7 @@ export class PointerRouter {
     if (event.kind === 'press') {
       if (event.button !== 'left') {
         this.pendingPress = undefined
+        this.activeDrag = undefined
         this.draggingToViewport = false
         this.host.forwardToViewport(data)
         return { consume: true }
@@ -364,7 +382,7 @@ export class PointerRouter {
   }
 
   private handleMove(event: ButtonMouseEvent): { consume: true } {
-    if (this.draggingToViewport || this.pendingPress !== undefined) {
+    if (this.draggingToViewport || this.pendingPress !== undefined || this.activeDrag !== undefined) {
       if (this.draggingToViewport) this.host.forwardToViewport(event.raw)
       return { consume: true }
     }
@@ -374,6 +392,9 @@ export class PointerRouter {
     this.hoverPoint = { x: event.x, y: event.y }
     const layout = this.host.getLayout()
     const resolved = this.resolveTarget(event.x, event.y, layout)
+    if (resolved.ref === 'content-scrollbar') {
+      this.host.contentScrollbar?.reveal()
+    }
     const nextHover = this.hoverStateFromTarget(resolved, layout)
     if (!hoverEqual(this.activeHover, nextHover)) {
       this.activeHover = nextHover
@@ -395,8 +416,33 @@ export class PointerRouter {
 
   private handleLeftPress(event: ButtonMouseEvent): { consume: true } {
     this.draggingToViewport = false
+    this.activeDrag = undefined
     this.dismissOutsideNonCapturingOverlays(event.x, event.y)
     const resolved = this.resolveTarget(event.x, event.y)
+    const isWindowActivation = this.now() - this.windowActivatedAt <= WINDOW_ACTIVATION_MS
+    if (resolved.ref === 'content-scrollbar') {
+      const scrollbar = this.host.contentScrollbar!
+      scrollbar.reveal()
+      if (scrollbar.isOnThumb(event.x, event.y)) {
+        this.pendingPress = undefined
+        this.draggingToViewport = true
+        this.clearHover(true)
+        this.host.forwardToViewport(event.raw)
+        return { consume: true }
+      }
+      if (isWindowActivation) return { consume: true }
+      this.pendingPress = undefined
+      this.lastClick = undefined
+      this.clearHover(true)
+      const cleared = this.host.clearSelection?.() === true
+      const jumpAt = (localY: number): boolean => {
+        const ratio = resolved.rect.height <= 1 ? 0 : Math.max(0, Math.min(1, localY / (resolved.rect.height - 1)))
+        return scrollbar.jumpToRatio(ratio)
+      }
+      if (jumpAt(resolved.localY) || cleared) this.host.requestRender()
+      this.activeDrag = { originX: resolved.rect.x, originY: resolved.rect.y, move: (_x, localY) => jumpAt(localY) }
+      return { consume: true }
+    }
     if (resolved.hit.kind === 'none') {
       this.pendingPress = undefined
       this.draggingToViewport = true
@@ -404,7 +450,25 @@ export class PointerRouter {
       this.host.forwardToViewport(event.raw)
       return { consume: true }
     }
-    const isWindowActivation = this.now() - this.windowActivatedAt <= WINDOW_ACTIVATION_MS
+    if (resolved.hit.draggable === true && resolved.beginDrag !== undefined) {
+      if (isWindowActivation || resolved.swallowsPointer?.() === true) return { consume: true }
+      this.pendingPress = undefined
+      this.lastClick = undefined
+      this.clearHover(true)
+      const cleared = this.host.clearSelection?.() === true
+      const move = resolved.beginDrag()
+      if (move !== undefined) {
+        this.activeDrag = {
+          originX: resolved.originX ?? resolved.rect.x,
+          originY: resolved.originY ?? resolved.rect.y,
+          move,
+        }
+        this.host.requestRender()
+        return { consume: true }
+      }
+      if (cleared) this.host.requestRender()
+      return { consume: true }
+    }
     this.pendingPress = {
       mode: resolved.hit.kind,
       raw: event.raw,
@@ -419,6 +483,12 @@ export class PointerRouter {
   }
 
   private handleLeftDrag(event: ButtonMouseEvent): { consume: true } {
+    if (this.activeDrag !== undefined) {
+      if (this.activeDrag.move(event.x - this.activeDrag.originX, event.y - this.activeDrag.originY)) {
+        this.host.requestRender()
+      }
+      return { consume: true }
+    }
     if (this.draggingToViewport) {
       this.host.forwardToViewport(event.raw)
       return { consume: true }
@@ -441,6 +511,10 @@ export class PointerRouter {
   }
 
   private handleLeftRelease(event: ButtonMouseEvent): { consume: true } {
+    if (this.activeDrag !== undefined) {
+      this.activeDrag = undefined
+      return { consume: true }
+    }
     if (this.draggingToViewport) {
       this.draggingToViewport = false
       this.host.forwardToViewport(event.raw)
@@ -573,6 +647,7 @@ export class PointerRouter {
         localX,
         localY,
         dispatch: event => lane.target.handlePointer?.(event, lane.rect.width, lane.rect.height) === true,
+        ...(hit.draggable === true ? { beginDrag: () => lane.target.beginDrag?.(localX, localY, lane.rect.width, lane.rect.height) } : {}),
       }
     }
 
@@ -582,45 +657,84 @@ export class PointerRouter {
 
     if (layout.content !== undefined && containsPoint(layout.content.rect, x, y)) {
       const content = layout.content
-      // Reserve rightmost scrollbar columns for `TuiAltScreen` scrollbar dragging.
+      // Reserve rightmost scrollbar columns for scrollbar hover wake-up, thumb drag, and track click/drag scrubbing.
       if (content.barColumns > 0 && x >= content.rect.x + content.rect.width - content.barColumns) {
+        if (this.host.contentScrollbar?.isOverflowing() === true) {
+          return {
+            kind: 'component',
+            hit: { kind: 'chrome', targetKey: 'content:scrollbar', draggable: true },
+            ref: 'content-scrollbar',
+            rect: content.rect,
+            localX: x - content.rect.x,
+            localY: y - content.rect.y,
+          }
+        }
         return passthroughTarget()
       }
       const contentX = x - content.rect.x
       const contentRow = content.scrollTop + (y - content.rect.y)
       const child = content.children.find(span => contentRow >= span.start && contentRow < span.start + span.height)
-      if (child === undefined) return passthroughTarget()
-      const rowOffset = child.rowOffset ?? 0
-      const childLocalY = contentRow - child.start + rowOffset
-      const childHeight = child.height + rowOffset
-      const target = asPointerTarget(child.component)
-      const hit = normalizePointerHit(target.hitKind?.(contentX, childLocalY, content.contentWidth, childHeight))
-      if (hit.kind === 'none') return passthroughTarget()
-      const childRect: PointerRect = {
-        x: content.rect.x,
-        y: content.rect.y + child.start - content.scrollTop,
-        width: content.contentWidth,
-        height: child.height,
+      if (child !== undefined) {
+        const rowOffset = child.rowOffset ?? 0
+        const childLocalY = contentRow - child.start + rowOffset
+        const childHeight = child.height + rowOffset
+        const target = asPointerTarget(child.component)
+        const hit = normalizePointerHit(target.hitKind?.(contentX, childLocalY, content.contentWidth, childHeight))
+        if (hit.kind !== 'none') {
+          const childRect: PointerRect = {
+            x: content.rect.x,
+            y: content.rect.y + child.start - content.scrollTop,
+            width: content.contentWidth,
+            height: child.height,
+          }
+          const contentViewport: PointerRect = {
+            x: content.rect.x,
+            y: content.rect.y,
+            width: content.contentWidth,
+            height: content.rect.height,
+          }
+          return {
+            kind: 'component',
+            hit,
+            ref: child.component,
+            rect: childRect,
+            originX: content.rect.x,
+            originY: childRect.y - rowOffset,
+            clipRect: intersectRect(contentViewport, childRect) ?? EMPTY_RECT,
+            localX: contentX,
+            localY: childLocalY,
+            swallowsPointer: () => target.swallowsPointer?.() === true,
+            dispatch: event => target.handlePointer?.(event, content.contentWidth, childHeight) === true,
+            ...(hit.draggable === true ? { beginDrag: () => target.beginDrag?.(contentX, childLocalY, content.contentWidth, childHeight) } : {}),
+          }
+        }
       }
-      const contentViewport: PointerRect = {
-        x: content.rect.x,
-        y: content.rect.y,
-        width: content.contentWidth,
-        height: content.rect.height,
+      if (this.host.canDismissOnBlankClick?.() === true) {
+        return {
+          kind: 'component',
+          hit: { kind: 'selectable', targetKey: 'content:blank-dismiss' },
+          ref: 'host:blank-dismiss',
+          rect: { x: content.rect.x, y: content.rect.y, width: content.contentWidth, height: content.rect.height },
+          localX: contentX,
+          localY: y - content.rect.y,
+          dispatch: event => !event.isWindowActivation && this.host.dismissOnBlankClick?.() === true,
+        }
       }
-      return {
-        kind: 'component',
-        hit,
-        ref: child.component,
-        rect: childRect,
-        originX: content.rect.x,
-        originY: childRect.y - rowOffset,
-        clipRect: intersectRect(contentViewport, childRect) ?? EMPTY_RECT,
-        localX: contentX,
-        localY: childLocalY,
-        swallowsPointer: () => target.swallowsPointer?.() === true,
-        dispatch: event => target.handlePointer?.(event, content.contentWidth, childHeight) === true,
+      const blankDismiss = content.children
+        .map(span => asPointerTarget(span.component))
+        .find(target => target.canDismissOnBlankClick?.() === true)
+      if (blankDismiss !== undefined) {
+        return {
+          kind: 'component',
+          hit: { kind: 'selectable', targetKey: 'content:blank-dismiss' },
+          ref: blankDismiss,
+          rect: { x: content.rect.x, y: content.rect.y, width: content.contentWidth, height: content.rect.height },
+          localX: contentX,
+          localY: y - content.rect.y,
+          dispatch: event => !event.isWindowActivation && blankDismiss.dismissOnBlankClick?.() === true,
+        }
       }
+      return passthroughTarget()
     }
 
     return passthroughTarget()
@@ -674,6 +788,7 @@ export class PointerRouter {
       localY,
       swallowsPointer: () => component.swallowsPointer?.() === true,
       dispatch: event => component.handlePointer?.(event, rect.width, rect.height) === true,
+      ...(hit.draggable === true ? { beginDrag: () => component.beginDrag?.(localX, localY, rect.width, rect.height) } : {}),
     }
   }
 
@@ -756,6 +871,7 @@ export class PointerRouter {
       localY: childLocalY,
       swallowsPointer: () => target.swallowsPointer?.() === true,
       dispatch: event => target.handlePointer?.(event, containerRect.width, childHeight) === true,
+      ...(hit.draggable === true ? { beginDrag: () => target.beginDrag?.(localX, childLocalY, containerRect.width, childHeight) } : {}),
     }
   }
 
@@ -833,8 +949,13 @@ export class PointerRouter {
 
     for (const lane of layout.lanes) {
       if (!containsPoint(lane.rect, x, y)) continue
-      if (lane.target.handleWheel?.(direction, x - lane.rect.x, y - lane.rect.y, lane.rect.width, lane.rect.height) === true) {
+      const laneLocalX = x - lane.rect.x
+      const laneLocalY = y - lane.rect.y
+      if (lane.target.handleWheel?.(direction, laneLocalX, laneLocalY, lane.rect.width, lane.rect.height) === true) {
         this.host.requestRender()
+        return
+      }
+      if (lane.target.containsWheel?.(laneLocalX, laneLocalY, lane.rect.width, lane.rect.height) === true) {
         return
       }
       this.host.scrollContent(direction, POINTER_WHEEL_LINES)
@@ -847,9 +968,14 @@ export class PointerRouter {
       const child = layout.dock.children.find(span => localY >= span.start && localY < span.start + span.height)
       if (child !== undefined) {
         const rowOffset = child.rowOffset ?? 0
+        const childLocalY = localY - child.start + rowOffset
+        const childHeight = child.height + rowOffset
         const target = asPointerTarget(child.component)
-        if (target.handleWheel?.(direction, localX, localY - child.start + rowOffset, layout.dock.rect.width, child.height + rowOffset) === true) {
+        if (target.handleWheel?.(direction, localX, childLocalY, layout.dock.rect.width, childHeight) === true) {
           this.host.requestRender()
+          return
+        }
+        if (target.containsWheel?.(localX, childLocalY, layout.dock.rect.width, childHeight) === true) {
           return
         }
       }

@@ -784,6 +784,8 @@ export interface MayflyEditor extends MayflyFocusable {
    * token while a block cursor would cover one of its characters; arrow keys step over a token whole.
    */
   onTokenChange: ((token: MayflyEditorToken | undefined) => void) | undefined
+  /** Called when the user double-clicks an inline token (`image`, `paste`, or `mention`) to preview or open it. */
+  onTokenActivate?: ((token: MayflyEditorToken) => void) | undefined
   /**
    * The token the caret is on or Backspace selected.
    * @returns the token, or `undefined` when the caret is on none.
@@ -806,9 +808,14 @@ export interface MayflyEditor extends MayflyFocusable {
    * accounting for word wrapping, vertical `scrollOffset`, wide characters, and atomic inline tokens.
    * @param localCol - 0-based visual column within the editor's rendered buffer rows.
    * @param localRow - 0-based visual row within the editor's rendered buffer rows.
+   * @param options - pass `{ activate: true }` on double-click to invoke `onTokenActivate` when landing on a token.
    * @returns whether the cursor was positioned.
    */
-  placeCursorAtPoint?(localCol: number, localRow: number): boolean
+  placeCursorAtPoint?(localCol: number, localRow: number, options?: { readonly activate?: boolean }): boolean
+  /** Whether the draft currently overflows the editor's vertical visible line window. */
+  canScrollVertically?(): boolean
+  /** Scroll an overflowing multi-line draft up or down by `lines`, keeping the caret within the visible window. */
+  scrollByWheel?(direction: 'up' | 'down', lines?: number): boolean
   /**
    * Select and accept the open autocomplete item at `index`, refusing items carrying a `problem`.
    * @param index - 0-based index into `completion().items`.

@@ -233,6 +233,10 @@ class PaneComponent implements MayflyFocusable, MayflyPointerTarget {
     if (!this.live || this.targetValue === null) return false
     return (this.targetValue.component as PointerSurface).handlePointer?.(event, width, height) === true
   }
+  beginDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    if (!this.live || this.targetValue === null) return undefined
+    return (this.targetValue.component as PointerSurface).beginDrag?.(localX, localY, width, height)
+  }
   handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
     if (!this.live || this.targetValue === null) return false
     return (this.targetValue.component as PointerSurface).handleWheel?.(direction, localX, localY, width, height) === true
@@ -315,6 +319,10 @@ class OverlayComponent implements MayflyFocusable, MayflyPointerTarget {
     if (!this.live || this.targetValue === null) return false
     if (this.arm?.swallowsPointer() === true) return true
     return (this.targetValue.component as PointerSurface).handlePointer?.(event, width, height) === true
+  }
+  beginDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    if (!this.live || this.targetValue === null || this.arm?.swallowsPointer() === true) return undefined
+    return (this.targetValue.component as PointerSurface).beginDrag?.(localX, localY, width, height)
   }
   handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
     if (!this.live || this.targetValue === null) return false

@@ -97,16 +97,40 @@ class StableSlotHost implements MayflyFocusable, MayflyPointerTarget {
     return target?.handlePointer?.(event, width, height) === true
   }
 
+  beginDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    if (!this.active || this.hiddenValue) return undefined
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return target?.beginDrag?.(localX, localY, width, height)
+  }
+
   handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
     if (!this.active || this.hiddenValue) return false
     const target = this.currentTarget() as MayflyPointerTarget | null
     return target?.handleWheel?.(direction, localX, localY, width, height) === true
   }
 
+  containsWheel(localX: number, localY: number, width: number, height: number): boolean {
+    if (!this.active || this.hiddenValue) return false
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return target?.containsWheel?.(localX, localY, width, height) === true
+  }
+
   swallowsPointer(): boolean {
     if (!this.active || this.hiddenValue) return false
     const target = this.currentTarget() as MayflyPointerTarget | null
     return target?.swallowsPointer?.() === true
+  }
+
+  canDismissOnBlankClick(): boolean {
+    if (!this.active || this.hiddenValue) return false
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return target?.canDismissOnBlankClick?.() === true
+  }
+
+  dismissOnBlankClick(): boolean {
+    if (!this.active || this.hiddenValue) return false
+    const target = this.currentTarget() as MayflyPointerTarget | null
+    return target?.dismissOnBlankClick?.() === true
   }
 
   render(width: number): string[] { return this.hiddenValue ? NO_ROWS : this.currentTarget()?.render(width) ?? NO_ROWS }
@@ -237,6 +261,7 @@ class LocalActivityRegion implements MayflyComponent, MayflyPointerTarget {
       kind: hit.kind,
       targetKey: hit.targetKey === undefined ? `local:${span.host.id}` : `local:${span.host.id}:${hit.targetKey}`,
       ...(hoverRect === undefined ? {} : { hoverRect }),
+      ...(hit.draggable === true ? { draggable: true } : {}),
     }
   }
 
@@ -244,6 +269,13 @@ class LocalActivityRegion implements MayflyComponent, MayflyPointerTarget {
     const span = this.lastSpans.find(entry => event.localY >= entry.start && event.localY < entry.start + entry.height)
     if (span === undefined) return false
     return span.host.handlePointer({ ...event, localY: event.localY - span.start }, width, span.height)
+  }
+
+  beginDrag(localX: number, localY: number, width: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    const span = this.lastSpans.find(entry => localY >= entry.start && localY < entry.start + entry.height)
+    if (span === undefined) return undefined
+    const drag = span.host.beginDrag(localX, localY - span.start, width, span.height)
+    return drag === undefined ? undefined : (nextX, nextY) => drag(nextX, nextY - span.start)
   }
 
   handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number): boolean {
@@ -307,10 +339,22 @@ class ViewsGutterPanel extends GutterComponent implements MayflyPointerTarget {
     return this.lane.handlePanelPointer({ ...event, localX: innerX }, innerWidth, height)
   }
 
+  beginDrag(localX: number, localY: number, width: number, height: number): ((nextLocalX: number, nextLocalY: number) => boolean) | undefined {
+    const innerWidth = Math.max(1, width - 2)
+    const innerX = localX - 1
+    if (innerX < 0 || innerX >= innerWidth) return undefined
+    const drag = this.lane.beginPanelDrag(innerX, localY, innerWidth, height)
+    return drag === undefined ? undefined : (nextX, nextY) => drag(nextX - 1, nextY)
+  }
+
   handleWheel(direction: 'up' | 'down', localX: number, localY: number, width: number, height: number): boolean {
     const innerWidth = Math.max(1, width - 2)
     const innerX = Math.max(0, Math.min(innerWidth - 1, localX - 1))
     return this.lane.handlePanelWheel(direction, innerX, localY, innerWidth, height)
+  }
+
+  containsWheel(): boolean {
+    return this.lane.isEntered
   }
 }
 
@@ -369,7 +413,12 @@ export class MayflyScreenService extends Service implements MayflyScreen {
     runtime.addBottomChild(this.viewsPanel, 'bottom')
     // The conversation stream's bar takes the palette the slots compile with, like a panel's scroll.
     runtime.setContentScrollbarColors(() => this.nodeSlots.compiler?.colors)
+    const offBlankDismiss = runtime.setContentBlankDismissHandler?.({
+      canDismiss: () => this.canDismissContentBlank(),
+      dismiss: () => this.dismissContentBlank(),
+    })
     ctx.effect(() => () => {
+      offBlankDismiss?.()
       runtime.setContentScrollbarColors(() => undefined)
       this.searchState?.lease.dispose()
       this.nodeSlots.dispose()
@@ -487,6 +536,16 @@ export class MayflyScreenService extends Service implements MayflyScreen {
     this.abandonSearch()
     this.fixed.get('editor.prompt')?.focus()
     return true
+  }
+
+  private canDismissContentBlank(): boolean {
+    if (this.capturesInput) return false
+    if (this.runtime.surfaces.views.isEntered) return !this.runtime.surfaces.views.blocksPointerLeave()
+    return this.runtime.surfaces.focusedId !== undefined || this.searchState !== undefined
+  }
+
+  private dismissContentBlank(): boolean {
+    return this.canDismissContentBlank() && this.focusEditor()
   }
 
   private clickViewSummary(viewId: string): boolean {
