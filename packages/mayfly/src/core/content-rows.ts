@@ -371,6 +371,7 @@ class DiffRowsSource implements RowSource {
       this.tree.add(chunk, rows.length - this.counts[chunk]!)
       this.counts[chunk] = rows.length
       this.changes += 1
+      if (this.lazy) this.env.changed?.()
     }
     return rows
   }
@@ -833,6 +834,7 @@ interface SanitizedSpan {
   readonly styles?: readonly MayflyTextStyle[] | undefined
   /** Text painted raw, outside any tone (the field column's separator space is one). */
   readonly raw?: true | undefined
+  readonly elastic?: MayflyInlineSpan['elastic']
   readonly text: string
 }
 
@@ -1113,7 +1115,12 @@ function richTextSource(node: MayflyRichTextNode, width: number, env: ContentRow
   if (!Array.isArray(node.spans)) throw new TypeError('rich-text spans must be an array')
   const spans: SanitizedSpan[] = node.spans.map(span => {
     if (typeof span !== 'object' || span === null) throw new TypeError('rich-text span must be an object')
-    return { tone: span.tone, styles: span.styles, text: sanitizePluginText(requireText(span.text, 'rich-text span text')), ...(span.elastic === true ? { elastic: true } : {}) }
+    return {
+      tone: span.tone,
+      styles: span.styles,
+      text: sanitizePluginText(requireText(span.text, 'rich-text span text')),
+      ...(span.elastic !== undefined && span.elastic !== false ? { elastic: span.elastic } : {}),
+    }
   })
   if (node.overflow === 'truncate') return eagerRow(truncatedRow(fitSpans(spans as readonly MayflyInlineSpan[], width).map(span => paintSpan(span, env.colors)).join(''), width, env.components), env)
   const raw = spans.map(span => span.text).join('')

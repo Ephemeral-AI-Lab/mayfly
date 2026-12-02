@@ -47,6 +47,30 @@ describe('argumentDetail', () => {
     expect(argumentDetail('{"broken"')).toBe('')
     expect(argumentDetail({})).toBe('')
   })
+
+  it('extracts details from expanded workflow, sandbox, agent, and MCP keys while keeping higher-priority keys ahead', () => {
+    // Higher-priority keys still win over expanded keys.
+    expect(argumentDetail({ description: 'Run checks', branch: 'work', agent: 'qa' })).toBe('Run checks')
+    expect(argumentDetail({ command: 'git diff', from: 'main', to: 'work' })).toBe('git diff')
+    expect(argumentDetail({ file_path: 'src/a.ts', source: 'sub-1' })).toBe('src/a.ts')
+    // Subject wins over generic status.
+    expect(argumentDetail({ subject: 'Fix auth token refresh', status: 'in_progress' })).toBe('Fix auth token refresh')
+    // Each expanded key extracts cleanly when it is the salient argument.
+    expect(argumentDetail({ agent: 'reviewer-1' })).toBe('reviewer-1')
+    expect(argumentDetail({ server: 'github' })).toBe('github')
+    expect(argumentDetail({ branch: 'work' })).toBe('work')
+    expect(argumentDetail({ from: 'main', to: 'work' })).toBe('main')
+    expect(argumentDetail({ to: 'work' })).toBe('work')
+    expect(argumentDetail({ source: 'subagent-1' })).toBe('subagent-1')
+    expect(argumentDetail({ sessionId: 'sess-42' })).toBe('sess-42')
+    expect(argumentDetail({ session_id: 'sess-99' })).toBe('sess-99')
+    expect(argumentDetail({ seq: '12' })).toBe('12')
+    expect(argumentDetail({ id: 'job-7' })).toBe('job-7')
+    expect(argumentDetail({ task_id: 'task-3' })).toBe('task-3')
+    expect(argumentDetail({ input: '*** Begin Patch' })).toBe('*** Begin Patch')
+    expect(argumentDetail({ provider: 'deepseek' })).toBe('deepseek')
+    expect(argumentDetail({ method: 'tools/list' })).toBe('tools/list')
+  })
 })
 
 describe('toolDetail', () => {
