@@ -2,7 +2,7 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolCallView, ToolResult, ToolResultView } from '@deepseek-ai/dsh-tools'
 import type { ConversationEntry, ConversationProjection, ConversationToolEntry } from '@ephemeral-ai/mayfly-host/types'
-import { type CommandCallModel, type ReadCallModel, type SearchCallModel, type TranscriptCommandGroupModel, type TranscriptEntryModel, type TranscriptFileChangeModel, type TranscriptModel, type TranscriptPatchFileModel, type TranscriptToolModel, type TranscriptReadGroupModel, type TranscriptSearchGroupModel, type ToolInterruption, type TranscriptTerminalModel, type TranscriptToolFamily, type TranscriptTurnModel, type TranscriptWebModel } from '../frontend/models.ts'
+import { type CommandCallModel, type ReadCallModel, type SearchCallModel, type TranscriptCommandGroupModel, type TranscriptEntryModel, type TranscriptFileChangeModel, type TranscriptGenericToolView, type TranscriptModel, type TranscriptPatchFileModel, type TranscriptToolModel, type TranscriptReadGroupModel, type TranscriptSearchGroupModel, type ToolInterruption, type TranscriptTerminalModel, type TranscriptToolFamily, type TranscriptTurnModel, type TranscriptWebModel } from '../frontend/models.ts'
 import { diffChangeCounts, trimContext } from '../core/diff-align.ts'
 import { countWork, type MayflyWorkCounters } from '../core/ui-work-counters.ts'
 import { createToolPresentationModel } from './tool-model.ts'
@@ -92,14 +92,21 @@ function resolveTool(entry: ConversationToolEntry, tools: ToolPresentationSource
 
 /**
  * Whether a tool entry presents as a file read — by presenter vocabulary, not
- * tool name: the settled result carries the read card, or the call declares
- * `kind: 'read'` over at least one file location. A read-kind call without a
- * file (a skill load, a job reader, a goal lookup) stays a lone card.
+ * tool name: the settled result carries the read card, or a file-reading call
+ * declares `kind: 'read'` over at least one file location. Generic converters
+ * and renderers that merely reference an input path (e.g. `office_render`) stay
+ * lone cards rather than entering a Read group.
  */
 function isReadTool(resolved: ResolvedTool): boolean {
   if (resolved.result?.card === 'read') return true
   if (resolved.entry.name === 'str_replace_editor' && readArgumentRecord(resolved.args)['command'] === 'view') return true
-  return resolved.call?.card === 'generic' && resolved.call.kind === 'read' && (resolved.call.locations?.length ?? 0) > 0
+  if (resolved.entry.name.startsWith('office_')) return false
+  if (resolved.call?.card !== 'generic' || resolved.call.kind !== 'read' || (resolved.call.locations?.length ?? 0) === 0) return false
+  if (resolved.entry.name === 'read' || resolved.entry.name === 'read_image') return true
+  const record = readArgumentRecord(resolved.args)
+  return resolved.outcome === undefined
+    ? typeof record['file_path'] === 'string' || typeof record['path'] === 'string'
+    : false
 }
 
 /**
@@ -123,10 +130,10 @@ function isCommandTool(resolved: ResolvedTool): boolean {
   return resolved.call?.card === 'terminal' || resolved.result?.card === 'terminal'
 }
 
-/** Whether a tool entry presents as a file mutation — the diff card or an edit-kind call. */
+/** Whether a tool entry presents as a file mutation — the diff card or an edit-kind call with file locations. */
 function isEditTool(resolved: ResolvedTool): boolean {
   if (resolved.call?.card === 'diff' || resolved.result?.card === 'diff') return true
-  if (resolved.call?.card === 'generic' && resolved.call.kind === 'edit') return true
+  if (resolved.call?.card === 'generic' && resolved.call.kind === 'edit' && (resolved.call.locations?.length ?? 0) > 0) return true
   return resolved.entry.name === 'str_replace_editor' && readArgumentRecord(resolved.args)['command'] !== 'view'
 }
 
@@ -388,7 +395,11 @@ function commandCallModel(resolved: ResolvedTool): CommandCallModel {
   const record = readArgumentRecord(args)
   const callView = call?.card === 'terminal' ? call : undefined
   const resultView = result?.card === 'terminal' ? result : undefined
-  const argCommand = typeof record['command'] === 'string' && record['command'] !== '' ? record['command'] : undefined
+  const argCommand = typeof record['command'] === 'string' && record['command'] !== ''
+    ? record['command']
+    : entry.name === 'terminal_send' && typeof record['text'] === 'string' && record['text'] !== ''
+      ? record['text']
+      : undefined
   const command = callView?.title ?? resultView?.title ?? argCommand ?? entry.name
   const description = callView?.description !== undefined && callView.description.trim() !== '' ? callView.description : nonEmptyArg(record, 'description')
   const cwd = callView?.cwd ?? nonEmptyArg(record, 'workdir')
@@ -444,8 +455,12 @@ function terminalModel(resolved: ResolvedTool): TranscriptTerminalModel | undefi
   const result = resolved.result?.card === 'terminal' ? resolved.result : undefined
   if (call === undefined && result === undefined) return undefined
   const record = readArgumentRecord(resolved.args)
-  const argCommand = record['command']
-  const command = call?.title ?? result?.title ?? (typeof argCommand === 'string' && argCommand !== '' ? argCommand : resolved.entry.name)
+  const argCommand = typeof record['command'] === 'string' && record['command'] !== ''
+    ? record['command']
+    : resolved.entry.name === 'terminal_send' && typeof record['text'] === 'string' && record['text'] !== ''
+      ? record['text']
+      : undefined
+  const command = call?.title ?? result?.title ?? argCommand ?? resolved.entry.name
   const description = call?.description !== undefined && call.description.trim() !== '' ? call.description : nonEmptyArg(record, 'description')
   const cwd = call?.cwd ?? nonEmptyArg(record, 'workdir')
   return {
@@ -499,11 +514,69 @@ function patchChange(resolved: ResolvedTool): TranscriptFileChangeModel | undefi
 function webModel(resolved: ResolvedTool): TranscriptWebModel | undefined {
   const view = resolved.result
   if (view?.card !== 'web') return undefined
-  if (view.kind === 'fetch') return { kind: 'fetch', url: view.url, statusCode: view.statusCode, truncated: view.truncated }
+  if (view.kind === 'fetch') {
+    const requested = nonEmptyArg(readArgumentRecord(resolved.args), 'url')
+    return {
+      kind: 'fetch',
+      url: view.url,
+      ...(requested !== undefined && requested !== view.url ? { requestedUrl: requested } : {}),
+      statusCode: view.statusCode,
+      truncated: view.truncated,
+    }
+  }
   return {
     kind: 'search',
-    sources: view.sources.map(source => ({ url: source.url, ...(source.title === undefined ? {} : { title: source.title }) })),
+    ...(view.answer !== undefined && view.answer.trim() !== '' ? { answer: view.answer } : {}),
+    sources: view.sources.map(source => ({
+      url: source.url,
+      ...(source.title === undefined ? {} : { title: source.title }),
+      ...(source.snippet === undefined || source.snippet.trim() === '' ? {} : { snippet: source.snippet }),
+      ...(source.publishedAt === undefined || source.publishedAt.trim() === '' ? {} : { publishedAt: source.publishedAt }),
+    })),
     truncated: view.truncated,
+  }
+}
+
+function contentBlocksText(content: readonly ContentBlock[] | undefined): string | undefined {
+  if (content === undefined || content.length === 0) return undefined
+  const parts: string[] = []
+  for (const block of content) {
+    if (block.type === 'text' && block.text !== '') parts.push(block.text)
+  }
+  const joined = parts.join('\n')
+  return joined.trim() === '' ? undefined : joined
+}
+
+function genericRawInput(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'string') return value.trim() === '' ? undefined : value
+  try {
+    const serialized = JSON.stringify(value, null, 2)
+    return serialized === undefined || serialized === '{}' || serialized === '[]' ? undefined : serialized
+  } catch {
+    return undefined
+  }
+}
+
+/** Generic presenter call/result metadata preserved for rich tool headers and expanded views. */
+function genericModel(resolved: ResolvedTool): TranscriptGenericToolView | undefined {
+  const call = resolved.call?.card === 'generic' ? resolved.call : undefined
+  const result = resolved.result?.card === 'generic' ? resolved.result : undefined
+  if (call === undefined && result === undefined) return undefined
+  const callTitle = call?.title !== undefined && call.title.trim() !== '' ? call.title.trim() : undefined
+  const callContent = contentBlocksText(call?.content)
+  const rawInput = genericRawInput(call?.rawInput)
+  const resultTitle = result?.title !== undefined && result.title.trim() !== '' ? result.title.trim() : undefined
+  const resultContent = contentBlocksText(result?.content)
+  if (callTitle === undefined && callContent === undefined && rawInput === undefined && resultTitle === undefined && resultContent === undefined) {
+    return undefined
+  }
+  return {
+    ...(callTitle === undefined ? {} : { callTitle }),
+    ...(callContent === undefined ? {} : { callContent }),
+    ...(rawInput === undefined ? {} : { rawInput }),
+    ...(resultTitle === undefined ? {} : { resultTitle }),
+    ...(resultContent === undefined ? {} : { resultContent }),
   }
 }
 
@@ -598,11 +671,12 @@ function toolModel(resolved: ResolvedTool, family: TranscriptToolFamily, counter
   const terminal = terminalModel(resolved)
   const web = webModel(resolved)
   const execute = executeModel(resolved)
+  const generic = genericModel(resolved)
   // A patch reads from its own text, so it needs no presenter (one may still be on its way).
   const change = family === 'edit' || resolved.entry.name === 'write' || resolved.entry.name === 'apply_patch' || resolved.entry.name === 'str_replace_editor'
     ? fileChangeModel(resolved, counters)
     : undefined
-  const images = entry.name.startsWith('mcp__') ? imagesOf(entry.result?.content) : []
+  const images = imagesOf(entry.result?.content)
   const presentation = call === undefined && result === undefined
     ? undefined
     : createToolPresentationModel({
@@ -625,6 +699,7 @@ function toolModel(resolved: ResolvedTool, family: TranscriptToolFamily, counter
     ...processFacts(resolved),
     ...(entry.preparing === undefined ? {} : { preparing: entry.preparing }),
     ...(call === undefined ? {} : { title: call.title }),
+    ...(generic === undefined ? {} : { generic }),
     ...(terminal === undefined ? {} : { terminal }),
     ...(execute === undefined ? {} : { execute }),
     ...(web === undefined ? {} : { web }),

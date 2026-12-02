@@ -285,10 +285,16 @@ describe('StreamFacts: the remaining decisions', () => {
     expect(rowsOf(new StreamFacts().build(other, inputs()).turns[0])[1]).toMatchObject({ kind: 'note', text: '[image]' })
   })
 
-  it('draws a request that names no call as a block of its own at the end of the stream', () => {
-    const requests = [{ type: 'approval' as const, toolName: 'web_fetch', reason: 'fetch the spec' }, { type: 'approval' as const, toolName: 'web_fetch' }]
+  it('draws a request that names no call as a block of its own at the end of the stream, wrapping multi-line reasons and warnings', () => {
+    const requests = [{ type: 'approval' as const, toolName: 'web_fetch', reason: 'fetch the spec\nWarning: untrusted host\n警告：高风险操作' }, { type: 'approval' as const, toolName: 'web_fetch' }]
     const facts = new StreamFacts().build(model([user(1, 'q')], [{ turn: 1, startedAt: NOON }], true), inputs({ requests }))
-    expect(one(facts).at(-1)).toEqual({ kind: 'tool', id: 'request:approval:web_fetch', state: 'waiting', name: 'web_fetch', outcome: '1 of 2 waiting', body: [{ text: 'fetch the spec', tone: 'muted' }] })
+    expect(one(facts).at(-1)).toEqual({
+      kind: 'tool', id: 'request:approval:web_fetch', state: 'waiting', name: 'web_fetch', outcome: '1 of 2 waiting',
+      blocks: [
+        { output: { text: 'fetch the spec', lead: 'indent', tone: 'muted' } },
+        { output: { text: 'Warning: untrusted host\n警告：高风险操作', lead: 'indent', tone: 'warning' } },
+      ],
+    })
     const plan = new StreamFacts().build(model([user(1, 'q')], [{ turn: 1, startedAt: NOON }], true), inputs({ requests: [{ type: 'plan', toolName: 'exit_plan_mode', reason: '' }] }))
     expect(one(plan).at(-1)).toEqual({ kind: 'tool', id: 'request:plan:exit_plan_mode', state: 'waiting', name: 'exit_plan_mode', outcome: 'waiting' })
   })
@@ -626,14 +632,23 @@ describe('StreamFacts: what a view owns', () => {
     byId: new Map([['A', { state: 'settled' as const, failed: false }], ['B', { state: 'settled' as const, failed: true }], ['C', { state: 'running' as const }]]),
   }
 
-  it('gathers a fan-out of spawns into one line that counts them as they settle, and a lone spawn stays its own line', () => {
+  it('gathers a fan-out of spawns into one run with every child visible, and a lone spawn stays its own line', () => {
     const stream = new StreamFacts()
     const row = rowsOf(stream.build(model(fan(), live, true), inputs({ children })).turns[0]).find(item => item.kind === 'tools')
-    expect(row).toMatchObject({ state: 'pending', name: 'Subagent', head: '2/3', failed: '1 failed', items: [] })
+    expect(row).toMatchObject({
+      state: 'pending', name: 'Subagent', head: '2/3', failed: '1 failed',
+      items: [{ state: 'ok' }, { state: 'error', outcome: 'failed' }, { state: 'pending' }],
+    })
     expect(stream.locate(row!.id)).toMatchObject({ view: 'mayfly.view.agents' })
+    expect(stream.locate(`${row!.id}.item.0`)).toMatchObject({ view: 'mayfly.view.agents' })
     const lone = rowsOf(new StreamFacts().build(model([user(1, 'go'), owned(1, 'subagent', 'subagents', 'a')], live, true), inputs()).turns[0]).at(-1)
     expect(lone).toMatchObject({ kind: 'tool', name: 'Subagent', target: 'do it' })
     expect(lone).not.toHaveProperty('body')
+    // Non-read tool image attachments register into imageRefs for inline loading.
+    const imageRefs = new Map<string, { readonly attachmentId: string, readonly mediaType: string }>()
+    const mcpImg = { ...tool(1, 'mcp__s__shot', ''), activity: 'mcp', images: [{ attachmentId: 'att-mcp-1', mediaType: 'image/png', width: 100, height: 80, bytes: 512 }] } as unknown as TranscriptEntryModel
+    new StreamFacts().build(model([user(1, 'go'), mcpImg], turns), inputs({ imageRefs }))
+    expect(imageRefs.get('att-mcp-1')).toEqual({ attachmentId: 'att-mcp-1', mediaType: 'image/png' })
   })
 
   it('draws a spawn and a workflow as lines at every tier above the compact one, each moving to its view', () => {

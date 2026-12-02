@@ -9,7 +9,7 @@ import { compactElapsedMs } from './agent-presentation.ts'
 import { openTurns, type Disclosure } from './disclosure.ts'
 import { buildDisplay, runningTurnOf, type DisplayItem, type EntryItem, type ProcessTitleItem, type TurnHeaderItem } from './process-groups.ts'
 import { diffStat, elapsedText } from './process-activity.ts'
-import { callsOf, runKey, standardRow, verboseRow, type Call, type CallExpansion, type CallFacts, type SpawnedChildren } from './tool-calls.ts'
+import { callsOf, reasonBlocks, runKey, standardRow, verboseRow, type Call, type CallExpansion, type CallFacts, type SpawnedChildren } from './tool-calls.ts'
 import { kindOf, ownerViewOf } from './tool-kinds.ts'
 import type { TranscriptPresentationSnapshot } from './presentation-policy.ts'
 import { ellipsize } from './present.ts'
@@ -317,10 +317,18 @@ export class StreamFacts {
     for (const entry of [...entries, ...liveEntries]) {
       if (!isSemantic(entry)) continue
       if (isToolLike(entry) && !isUnmerged(entry)) runnable.add(entry.id)
-      if (inputs.imageRefs !== undefined && entry.kind === 'transcript-read-group') {
-        for (const read of entry.reads) {
-          if (read.image?.attachmentId !== undefined) {
-            inputs.imageRefs.set(read.image.attachmentId, { attachmentId: read.image.attachmentId, mediaType: read.image.mediaType })
+      if (inputs.imageRefs !== undefined) {
+        if (entry.kind === 'transcript-read-group') {
+          for (const read of entry.reads) {
+            if (read.image?.attachmentId !== undefined) {
+              inputs.imageRefs.set(read.image.attachmentId, { attachmentId: read.image.attachmentId, mediaType: read.image.mediaType })
+            }
+          }
+        } else if (entry.kind === 'transcript-tool' && entry.images !== undefined) {
+          for (const image of entry.images) {
+            if (image.attachmentId !== undefined) {
+              inputs.imageRefs.set(image.attachmentId, { attachmentId: image.attachmentId, mediaType: image.mediaType })
+            }
           }
         }
       }
@@ -351,9 +359,13 @@ export class StreamFacts {
       const mapped = built.map(row => this.intern(row, kept))
       if (mapped.length === 0) return
       for (const row of mapped) {
-        owners.set(row.id, ownerOf(item, turn, row))
+        const owner = ownerOf(item, turn, row)
+        owners.set(row.id, owner)
         // The calls of a run are rows of their own: Enter on one opens that call, Enter on the head opens them all.
-        if (item.kind === 'run') item.calls.forEach((call, index) => owners.set(`${row.id}.item.${String(index)}`, { kind: 'entries', turn, parts: [call.id], run: runOf(item) }))
+        if (item.kind === 'run') {
+          const moves = owner.view === undefined ? {} : { view: owner.view }
+          item.calls.forEach((call, index) => owners.set(`${row.id}.item.${String(index)}`, { kind: 'entries', turn, parts: [call.id], run: runOf(item), ...moves }))
+        }
       }
       if (turn === undefined) {
         // A canonical node belongs with the turn it precedes, or with the last one when none follows.
@@ -546,13 +558,14 @@ function visibleEntries(index: TurnIndex, visible: ReadonlySet<number>): Entry[]
 
 /** The block of a request that names no call: the tool and what the asker said, waiting on the user. */
 function namelessRequestRow(request: MayflyDecisionRequest, total: number, t: MayflyTranslate): StreamRow {
+  const blocks = request.reason === undefined || request.reason.trim() === '' ? [] : reasonBlocks(request.reason)
   return {
     kind: 'tool',
     id: `request:${request.type}:${request.toolName}`,
     state: 'waiting',
     name: sanitizePluginText(request.toolName),
     outcome: total > 1 ? t('{index} of {total} waiting', { index: 1, total }) : t('waiting'),
-    ...(request.reason === undefined || request.reason === '' ? {} : { body: [{ text: sanitizePluginText(request.reason), tone: 'muted' as const }] }),
+    ...(blocks.length === 0 ? {} : { blocks }),
   }
 }
 

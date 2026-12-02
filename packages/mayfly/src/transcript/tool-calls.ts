@@ -16,15 +16,17 @@ import { argumentDetail } from '@ephemeral-ai/mayfly-host/conversation'
 import type { MayflyTranslate } from '../frontend/locale.ts'
 import { isCancelled, type CommandCallModel, type ProcessActivity, type ReadCallModel, type SearchCallModel, type ToolInterruption, type TranscriptEntryModel, type TranscriptPatchFileModel } from '../frontend/models.ts'
 import type { StreamRow } from '../components/transcript-view.ts'
-import type { ToolBodyRow, ToolCodeFacts, ToolCommandFacts, ToolDiffHunk, ToolImageFacts, ToolLineState, ToolOutputFacts, ToolPatchFile, ToolStat } from '../components/tool-line.ts'
+import type { ToolBodyRow, ToolCodeFacts, ToolCommandFacts, ToolDiffHunk, ToolFieldRow, ToolImageFacts, ToolLineState, ToolOutputFacts, ToolPatchFile, ToolSectionBlock, ToolStat } from '../components/tool-line.ts'
 import { compactElapsedMs } from './agent-presentation.ts'
 import { elapsedText, toolActivity } from './process-activity.ts'
 import { partialStrings } from './partial-json.ts'
 import { patchFiles } from './patch-files.ts'
 import { ellipsize } from './present.ts'
 import { deletesFiles } from './request-facts.ts'
+import { cleanWebFetchText } from './row-text.ts'
+import { formatTokens } from './status-context-model.ts'
 import { kindOf, unitPhrase } from './tool-kinds.ts'
-import { mcpArguments, mcpNameOf, mcpResultRows } from './tool-calls-mcp.ts'
+import { isMcpResourceTool, mcpArguments, mcpNameOf, mcpResultRows, prettyJson, stripMcpResourcePrefix } from './tool-calls-mcp.ts'
 
 /** Rows a verbose block's body shows. */
 export const VERBOSE_BODY_ROWS = 6
@@ -61,6 +63,15 @@ export const TURN_OPEN_FILE_ROWS = 150
 
 /** Maximum rows rendered for a single File/Search/Inspect block opened by Enter. */
 export const FULL_FILE_ROWS = 2000
+
+/** Lines shown in a concise Standard-tier `⎿` preview for web search, MCP, RunCode, and errors. */
+export const STANDARD_PREVIEW_ROWS = 2
+
+/** Maximum lines per section for MCP, RunCode, Web, and generic tools opened by turn-level Ctrl+O. */
+export const TURN_OPEN_TOOL_ROWS = 150
+
+/** Maximum lines per section for MCP, RunCode, Web, and generic tools opened by single-call Enter. */
+export const FULL_TOOL_ROWS = 2000
 
 /** Largest Read/Search run drawn unfolded in Standard before folding middle items. */
 export const STANDARD_GROUP_MAX_ITEMS = 8
@@ -192,17 +203,25 @@ export interface Call {
   readonly codeBody?: () => CodeBodyFacts
   /** Virtualized wrapping text body for Search, Read directory, and multi-line/long error diagnostics. */
   readonly outputBody?: () => OutputBodyFacts
-  /** Inline image preview facts for an expanded `read_image` call. */
+  /** Concise 1–2 line `⎿` preview drawn in Standard mode (settled web search, MCP, RunCode, answers, errors). */
+  readonly preview?: () => ToolOutputFacts | undefined
+  /** CJK-safe aligned fields drawn via `ui.fields` when expanded (e.g. answered questions). */
+  readonly fields?: () => readonly ToolFieldRow[]
+  /** Ordered rich sections drawn when expanded (RunCode, MCP, WebSearch, Subagents, Workflow, Jobs). */
+  readonly richBlocks?: (cap: number | undefined, expansion: CallExpansion, t: MayflyTranslate) => readonly ToolSectionBlock[]
+  /** Syntax-highlighted streaming/running code (preserving indentation and blank lines, e.g. RunCode). */
+  readonly runningCode?: () => { readonly lines: readonly string[], readonly total: number, readonly language?: string }
+  /** Tiered Markdown body (e.g. cleaned WebFetch page) rendered via `ui.markdown` when expanded. */
+  readonly markdownBody?: () => { readonly lines: readonly string[], readonly total: number }
+  /** Inline image preview facts for an expanded image-returning call. */
   readonly image?: ToolImageFacts
   /** Whether an edit replaces every occurrence (`replace_all: true`), for its approval warning. */
   readonly replaceAll?: boolean
   /** What else the model said about the call, the muted row a block starts with: a command's directory, an MCP tool's args. */
   readonly args?: string
-  /** A block's body when it comes in parts: a code run's code and what it printed. */
-  readonly sections?: () => readonly CallSection[]
   /** A patch's files. */
   readonly patch?: readonly TranscriptPatchFileModel[]
-  /** What the call was given, for the time it runs (non-command tools such as `run_code`). */
+  /** What the call was given, for the time it runs (non-command tools). */
   readonly input: () => Body
   /** Normalized Bash command and output facts, when the call is a shell command. */
   readonly command?: CommandFacts
@@ -210,19 +229,14 @@ export interface Call {
   readonly file?: { readonly stat: ToolStat, readonly statInLine: boolean, readonly content: () => ChangeBody }
   /** A plan that was under review, once the user has decided it: its Markdown, which Ctrl+O opens again. */
   readonly plan?: string
-  /** A call that waits on the user's decision: what the request shows under its line (the command, the asker's reason, a warning), or the plan under review. */
-  readonly waiting?: { readonly rows: readonly ToolBodyRow[], readonly markdown?: string }
+  /** A call that waits on the user's decision: what the request shows under its line (the command, wrapped reason, warnings, code/args), or the plan under review. */
+  readonly waiting?: { readonly rows: readonly ToolBodyRow[], readonly blocks?: readonly ToolSectionBlock[], readonly markdown?: string }
 }
 
-/** One part of a block's body: its label and rows, and how many rows it has in all. */
-export interface CallSection {
-  readonly label: string
-  readonly rows: readonly ToolBodyRow[]
-  readonly total: number
-}
-
-/** How a subagent the stream spawned stands: still working, or settled (`endedAt` and whether it failed). */
-export type SpawnedChild = { readonly state: 'running' } | { readonly state: 'settled', readonly failed: boolean, readonly stopped?: boolean, readonly endedAt?: number }
+/** How a subagent the stream spawned stands: still working, or settled (`endedAt`, whether it failed, and tool/token counts). */
+export type SpawnedChild =
+  | { readonly state: 'running', readonly toolCount?: number, readonly tokens?: number }
+  | { readonly state: 'settled', readonly failed: boolean, readonly stopped?: boolean, readonly endedAt?: number, readonly toolCount?: number, readonly tokens?: number }
 
 /**
  * The children of the displayed conversation, by their session id. A spawn
@@ -981,32 +995,165 @@ function fileCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   }
 }
 
+/** Warning line prefix inside approval reasons (e.g. sandbox conflict overwrite notices). */
+const REASON_WARNING_RE = /^(?:Warning:|警告：|⚠)/u
+
 /**
- * What the user answered a question call: how many questions, and a row each (the question's header or id, then the choice,
- * the typed answer, or `— skipped`). Undefined when the result is not the Harness's answer batch.
+ * Split a (potentially multi-line) approval reason into wrapped `ToolSectionBlock` chunks so long lines wrap cleanly
+ * without 200-char clipping and `Warning:` / `警告：` lines stand out in warning tone.
+ * @param reason - raw approval reason text from a pre-execute hook.
+ * @returns ordered wrapped text blocks grouped by contiguous tone.
  */
-function answeredQuestions(entry: ToolEntry, t: MayflyTranslate): { readonly count: number, readonly rows: readonly ToolBodyRow[] } | undefined {
+export function reasonBlocks(reason: string): readonly ToolSectionBlock[] {
+  const lines = reason.replace(/\r\n/gu, '\n').split('\n').map(line => sanitizePluginText(line.trimEnd()))
+  while (lines.length > 0 && lines[0]!.trim() === '') lines.shift()
+  while (lines.length > 0 && lines.at(-1)!.trim() === '') lines.pop()
+  if (lines.length === 0) return []
+  const blocks: ToolSectionBlock[] = []
+  let tone: 'muted' | 'warning' | undefined
+  let chunk: string[] = []
+  const flush = (): void => {
+    if (chunk.length > 0 && tone !== undefined) {
+      blocks.push({ output: { text: chunk.join('\n'), lead: 'indent', tone } })
+    }
+    chunk = []
+  }
+  for (const line of lines) {
+    const nextTone: 'muted' | 'warning' = REASON_WARNING_RE.test(line.trimStart()) ? 'warning' : 'muted'
+    if (tone !== undefined && nextTone !== tone) flush()
+    tone = nextTone
+    chunk.push(line)
+  }
+  flush()
+  return blocks
+}
+
+const MCP_RESOURCE_OMIT_SERVER: ReadonlySet<string> = new Set(['server'])
+
+function parseJsonObject(raw: string): Record<string, unknown> | undefined {
+  try {
+    const value = JSON.parse(raw) as unknown
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readStringField(record: Record<string, unknown> | undefined, key: string): string | undefined {
+  const value = record?.[key]
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+function shortUrl(url: string): string {
+  return url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '')
+}
+
+/** Heuristic language detection for `run_code` (PTC defaults to Python, detects JS/TS idioms). */
+function detectCodeLanguage(code: string): string {
+  if (/\b(?:def |import |from \S+ import |elif |except |None|True|False)\b|\bprint\(/u.test(code)) return 'python'
+  if (/\b(?:const |let |function |interface |type |console\.log)\b|=>/u.test(code)) return 'typescript'
+  return 'python'
+}
+
+/** Extract the final real exception line from a Python Traceback, or fall back to standard `reason`. */
+function codeErrorSummary(text: string | undefined, cwd: string | undefined): string | undefined {
+  const cleaned = cleanErrorText(text, cwd)
+  if (cleaned === undefined) return undefined
+  if (cleaned.includes('Traceback (most recent call last):')) {
+    const last = cleaned.split('\n').findLast(line => line.trim() !== '')
+    if (last !== undefined) return ellipsize(sanitizePluginText(last.trim()), REASON_MAX_CHARS)
+  }
+  return flat(cleaned, REASON_MAX_CHARS)
+}
+
+/** Build a concise 1–2 line `⎿` preview for Standard mode, clipping any huge single line cleanly. */
+function previewLines(
+  lines: readonly string[],
+  maxRows: number,
+  tone: ToolOutputFacts['tone'] = 'muted',
+  tail = false,
+): ToolOutputFacts | undefined {
+  const nonEmpty = lines.map(line => line.trim()).filter(line => line !== '')
+  if (nonEmpty.length === 0) return undefined
+  const picked = tail ? nonEmpty.slice(-maxRows) : nonEmpty.slice(0, maxRows)
+  return {
+    text: picked.map(line => ellipsize(sanitizePluginText(line), 160)).join('\n'),
+    lead: 'output',
+    tone,
+  }
+}
+
+function sliceSection(
+  lines: readonly string[],
+  cap: number | undefined,
+  expansion: CallExpansion,
+  t: MayflyTranslate,
+): { readonly text: string, readonly more?: string } {
+  const shown = cap === undefined ? lines : lines.slice(0, cap)
+  const left = lines.length - shown.length
+  return {
+    text: shown.join('\n'),
+    ...(left > 0 ? { more: `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}` } : {}),
+  }
+}
+
+function sanitizeLines(text: string): string[] {
+  return linesOf(text).map(line => sanitizePluginText(line.replace(/\t/gu, '  ').trimEnd()))
+}
+
+/**
+ * What the user answered a question call: how many questions, CJK-safe aligned `ui.fields`, a 1-line Standard
+ * preview, and fallback body rows (resolving `header` -> truncated `question` -> `id`). Undefined when not the
+ * Harness answer batch.
+ */
+function answeredQuestions(
+  entry: ToolEntry,
+  t: MayflyTranslate,
+): {
+  readonly count: number
+  readonly fields: readonly ToolFieldRow[]
+  readonly preview: string
+  readonly rows: readonly ToolBodyRow[]
+} | undefined {
   let answers: unknown
   try { answers = (JSON.parse(entry.result?.text ?? '') as { answers?: unknown }).answers } catch { return undefined }
   if (!Array.isArray(answers) || answers.length === 0) return undefined
   let asked: unknown
   try { asked = (JSON.parse(entry.arguments) as { questions?: unknown }).questions } catch { asked = undefined }
-  const known = Array.isArray(asked) ? asked as readonly { id?: unknown, header?: unknown }[] : []
+  const known = Array.isArray(asked) ? asked as readonly { id?: unknown, header?: unknown, question?: unknown }[] : []
   const names = (answers as readonly { id?: unknown }[]).map(answer => {
     const id = typeof answer.id === 'string' ? answer.id : ''
-    const header = known.find(question => question.id === id)?.header
-    return typeof header === 'string' ? header : id
+    const match = known.find(question => question.id === id)
+    if (typeof match?.header === 'string' && match.header.trim() !== '') return match.header.trim()
+    if (typeof match?.question === 'string' && match.question.trim() !== '') return ellipsize(match.question.replace(/\s+/gu, ' ').trim(), 48)
+    return id
   })
-  // The answers start in one column, behind the longest question name.
   const wide = Math.max(...names.map(name => name.length))
-  const rows = (answers as readonly { id?: unknown, selected?: unknown, custom?: unknown }[]).map((answer, index): ToolBodyRow => {
+  const fields: ToolFieldRow[] = []
+  const rows: ToolBodyRow[] = []
+  const summaryParts: string[] = []
+  for (const [index, answer] of (answers as readonly { id?: unknown, selected?: unknown, custom?: unknown }[]).entries()) {
+    const label = sanitizePluginText(names[index]!)
     const lead = names[index]!.padEnd(wide)
-    const given = [...Array.isArray(answer.selected) ? answer.selected as unknown[] : [], ...typeof answer.custom === 'string' && answer.custom !== '' ? [answer.custom] : []].filter((part): part is string => typeof part === 'string')
-    return given.length === 0
-      ? bodyRow(t('— skipped'), lead, 'warning')
-      : bodyRow(given.join(' · '), lead)
-  })
-  return { count: rows.length, rows }
+    const given = [
+      ...Array.isArray(answer.selected) ? answer.selected as unknown[] : [],
+      ...typeof answer.custom === 'string' && answer.custom !== '' ? [answer.custom] : [],
+    ].filter((part): part is string => typeof part === 'string')
+    if (given.length === 0) {
+      const skipped = t('— skipped')
+      fields.push({ label, value: skipped, tone: 'warning' })
+      rows.push(bodyRow(skipped, lead, 'warning'))
+      summaryParts.push(label === '' ? skipped : `${label}: ${skipped}`)
+    } else {
+      const value = sanitizePluginText(given.join(' · '))
+      fields.push({ label, value })
+      rows.push(bodyRow(value, lead))
+      summaryParts.push(label === '' ? value : `${label}: ${value}`)
+    }
+  }
+  return { count: rows.length, fields, preview: summaryParts.join(' · '), rows }
 }
 
 /** What a workflow's or a job's call is about, which its generic salient argument does not name: the run, the job. */
@@ -1085,30 +1232,418 @@ function mcpFailure(text: string): Body {
   return !words.includes('\n') && words.length <= REASON_MAX_CHARS ? NO_ROWS : headOf(words, OPEN_BODY_ROWS)
 }
 
+/** Extract heading title from a plan (`entry.generic.callTitle` / `entry.title` / first `# Heading`). */
+function planHeading(entry: ToolEntry, planText: string | undefined): string | undefined {
+  const title = entry.generic?.callTitle ?? entry.title
+  if (title !== undefined && title.trim() !== '' && title.trim().toLowerCase() !== 'plan') {
+    return ellipsize(sanitizePluginText(title.trim()), DESCRIPTION_MAX_CHARS)
+  }
+  if (planText === undefined) return undefined
+  const heading = planText.split('\n').map(line => line.trim()).find(line => /^#\s+\S/u.test(line))
+  return heading === undefined ? undefined : ellipsize(sanitizePluginText(heading.replace(/^#+\s*/u, '')), DESCRIPTION_MAX_CHARS)
+}
+
+/** Non-ok business outcomes on LayerFS tools (`branch_merge` conflict, `branch_publish` head moved) that must not render green `✓`. */
+function sandboxNonOkStatus(
+  name: string,
+  rawText: string,
+  resultTitle: string | undefined,
+  t: MayflyTranslate,
+): { readonly summary: string } | undefined {
+  if (name !== 'branch_merge' && name !== 'branch_publish') return undefined
+  const parsed = parseJsonObject(rawText)
+  const status = readStringField(parsed, 'status')
+  if (name === 'branch_merge' && (status === 'conflict' || resultTitle?.startsWith('Merge conflict') === true)) {
+    return { summary: resultTitle ?? t('conflict') }
+  }
+  if (name === 'branch_publish' && (status === 'head_moved' || resultTitle?.startsWith('Publish blocked') === true)) {
+    return { summary: resultTitle ?? t('blocked') }
+  }
+  return undefined
+}
+
+/** Dedicated targets, descriptions, and outcomes for subagent control, team tasks, and `present`. */
+function coordinationPresentation(
+  entry: ToolEntry,
+  parsed: Record<string, unknown> | undefined,
+  fields: Readonly<Record<string, string>>,
+  cwd: string | undefined,
+  t: MayflyTranslate,
+): { readonly target?: string, readonly description?: string, readonly outcome?: string } | undefined {
+  const text = entry.result?.text ?? ''
+  const resultJson = entry.result !== undefined && !entry.result.isError ? parseJsonObject(text) : undefined
+  switch (entry.name) {
+    case 'send_message': {
+      const to = readStringField(parsed, 'to') ?? readStringField(parsed, 'recipient') ?? readStringField(parsed, 'agent_id') ?? readStringField(parsed, 'target') ?? fields['to'] ?? fields['recipient'] ?? fields['agent_id']
+      const msg = readStringField(parsed, 'message') ?? readStringField(parsed, 'content') ?? readStringField(parsed, 'text') ?? fields['message'] ?? fields['content']
+      const desc = msg === undefined ? undefined : flat(msg, DESCRIPTION_MAX_CHARS)
+      return {
+        ...(to === undefined ? {} : { target: to.startsWith('@') ? to : `@${to}` }),
+        ...(desc === undefined ? {} : { description: desc }),
+      }
+    }
+    case 'interrupt_agent': {
+      const id = readStringField(parsed, 'agent_id') ?? readStringField(parsed, 'id') ?? readStringField(parsed, 'name') ?? fields['agent_id'] ?? fields['id']
+      const why = readStringField(parsed, 'reason') ?? fields['reason']
+      const desc = why === undefined ? undefined : flat(why, DESCRIPTION_MAX_CHARS)
+      return {
+        ...(id === undefined ? {} : { target: id.startsWith('@') ? id : `@${id}` }),
+        ...(desc === undefined ? {} : { description: desc }),
+      }
+    }
+    case 'wait_agent': {
+      const id = readStringField(parsed, 'agent_id') ?? readStringField(parsed, 'id') ?? fields['agent_id'] ?? fields['id']
+      const ids = Array.isArray(parsed?.['ids']) ? parsed['ids'].filter((v): v is string => typeof v === 'string' && v.trim() !== '') : []
+      const timeoutMs = typeof parsed?.['timeout_ms'] === 'number' ? parsed['timeout_ms'] : undefined
+      const target = id !== undefined ? (id.startsWith('@') ? id : `@${id}`)
+        : ids.length > 0 ? ids.slice(0, 3).map(item => item.startsWith('@') ? item : `@${item}`).join(', ')
+        : timeoutMs !== undefined ? compactElapsedMs(timeoutMs) : undefined
+      let outcome: string | undefined
+      if (entry.result !== undefined && !entry.result.isError) {
+        const timedOut = resultJson?.['timed_out'] === true || resultJson?.['timedOut'] === true || /\btimed?\s*out\b/iu.test(text)
+        outcome = timedOut ? t('timed out') : t('update received')
+      }
+      return { ...(target === undefined ? {} : { target }), ...(outcome === undefined ? {} : { outcome }) }
+    }
+    case 'list_agents': {
+      if (entry.result === undefined || entry.result.isError) return {}
+      const list = Array.isArray(resultJson?.['agents']) ? resultJson['agents'] : undefined
+      let count = list?.length
+      if (count === undefined) {
+        try {
+          const raw = JSON.parse(text) as unknown
+          if (Array.isArray(raw)) count = raw.length
+        } catch { /* Non-JSON result falls back to default outcome. */ }
+      }
+      return count === undefined ? {} : { outcome: t(count === 1 ? '{count} agent' : '{count} agents', { count }) }
+    }
+    case 'team_task_create': {
+      const subject = readStringField(parsed, 'subject') ?? fields['subject']
+      const owner = readStringField(parsed, 'owner') ?? fields['owner']
+      const task = typeof resultJson?.['task'] === 'object' && resultJson['task'] !== null ? resultJson['task'] as Record<string, unknown> : resultJson
+      const createdId = readStringField(task, 'id') ?? (typeof task?.['id'] === 'number' ? String(task['id']) : undefined)
+      return {
+        ...(subject === undefined ? {} : { target: ellipsize(sanitizePluginText(owner === undefined ? subject : `${subject} (@${owner})`), TARGET_MAX_CHARS) }),
+        ...(createdId === undefined ? {} : { outcome: `#${createdId}` }),
+      }
+    }
+    case 'team_task_update': {
+      const id = readStringField(parsed, 'task_id') ?? readStringField(parsed, 'id') ?? fields['task_id'] ?? fields['id']
+      const subject = readStringField(parsed, 'subject') ?? fields['subject']
+      const status = readStringField(parsed, 'status') ?? fields['status']
+      const owner = readStringField(parsed, 'owner') ?? fields['owner']
+      const target = id === undefined ? subject : subject === undefined ? `#${id}` : `#${id} · ${subject}`
+      const out = [status, owner === undefined ? undefined : `@${owner}`].filter((p): p is string => p !== undefined).join(' · ')
+      return {
+        ...(target === undefined ? {} : { target: ellipsize(sanitizePluginText(target), TARGET_MAX_CHARS) }),
+        ...(out === '' ? {} : { outcome: out }),
+      }
+    }
+    case 'team_task_get': {
+      const id = readStringField(parsed, 'task_id') ?? readStringField(parsed, 'id') ?? fields['task_id'] ?? fields['id']
+      return id === undefined ? {} : { target: `#${id}` }
+    }
+    case 'team_task_list': {
+      if (entry.result === undefined || entry.result.isError) return {}
+      const list = Array.isArray(resultJson?.['tasks']) ? resultJson['tasks'] : undefined
+      let count = list?.length
+      if (count === undefined) {
+        try {
+          const raw = JSON.parse(text) as unknown
+          if (Array.isArray(raw)) count = raw.length
+        } catch { /* Non-JSON result falls back to default outcome. */ }
+      }
+      return count === undefined ? {} : { outcome: t(count === 1 ? '{count} task' : '{count} tasks', { count }) }
+    }
+    case 'present': {
+      const files = Array.isArray(parsed?.['files']) ? parsed['files'] : []
+      const paths = files
+        .map(item => typeof item === 'object' && item !== null ? readStringField(item as Record<string, unknown>, 'path') : undefined)
+        .filter((item): item is string => item !== undefined)
+        .map(item => underCwd(item, cwd))
+      if (paths.length === 0) return {}
+      const head = paths.slice(0, 3).join(', ')
+      const target = paths.length > 3 ? `${head}, +${String(paths.length - 3)}` : head
+      return {
+        target: ellipsize(sanitizePluginText(target), TARGET_MAX_CHARS),
+        outcome: t(paths.length === 1 ? '{count} file' : '{count} files', { count: paths.length }),
+      }
+    }
+    default:
+      return undefined
+  }
+}
+
+/** Build ordered expanded sections for `run_code`: syntax-highlighted numbered code + wrapped output. */
+function runCodeBlocks(
+  code: string,
+  output: string,
+  state: ToolLineState,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  t: MayflyTranslate,
+): readonly ToolSectionBlock[] {
+  const perSection = cap === undefined ? undefined : expansion === 'closed' ? Math.max(1, Math.floor(cap / 2)) : cap
+  const codeLines = sanitizeLines(code)
+  const codeSlice = sliceSection(codeLines, perSection, expansion, t)
+  const blocks: ToolSectionBlock[] = [{
+    label: t('code'),
+    code: { text: codeSlice.text, language: detectCodeLanguage(code), numbered: true },
+    ...(codeSlice.more === undefined ? {} : { more: codeSlice.more }),
+  }]
+  const trimmedOut = output.trim()
+  if (trimmedOut !== '') {
+    const outLines = sanitizeLines(output)
+    const outSlice = sliceSection(outLines, perSection, expansion, t)
+    blocks.push({
+      label: t('output'),
+      output: { text: outSlice.text, lead: 'indent', ...(state === 'error' ? { tone: 'danger' as const } : {}) },
+      ...(outSlice.more === undefined ? {} : { more: outSlice.more }),
+    })
+  }
+  return blocks
+}
+
+/** Build ordered expanded sections for `web_search`: wrapped provider answer + rich sources with snippets & dates. */
+function webSearchBlocks(
+  web: Extract<NonNullable<ToolEntry['web']>, { readonly kind: 'search' }>,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  t: MayflyTranslate,
+): readonly ToolSectionBlock[] {
+  const blocks: ToolSectionBlock[] = []
+  const hasAnswer = web.answer !== undefined && web.answer.trim() !== ''
+  const hasSources = web.sources.length > 0
+  const perSection = cap === undefined ? undefined : hasAnswer && hasSources && expansion === 'closed' ? Math.max(1, Math.floor(cap / 2)) : cap
+  if (hasAnswer) {
+    const answerLines = sanitizeLines(web.answer!)
+    const sliced = sliceSection(answerLines, perSection, expansion, t)
+    blocks.push({
+      ...(hasSources ? { label: t('answer') } : {}),
+      output: { text: sliced.text, lead: 'indent' },
+      ...(sliced.more === undefined ? {} : { more: sliced.more }),
+    })
+  }
+  if (hasSources) {
+    const sourceLines: string[] = []
+    for (const source of web.sources) {
+      const clean = shortUrl(source.url)
+      const head = source.title === undefined ? sanitizePluginText(source.url) : `${sanitizePluginText(source.title)} · ${sanitizePluginText(clean)}`
+      const dated = source.publishedAt === undefined ? head : `${head} (${sanitizePluginText(source.publishedAt)})`
+      sourceLines.push(dated)
+      if (source.snippet !== undefined && source.snippet.trim() !== '') {
+        sourceLines.push(`  ${sanitizePluginText(source.snippet.replace(/\s+/gu, ' ').trim())}`)
+      }
+    }
+    const sliced = sliceSection(sourceLines, perSection, expansion, t)
+    blocks.push({
+      ...(hasAnswer ? { label: t('sources') } : {}),
+      output: { text: sliced.text, lead: 'indent' },
+      ...(sliced.more === undefined ? {} : { more: sliced.more }),
+    })
+  }
+  return blocks
+}
+
+/** Build ordered expanded sections for an MCP call: full formatted JSON arguments (when clipped/nested) + formatted result/error. */
+function mcpBlocks(
+  fullArgs: string | undefined,
+  images: NonNullable<ToolEntry['images']>,
+  inlineAttachmentId: string | undefined,
+  cleanedText: string,
+  state: ToolLineState,
+  cwd: string | undefined,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  t: MayflyTranslate,
+): readonly ToolSectionBlock[] {
+  const blocks: ToolSectionBlock[] = []
+  if (fullArgs !== undefined) {
+    const argLines = sanitizeLines(fullArgs)
+    const argSlice = sliceSection(argLines, cap, expansion, t)
+    blocks.push({
+      label: t('arguments'),
+      code: { text: argSlice.text, language: 'json', numbered: false },
+      ...(argSlice.more === undefined ? {} : { more: argSlice.more }),
+    })
+  }
+  if (state === 'error') {
+    const diag = errorOutput(cleanedText, cwd)
+    if (diag !== undefined) {
+      const sliced = sliceSection(diag.lines, cap, expansion, t)
+      blocks.push({
+        ...(fullArgs === undefined ? {} : { label: t('output') }),
+        output: { text: sliced.text, lead: 'output', tone: 'danger' },
+        ...(sliced.more === undefined ? {} : { more: sliced.more }),
+      })
+    }
+    return blocks
+  }
+  const extraPictures = images
+    .filter(image => image.attachmentId === undefined || image.attachmentId !== inlineAttachmentId)
+    .map(image => `[image ${image.mediaType} ${String(image.width)}×${String(image.height)}]`)
+  const written = images.length === 0 ? cleanedText : cleanedText.split('\n').filter(line => line !== '[image]').join('\n').trim()
+  const formattedJson = prettyJson(written)
+  if (extraPictures.length > 0) {
+    blocks.push({ output: { text: extraPictures.join('\n'), lead: 'indent', tone: 'muted' } })
+  }
+  if (formattedJson !== undefined) {
+    const jsonLines = sanitizeLines(formattedJson)
+    const sliced = sliceSection(jsonLines, cap, expansion, t)
+    blocks.push({
+      ...(fullArgs === undefined ? {} : { label: t('output') }),
+      code: { text: sliced.text, language: 'json', numbered: false },
+      ...(sliced.more === undefined ? {} : { more: sliced.more }),
+    })
+  } else if (written !== '') {
+    const outLines = sanitizeLines(written)
+    const sliced = sliceSection(outLines, cap, expansion, t)
+    blocks.push({
+      ...(fullArgs === undefined ? {} : { label: t('output') }),
+      output: { text: sliced.text, lead: 'indent' },
+      ...(sliced.more === undefined ? {} : { more: sliced.more }),
+    })
+  }
+  return blocks
+}
+
+/** Expanded details for subagent spawns (metadata fields + prompt + result) when explicitly expanded or after view linger. */
+function subagentBlocks(
+  entry: ToolEntry,
+  parsed: Record<string, unknown> | undefined,
+  fields: Readonly<Record<string, string>>,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  t: MayflyTranslate,
+): readonly ToolSectionBlock[] {
+  const blocks: ToolSectionBlock[] = []
+  const meta: ToolFieldRow[] = []
+  const agentName = readStringField(parsed, 'name') ?? fields['name']
+  const preset = readStringField(parsed, 'agent_preset') ?? fields['agent_preset']
+  const model = readStringField(parsed, 'model') ?? fields['model']
+  const workdir = readStringField(parsed, 'cwd') ?? fields['cwd']
+  if (agentName !== undefined) meta.push({ label: 'name', value: sanitizePluginText(agentName) })
+  if (preset !== undefined) meta.push({ label: 'preset', value: sanitizePluginText(preset) })
+  if (model !== undefined) meta.push({ label: 'model', value: sanitizePluginText(model) })
+  if (workdir !== undefined) meta.push({ label: 'cwd', value: sanitizePluginText(workdir) })
+  if (meta.length > 0) blocks.push({ fields: meta })
+  const prompt = readStringField(parsed, 'prompt') ?? fields['prompt']
+  if (prompt !== undefined) {
+    const sliced = sliceSection(sanitizeLines(prompt), cap, expansion, t)
+    blocks.push({
+      label: t('prompt'),
+      output: { text: sliced.text, lead: 'indent', tone: 'muted' },
+      ...(sliced.more === undefined ? {} : { more: sliced.more }),
+    })
+  }
+  const resultText = entry.result?.text?.trim() ?? ''
+  if (resultText !== '') {
+    const sliced = sliceSection(sanitizeLines(resultText), cap, expansion, t)
+    blocks.push({
+      label: t('result'),
+      output: { text: sliced.text, lead: 'indent', ...(entry.result?.isError === true ? { tone: 'danger' as const } : {}) },
+      ...(sliced.more === undefined ? {} : { more: sliced.more }),
+    })
+  }
+  return blocks
+}
+
+/** Expanded details for workflow calls (description / phases + result) when explicitly expanded or after view linger. */
+function workflowBlocks(
+  entry: ToolEntry,
+  parsed: Record<string, unknown> | undefined,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  t: MayflyTranslate,
+): readonly ToolSectionBlock[] {
+  const blocks: ToolSectionBlock[] = []
+  const meta = typeof parsed?.['meta'] === 'object' && parsed['meta'] !== null ? parsed['meta'] as Record<string, unknown> : undefined
+  const desc = readStringField(meta, 'description')
+  const phases = Array.isArray(parsed?.['phases'])
+    ? parsed['phases']
+        .map(phase => typeof phase === 'object' && phase !== null ? readStringField(phase as Record<string, unknown>, 'name') ?? readStringField(phase as Record<string, unknown>, 'id') : undefined)
+        .filter((phase): phase is string => phase !== undefined)
+    : []
+  const infoFields: ToolFieldRow[] = []
+  if (desc !== undefined) infoFields.push({ label: 'description', value: sanitizePluginText(desc) })
+  if (phases.length > 0) infoFields.push({ label: 'phases', value: sanitizePluginText(phases.join(' → ')) })
+  if (infoFields.length > 0) blocks.push({ fields: infoFields })
+  const resultText = entry.result?.text?.trim() ?? ''
+  if (resultText !== '') {
+    const sliced = sliceSection(sanitizeLines(resultText), cap, expansion, t)
+    blocks.push({
+      label: t('result'),
+      output: { text: sliced.text, lead: 'indent', ...(entry.result?.isError === true ? { tone: 'danger' as const } : {}) },
+      ...(sliced.more === undefined ? {} : { more: sliced.more }),
+    })
+  }
+  return blocks
+}
+
+/** Expanded details for background job calls (`job_output`, `job_kill`, etc.). */
+function jobBlocks(
+  entry: ToolEntry,
+  parsed: Record<string, unknown> | undefined,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  t: MayflyTranslate,
+): readonly ToolSectionBlock[] {
+  const blocks: ToolSectionBlock[] = []
+  const reasonArg = readStringField(parsed, 'reason')
+  const signalArg = readStringField(parsed, 'signal')
+  const info: ToolFieldRow[] = []
+  if (signalArg !== undefined) info.push({ label: 'signal', value: sanitizePluginText(signalArg) })
+  if (reasonArg !== undefined) info.push({ label: 'reason', value: sanitizePluginText(reasonArg) })
+  if (info.length > 0) blocks.push({ fields: info })
+  const resultText = entry.result?.text?.trim() ?? ''
+  if (resultText !== '') {
+    const formatted = entry.result?.isError !== true ? prettyJson(resultText) : undefined
+    if (formatted !== undefined) {
+      const sliced = sliceSection(sanitizeLines(formatted), cap, expansion, t)
+      blocks.push({
+        code: { text: sliced.text, language: 'json', numbered: false },
+        ...(sliced.more === undefined ? {} : { more: sliced.more }),
+      })
+    } else {
+      const sliced = sliceSection(sanitizeLines(resultText), cap, expansion, t)
+      blocks.push({
+        output: { text: sliced.text, lead: 'indent', ...(entry.result?.isError === true ? { tone: 'danger' as const } : {}) },
+        ...(sliced.more === undefined ? {} : { more: sliced.more }),
+      })
+    }
+  }
+  return blocks
+}
+
 function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined): Call {
   const exit = exitText(entry.terminal?.exitCode, entry.terminal?.signal, t)
   const interruption = entry.result?.interruption
-  const state = stateOf(entry.result === undefined ? 'pending' : entry.result.isError || exit !== undefined ? 'error' : 'ok', interruption)
+  const baseState = stateOf(entry.result === undefined ? 'pending' : entry.result.isError || exit !== undefined ? 'error' : 'ok', interruption)
   const web = entry.web
   const text = entry.result?.text ?? ''
-  const mcp = entry.activity === 'mcp' ? { ...mcpNameOf(entry.name), ...mcpArguments(entry.arguments) } : undefined
+  const isMcpResource = isMcpResourceTool(entry.name)
+  const partial = partialStrings(entry.arguments)
+  const fields = partial.fields
+  const parsedArgs = entry.preparing === undefined ? parseJsonObject(entry.arguments) : undefined
+  const mcpServerArg = isMcpResource ? readStringField(parsedArgs, 'server') ?? fields['server'] : undefined
+  const mcp = entry.activity === 'mcp'
+    ? { ...mcpNameOf(entry.name, mcpServerArg), ...mcpArguments(entry.arguments, isMcpResource ? MCP_RESOURCE_OMIT_SERVER : undefined) }
+    : undefined
+  const mcpText = mcp !== undefined && isMcpResource ? stripMcpResourcePrefix(text) : text
   const inspect = isInspectTool(entry.name)
   const images = entry.images ?? []
-  // A call whose arguments still stream names the target as far as they have gone; commands and inspect tools also parse fields.
-  const fields = entry.preparing !== undefined || entry.activity === 'commands' || inspect || entry.activity === 'read' || entry.activity === 'readImage'
-    ? partialStrings(entry.arguments).fields
-    : undefined
   // A command in the background has no terminal: it starts, and a job has it from then on.
   const background = entry.activity === 'commands' && entry.terminal === undefined && entry.execute !== undefined
-  const rawCommand = entry.terminal?.command ?? (entry.activity === 'commands' ? entry.execute?.input ?? fields?.['command'] : undefined)
-  const rawDescription = entry.activity === 'commands' ? entry.terminal?.description ?? entry.execute?.note ?? fields?.['description'] : undefined
+  const rawCommand = entry.terminal?.command ?? (entry.activity === 'commands'
+    ? entry.execute?.input ?? fields['command'] ?? (entry.name === 'terminal_send' ? fields['text'] : undefined)
+    : undefined)
+  const rawDescription = entry.activity === 'commands' ? entry.terminal?.description ?? entry.execute?.note ?? fields['description'] : undefined
   const isShellCommand = entry.terminal !== undefined || background || (entry.activity === 'commands' && (rawCommand !== undefined || rawDescription !== undefined))
-  // `run_code` is the executor's own transport and no registered tool: it has no presenter, only its arguments.
-  const code = entry.activity === 'code' ? partialStrings(entry.arguments).fields['code'] : undefined
+  const code = entry.activity === 'code' ? fields['code'] : undefined
   const isReadPath = entry.activity === 'read' || entry.activity === 'readImage'
-  const rawReadPath = isReadPath ? fields?.['file_path'] ?? fields?.['path'] ?? (entry.detail !== '' ? entry.detail : undefined) : undefined
+  const rawReadPath = isReadPath ? fields['file_path'] ?? fields['path'] ?? (entry.detail !== '' ? entry.detail : undefined) : undefined
   let preparingSearchTarget: string | undefined
-  if (entry.activity === 'search' && !inspect && entry.preparing !== undefined && fields !== undefined) {
+  if (entry.activity === 'search' && !inspect && entry.preparing !== undefined) {
     const pattern = fields['pattern']
     if (pattern !== undefined && pattern !== '') {
       const sought = entry.name === 'glob' ? pattern : `"${pattern}"`
@@ -1118,26 +1653,94 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
       preparingSearchTarget = include === undefined || include === '' ? scoped : `${scoped} · ${include}`
     }
   }
-  const salient = ownedTarget(entry) ?? ellipsize(sanitizePluginText(entry.preparing === undefined ? entry.detail : argumentDetail(fields!)), TARGET_MAX_CHARS)
+  const salient = ownedTarget(entry) ?? ellipsize(sanitizePluginText(entry.preparing === undefined ? entry.detail : argumentDetail(fields)), TARGET_MAX_CHARS)
+  const coord = entry.activity === 'tools' ? coordinationPresentation(entry, parsedArgs, fields, cwd, t) : undefined
+  // WebSearch queries array (supports both live streaming `partial.arrays['queries']` and settled JSON `queries`).
+  let webSearchTarget: string | undefined
+  if (entry.activity === 'webSearch') {
+    const rawQueries = Array.isArray(parsedArgs?.['queries'])
+      ? parsedArgs['queries'].filter((q): q is string => typeof q === 'string' && q.trim() !== '')
+      : partial.arrays?.['queries']?.filter(q => q.trim() !== '')
+    if (rawQueries !== undefined && rawQueries.length > 0) {
+      webSearchTarget = ellipsize(rawQueries.map(q => `"${sanitizePluginText(q.trim())}"`).join(', '), TARGET_MAX_CHARS)
+    } else if (salient !== '' && salient !== entry.name) {
+      webSearchTarget = `"${salient}"`
+    }
+  }
+  // Sandbox import/export preparing paths from partial JSON arrays.
+  let sandboxPreparingTarget: string | undefined
+  if ((entry.name === 'sandbox_import' || entry.name === 'sandbox_export') && entry.preparing !== undefined) {
+    const paths = partial.arrays?.['paths']?.filter(p => p.trim() !== '')
+    if (paths !== undefined && paths.length > 0) {
+      sandboxPreparingTarget = ellipsize(sanitizePluginText(paths.slice(0, 3).join(', ') + (paths.length > 3 ? `, +${String(paths.length - 3)}` : '')), TARGET_MAX_CHARS)
+    }
+  }
+  // GenericCallView.title -> readable header description for generic tools (branch_*, sandbox_*, office_*, terminal_open/read/..., custom).
+  const rawGenericTitle = entry.generic?.callTitle
+  const genericTitle = rawGenericTitle !== undefined && rawGenericTitle !== entry.name && rawGenericTitle !== nameOf(entry.name)
+    ? ellipsize(sanitizePluginText(rawGenericTitle), DESCRIPTION_MAX_CHARS)
+    : undefined
+  // Subagent badge when `name` or `agent_preset` is explicitly supplied.
+  const subName = entry.activity === 'subagents' ? readStringField(parsedArgs, 'name') ?? fields['name'] : undefined
+  const subPreset = entry.activity === 'subagents' ? readStringField(parsedArgs, 'agent_preset') ?? fields['agent_preset'] : undefined
+  const subDesc = entry.activity === 'subagents' ? readStringField(parsedArgs, 'description') ?? fields['description'] ?? (salient === '' || salient === entry.name ? undefined : salient) : undefined
+  const subBadge = [subName === undefined ? undefined : `@${subName}`, subPreset].filter((part): part is string => part !== undefined).join(' · ')
+  // RunCode adaptive header: `RunCode · <description>`.
+  const runCodeDesc = entry.activity === 'code'
+    ? genericTitle ?? (fields['description'] !== undefined && fields['description'].trim() !== '' ? ellipsize(sanitizePluginText(fields['description'].trim()), DESCRIPTION_MAX_CHARS) : undefined)
+      ?? (salient !== '' && salient !== entry.name ? ellipsize(salient, DESCRIPTION_MAX_CHARS) : undefined)
+    : undefined
+  // WebFetch redirect display (`requested → final`).
+  const webFetchTarget = web?.kind === 'fetch'
+    ? web.requestedUrl !== undefined && web.requestedUrl !== web.url
+      ? ellipsize(`${shortUrl(web.requestedUrl)} → ${shortUrl(web.url)}`, TARGET_MAX_CHARS)
+      : web.url
+    : undefined
+  const usesGenericDescription = entry.activity === 'tools' && coord === undefined && !inspect && entry.name !== 'exit_plan_mode' && genericTitle !== undefined
+  const description = entry.activity === 'code' ? runCodeDesc
+    : entry.activity === 'subagents' && subBadge !== '' ? (subDesc === undefined ? undefined : ellipsize(sanitizePluginText(subDesc), DESCRIPTION_MAX_CHARS))
+    : coord?.description !== undefined ? coord.description
+    : usesGenericDescription ? genericTitle
+    : undefined
   // The arguments the model gave: a query, an address, a file path, an inspect target, else the salient one (not the tool's own name).
   const target = mcp !== undefined ? mcp.target
-    : inspect ? inspectTarget(entry, fields!) ?? (salient === '' || salient === entry.name ? undefined : salient)
+    : entry.activity === 'code' ? undefined
+    : entry.activity === 'subagents' ? (subBadge !== '' ? ellipsize(sanitizePluginText(subBadge), TARGET_MAX_CHARS) : subDesc === undefined ? undefined : ellipsize(sanitizePluginText(subDesc), TARGET_MAX_CHARS))
+    : coord !== undefined ? coord.target
+    : usesGenericDescription ? undefined
+    : inspect ? inspectTarget(entry, fields) ?? (salient === '' || salient === entry.name ? undefined : salient)
     : rawReadPath !== undefined ? underCwd(rawReadPath, cwd)
     : preparingSearchTarget !== undefined ? preparingSearchTarget
-    : web?.kind === 'fetch' ? web.url
-    : entry.activity === 'webSearch' && salient !== '' ? `"${salient}"`
+    : webFetchTarget !== undefined ? webFetchTarget
+    : webSearchTarget !== undefined ? webSearchTarget
+    : sandboxPreparingTarget !== undefined ? sandboxPreparingTarget
     : salient === '' || salient === entry.name ? undefined : salient
+
+  const nonOkSandbox = baseState === 'ok' && interruption === undefined
+    ? sandboxNonOkStatus(entry.name, text, entry.generic?.resultTitle, t)
+    : undefined
+  const state: ToolLineState = nonOkSandbox !== undefined ? 'returned' : baseState
+  const webFetchBody = web?.kind === 'fetch' && state === 'ok' ? cleanWebFetchText(text) : undefined
+
   const outcome: (string | undefined)[] = []
   if (entry.result !== undefined) {
     if (interruption !== undefined) outcome.push(interruptionText(interruption, t))
-    else if (state === 'error') outcome.push(exit ?? reason(text, cwd))
+    else if (state === 'error') outcome.push(exit ?? (entry.activity === 'code' ? codeErrorSummary(text, cwd) : reason(mcp !== undefined ? mcpText : text, cwd)))
+    else if (nonOkSandbox !== undefined) outcome.push(nonOkSandbox.summary)
     else if (background) outcome.push(t('background'))
-    else if (mcp !== undefined) outcome.push(...mcpOutcome(images, text, t))
+    else if (mcp !== undefined) outcome.push(...mcpOutcome(images, mcpText, t))
+    else if (images.length === 1) outcome.push(...imageFacts(images[0]!, t))
+    else if (images.length > 1) outcome.push(t('{count} images', { count: images.length }))
     else if (inspect) outcome.push(inspectOutcome(text, t))
     else if (web?.kind === 'fetch') {
-      outcome.push(String(web.statusCode), `${String(Math.max(1, Math.round(text.length / 1024)))} KB`, web.truncated ? t('truncated') : undefined)
+      outcome.push(String(web.statusCode), sizeText(Buffer.byteLength(webFetchBody!, 'utf8')), web.truncated ? t('truncated') : undefined)
     } else if (web?.kind === 'search') {
       outcome.push(t(web.sources.length === 1 ? '{count} source' : '{count} sources', { count: web.sources.length }))
+      if (web.truncated) outcome.push(t('truncated'))
+    } else if (coord?.outcome !== undefined) {
+      outcome.push(coord.outcome)
+    } else if (entry.generic?.resultTitle !== undefined) {
+      outcome.push(entry.generic.resultTitle)
     }
     if (!background || state === 'error') outcome.push(took(entry.startedAt, entry.result.endedAt))
   }
@@ -1147,24 +1750,27 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const revision = plan && state === 'error' ? /their feedback: ([\s\S]+)$/u.exec(entry.result?.text ?? '')?.[1] : undefined
   const sentBack = revision !== undefined && revision.trim() !== ''
   const name = plan ? t(state === 'ok' ? 'Plan approved' : sentBack ? 'Plan sent back' : 'Plan rejected') : mcp?.tool ?? nameOf(entry.name)
-  const planText = plan ? partialStrings(entry.arguments).fields['plan'] : undefined
-  // A question the user answered reads as what happened; Verbose lists each question with its answer.
+  const planText = plan ? fields['plan'] : undefined
+  const planDesc = plan ? planHeading(entry, planText) : undefined
+  // A question the user answered reads as what happened; Standard shows a 1-line summary and Verbose/expanded uses aligned `ui.fields`.
   const answered = entry.activity === 'questions' && state === 'ok' && interruption === undefined ? answeredQuestions(entry, t) : undefined
   if (answered !== undefined) {
+    const title = t(answered.count === 1 ? 'Answered {count} question' : 'Answered {count} questions', { count: answered.count })
     return {
       id: entry.id, callId: entry.callId, activity: entry.activity, state, phase: phaseOf(state, false),
-      name: t(answered.count === 1 ? 'Answered {count} question' : 'Answered {count} questions', { count: answered.count }),
-      label: t(answered.count === 1 ? 'Answered {count} question' : 'Answered {count} questions', { count: answered.count }),
+      name: title, label: title,
       outcome, startedAt: entry.startedAt, endedAt: entry.result!.endedAt,
       input: () => NO_ROWS,
       body: () => ({ rows: answered.rows, total: answered.rows.length }),
+      fields: () => answered.fields,
+      preview: () => previewLines([answered.preview], 1, 'muted'),
     }
   }
   if (isShellCommand) {
     const rawOutput = state === 'pending' || interruption !== undefined || (background && state !== 'error')
       ? undefined
       : entry.terminal?.output ?? (entry.result === undefined ? undefined : entry.result.text)
-    const rawCwd = entry.terminal?.cwd ?? fields?.['workdir']
+    const rawCwd = entry.terminal?.cwd ?? fields['workdir']
     return {
       id: entry.id,
       callId: entry.callId,
@@ -1182,10 +1788,108 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     }
   }
   if (plan) outcome.splice(0, outcome.length, planSteps(planText, t), sentBack ? `"${flat(revision, REASON_MAX_CHARS)!}"` : undefined)
-  const inspectJson = inspect && state === 'ok' && (text.trimStart().startsWith('{') || text.trimStart().startsWith('['))
-  const inspectErr = inspect && state === 'error' && interruption === undefined ? errorOutput(text, cwd) : undefined
-  const readErr = isReadPath && state === 'error' && interruption === undefined ? errorOutput(text, cwd) : undefined
-  const diag = inspectErr ?? readErr
+
+  // Inline image preview when ANY non-read tool returns an image attachment.
+  const firstImage = state === 'ok' ? images.find(img => img.attachmentId !== undefined) : undefined
+  const inlineImage: ToolImageFacts | undefined = firstImage === undefined ? undefined : {
+    attachmentId: firstImage.attachmentId!,
+    alt: [t('[image]'), firstImage.name ?? target ?? name, ...imageFacts(firstImage, t)].filter((part): part is string => part !== undefined && part !== '').join(' · '),
+  }
+
+  // Standard 1–2 line `⎿` preview for WebSearch, MCP, RunCode, sandbox conflict/blocked, and multi-line/long errors.
+  const preview = (): ToolOutputFacts | undefined => {
+    if (entry.result === undefined || interruption !== undefined) return undefined
+    if (state === 'error') {
+      const cleaned = cleanErrorText(mcp !== undefined ? mcpText : text, cwd)
+      if (cleaned === undefined || (!cleaned.includes('\n') && cleaned.length <= REASON_MAX_CHARS)) return undefined
+      const isTrace = entry.activity === 'code' && cleaned.includes('Traceback (most recent call last):')
+      return previewLines(cleaned.split('\n'), STANDARD_PREVIEW_ROWS, 'danger', isTrace)
+    }
+    if (nonOkSandbox !== undefined) {
+      return previewLines((entry.generic?.resultContent ?? text).split('\n'), STANDARD_PREVIEW_ROWS, 'warning')
+    }
+    if (web?.kind === 'search') {
+      if (web.answer !== undefined && web.answer.trim() !== '') {
+        return previewLines(web.answer.split('\n'), STANDARD_PREVIEW_ROWS, 'muted')
+      }
+      if (web.sources.length > 0) {
+        const lines = web.sources.map(source => source.title === undefined ? shortUrl(source.url) : `${source.title} · ${shortUrl(source.url)}`)
+        return previewLines(lines, STANDARD_PREVIEW_ROWS, 'muted')
+      }
+      return undefined
+    }
+    if (mcp !== undefined) {
+      const written = images.length === 0 ? mcpText : mcpText.split('\n').filter(line => line !== '[image]').join('\n')
+      const rows = mcpResultRows(written)?.lines
+      return previewLines(rows ?? written.split('\n'), STANDARD_PREVIEW_ROWS, 'muted')
+    }
+    if (entry.activity === 'code' && text.trim() !== '') {
+      return previewLines(text.split('\n'), STANDARD_PREVIEW_ROWS, 'muted')
+    }
+    return undefined
+  }
+
+  // Expanded rich content: blocks, markdown, JSON code, or wrapping text.
+  let richBlocks: Call['richBlocks']
+  let codeBody: Call['codeBody']
+  let outputBody: Call['outputBody']
+  let markdownBody: Call['markdownBody']
+  if (entry.activity === 'code' && code !== undefined && state !== 'pending' && interruption === undefined) {
+    richBlocks = (cap, expansion, tr) => runCodeBlocks(code, text, state, cap, expansion, tr)
+  } else if (mcp !== undefined && state !== 'pending' && interruption === undefined) {
+    richBlocks = (cap, expansion, tr) => mcpBlocks(mcp.fullArgs, images, inlineImage?.attachmentId, mcpText, state, cwd, cap, expansion, tr)
+  } else if (web?.kind === 'search' && state === 'ok' && interruption === undefined) {
+    richBlocks = (cap, expansion, tr) => webSearchBlocks(web, cap, expansion, tr)
+  } else if (webFetchBody !== undefined && webFetchBody.trim() !== '' && interruption === undefined) {
+    markdownBody = () => {
+      const mdLines = sanitizeLines(webFetchBody)
+      return { lines: mdLines, total: mdLines.length }
+    }
+  } else if (entry.activity === 'subagents' && state !== 'pending' && interruption === undefined) {
+    richBlocks = (cap, expansion, tr) => subagentBlocks(entry, parsedArgs, fields, cap, expansion, tr)
+  } else if (entry.activity === 'workflow' && state !== 'pending' && interruption === undefined) {
+    richBlocks = (cap, expansion, tr) => workflowBlocks(entry, parsedArgs, cap, expansion, tr)
+  } else if (entry.activity === 'jobs' && state !== 'pending' && interruption === undefined) {
+    richBlocks = (cap, expansion, tr) => jobBlocks(entry, parsedArgs, cap, expansion, tr)
+  } else if (inspect && state === 'ok' && (text.trimStart().startsWith('{') || text.trimStart().startsWith('['))) {
+    codeBody = () => {
+      const formatted = prettyJson(text) ?? text
+      const jsonLines = sanitizeLines(formatted)
+      return { lines: jsonLines, total: jsonLines.length, language: 'json', numbered: false }
+    }
+  } else if (state === 'error' && interruption === undefined) {
+    const diag = errorOutput(text, cwd)
+    if (diag !== undefined) outputBody = () => diag
+  } else if (!plan && entry.activity !== 'skill' && kindOf(entry.activity).owner === undefined && entry.result !== undefined && interruption === undefined) {
+    const displayText = entry.generic?.resultContent ?? text
+    const formatted = prettyJson(displayText)
+    if (formatted !== undefined) {
+      codeBody = () => {
+        const jsonLines = sanitizeLines(formatted)
+        return { lines: jsonLines, total: jsonLines.length, language: 'json', numbered: false }
+      }
+    } else if (displayText.trim() !== '') {
+      outputBody = () => {
+        const outLines = sanitizeLines(displayText)
+        return { lines: outLines, total: outLines.length, lead: 'indent', ...(state === 'returned' ? { tone: 'warning' as const } : {}) }
+      }
+    }
+  }
+
+  const runningCode: Call['runningCode'] = entry.activity === 'code' && code !== undefined && state === 'pending'
+    ? () => {
+        const codeLines = sanitizeLines(code)
+        return { lines: codeLines, total: codeLines.length, language: detectCodeLanguage(code) }
+      }
+    : undefined
+
+  const headerDescription = plan ? planDesc : description
+  const label = plan ? name
+    : entry.activity === 'code' && runCodeDesc !== undefined ? runCodeDesc
+    : usesGenericDescription ? `${name} · ${genericTitle!}`
+    : kindOf(entry.activity).headed ? target ?? name
+    : `${name}${target === undefined ? '' : `(${target})`}`
+
   return {
     id: entry.id,
     callId: entry.callId,
@@ -1196,56 +1900,45 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     name,
     ...(mcp?.server === undefined ? {} : { server: mcp.server }),
     ...(target === undefined || plan ? {} : { target }),
+    ...(headerDescription === undefined ? {} : { description: headerDescription }),
     ...(rawReadPath === undefined ? {} : { targetCut: 'middle' as const, labelCut: 'middle' as const }),
-    label: plan ? name : kindOf(entry.activity).headed ? target ?? name : `${name}${target === undefined ? '' : `(${target})`}`,
+    label,
+    ...(entry.activity === 'code' && runCodeDesc !== undefined ? { labelTone: 'default' as const } : {}),
+    ...(entry.activity === 'subagents' && subBadge !== '' && subDesc !== undefined ? { labelDetail: ellipsize(sanitizePluginText(subDesc), DESCRIPTION_MAX_CHARS) } : {}),
     outcome,
     startedAt: entry.startedAt,
     ...(entry.result === undefined ? {} : { endedAt: entry.result.endedAt }),
     ...(planText === undefined || planText.trim() === '' ? {} : { plan: sanitizePluginText(planText) }),
     ...(mcp?.args === undefined ? {} : { args: mcp.args }),
-    ...(code === undefined || state === 'pending' ? {} : { sections: (): readonly CallSection[] => codeSections(code, text) }),
-    ...(inspectJson ? {
-      codeBody: (): CodeBodyFacts => {
-        const jsonLines = linesOf(text).map(line => sanitizePluginText(line.replace(/\t/gu, '  ').trimEnd()))
-        return { lines: jsonLines, total: jsonLines.length, language: 'json', numbered: false }
-      },
-    } : {}),
-    ...(diag === undefined ? {} : { outputBody: (): OutputBodyFacts => diag }),
+    ...(inlineImage === undefined ? {} : { image: inlineImage }),
+    ...(richBlocks === undefined ? {} : { richBlocks }),
+    ...(codeBody === undefined ? {} : { codeBody }),
+    ...(outputBody === undefined ? {} : { outputBody }),
+    ...(markdownBody === undefined ? {} : { markdownBody }),
+    ...(runningCode === undefined ? {} : { runningCode }),
+    preview,
     input: () => code !== undefined ? allLines(code) : NO_ROWS,
     body: () => {
       // A decided plan reads as the plan itself (its Markdown), not the tool's one-line answer.
       if (plan) return NO_ROWS
-      // A view owns what such a call started; only why it failed is the stream's to say.
+      // A view owns what such a call started unless expanded explicitly via `richBlocks`; only why it failed falls back here.
       if (kindOf(entry.activity).owner !== undefined && state !== 'error') return NO_ROWS
       // A loaded skill's text is the model's.
       if (entry.activity === 'skill' && state !== 'error') return NO_ROWS
-      // A failed read/inspect handles multi-line diagnostics via `outputBody` (short errors stay in the header).
       if ((isReadPath || inspect) && state === 'error') return NO_ROWS
-      if (mcp !== undefined) return state === 'ok' ? mcpBody(images, text) : mcpFailure(text)
+      if (mcp !== undefined) return state === 'ok' ? mcpBody(images, mcpText) : mcpFailure(mcpText)
       if (web?.kind === 'search') {
-        return { rows: web.sources.map(source => bodyRow(source.title === undefined ? source.url : `${source.title} · ${source.url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '')}`)), total: web.sources.length }
+        return { rows: web.sources.map(source => bodyRow(source.title === undefined ? source.url : `${source.title} · ${shortUrl(source.url)}`)), total: web.sources.length }
       }
-      return headOf(text, OPEN_BODY_ROWS)
+      return headOf(entry.generic?.resultContent ?? text, OPEN_BODY_ROWS)
     },
   }
 }
 
-/** A code run's body: the code it was given, numbered, and what it printed. */
-function codeSections(code: string, output: string): readonly CallSection[] {
-  const source = linesOf(code)
-  const printed = headOf(output, OPEN_BODY_ROWS)
-  return [
-    { label: 'code', rows: numberedRows(source.slice(0, OPEN_BODY_ROWS).map((text, index) => ({ number: index + 1, text }))), total: source.length },
-    { label: 'output', rows: printed.rows, total: printed.total },
-  ]
-}
-
 /**
  * A spawn whose child is known reads as the child does: a child still working
- * keeps the call pending (the Agents view has its time), a child that settled
- * gives the call its own time and, when it failed, its failure. The activation
- * acknowledgement lands within milliseconds, so the call alone would read
- * finished at once.
+ * keeps the call pending (with live tool/token metrics when known), a child that
+ * settled gives the call its own time, tool/token counts, and failure state.
  */
 function whileSpawned(call: Call, children: SpawnedChildren | undefined, t: MayflyTranslate): Call {
   if (call.activity !== 'subagents' || call.state !== 'ok') return call
@@ -1253,15 +1946,19 @@ function whileSpawned(call: Call, children: SpawnedChildren | undefined, t: Mayf
   const child = childId === undefined ? undefined : children?.byId.get(childId)
   if (child === undefined) return call
   const { endedAt: _ended, ...open } = call
+  const metrics = [
+    child.toolCount === undefined ? undefined : t(child.toolCount === 1 ? '{count} tool' : '{count} tools', { count: child.toolCount }),
+    child.tokens === undefined ? undefined : `${formatTokens(child.tokens)} tok`,
+  ].filter((part): part is string => part !== undefined)
   if (child.state === 'running') {
-    return { ...open, state: 'pending', phase: 'running', outcome: [] }
+    return { ...open, state: 'pending', phase: 'running', outcome: metrics }
   }
   const endedAt = child.endedAt ?? call.endedAt
   return {
     ...open,
     state: child.stopped === true ? 'cancelled' : child.failed ? 'error' : 'ok',
     phase: 'settled',
-    outcome: [child.stopped === true ? t('stopped') : child.failed ? t('failed') : undefined, took(call.startedAt, endedAt)],
+    outcome: [child.stopped === true ? t('stopped') : child.failed ? t('failed') : undefined, ...metrics, took(call.startedAt, endedAt)],
     ...(endedAt === undefined ? {} : { endedAt }),
   }
 }
@@ -1303,7 +2000,11 @@ export function callsOf(entry: TranscriptEntryModel, t: MayflyTranslate, now: nu
     case 'transcript-tool':
       calls.push(
         entry.name === 'apply_patch' ? patchCall(entry, t, requests?.cwd)
-        : entry.change !== undefined || kindOf(entry.activity).streams || (entry.name === 'str_replace_editor' && partialStrings(entry.arguments).fields['command'] !== 'view')
+        : entry.change !== undefined
+          || entry.name === 'write'
+          || entry.name === 'edit'
+          || (entry.name === 'str_replace_editor' && partialStrings(entry.arguments).fields['command'] !== 'view')
+          || (entry.result === undefined && kindOf(entry.activity).streams)
           ? fileCall(entry, t, requests?.cwd)
           : loneCall(entry, t, requests?.cwd),
       )
@@ -1325,21 +2026,37 @@ function decided(call: Call, decision: 'allowed' | 'rejected' | undefined, t: Ma
   return call
 }
 
-/** How many steps a plan lists: its numbered lines. */
+/** How many steps a plan lists: numbered items, markdown checkboxes (`- [ ]`), or `## ` section headings. */
 function planSteps(plan: string | undefined, t: MayflyTranslate): string | undefined {
-  const count = plan === undefined ? 0 : plan.split('\n').filter(line => /^\s*\d+[.)]\s/u.test(line)).length
+  if (plan === undefined) return undefined
+  const lines = plan.split('\n')
+  const items = lines.filter(line => /^\s*(?:\d+[.)]\s|[-*+]\s+\[[ xX]\]\s)/u.test(line)).length
+  const count = items > 0 ? items : lines.filter(line => /^##\s+\S/u.test(line.trim())).length
   return count === 0 ? undefined : t(count === 1 ? '{count} step' : '{count} steps', { count })
+}
+
+/** Whether a generic tool's JSON arguments carry details beyond what the header line already displays. */
+function genericArgsExceedHeader(raw: string, parsed: Record<string, unknown> | undefined, target: string | undefined, description: string | undefined): boolean {
+  if (parsed === undefined) return false
+  const entries = Object.entries(parsed)
+  if (entries.length === 0) return false
+  if (entries.length > 1) return true
+  const [, value] = entries[0]!
+  if (typeof value === 'object' && value !== null) return true
+  const scalar = String(value)
+  return scalar.includes('\n') || scalar.length > TARGET_MAX_CHARS || (target === undefined && description === undefined) || raw.length > TARGET_MAX_CHARS + 20
 }
 
 /**
  * A call that waits on the user's decision, as the stream shows it: `? Bash(command) · 1 of 3 waiting` open, with the
- * command's own lines, what the asker said, and the warning a deleting command earns; an edit or write shows its diff or
- * code (the block's change layout, which an open request never caps at the tier's rows), and a plan its Markdown. The
- * time is not shown: the user's wait is the activity row's.
+ * command's own lines, wrapped approval reasons (highlighting `Warning:` / `警告：`), full MCP/generic formatted JSON
+ * arguments, full `run_code` source + escalation warnings, diffs for file changes, or Markdown for plans.
  */
 function awaiting(call: Call, request: CallRequest, entry: TranscriptEntryModel, t: MayflyTranslate): Call {
   const rows: ToolBodyRow[] = []
+  const blocks: ToolSectionBlock[] = []
   const fields = entry.kind === 'transcript-tool' ? partialStrings(entry.arguments).fields : {}
+  const parsed = entry.kind === 'transcript-tool' ? parseJsonObject(entry.arguments) : undefined
   let markdown: string | undefined
   if (request.type === 'plan') {
     const plan = fields['plan']
@@ -1347,37 +2064,56 @@ function awaiting(call: Call, request: CallRequest, entry: TranscriptEntryModel,
   } else if (call.activity === 'commands') {
     // Check the complete, untruncated command for destructive operations; long/multi-line commands render full via `command`.
     if (deletesFiles(call.command?.full ?? call.target ?? '')) rows.push(bodyRow(t('⚠ deletes files'), undefined, 'warning'))
+  } else if (call.activity === 'code') {
+    const code = fields['code']
+    const perms = readStringField(parsed, 'sandbox_permissions') ?? fields['sandbox_permissions']
+    const just = readStringField(parsed, 'justification') ?? fields['justification']
+    const escalated = [perms, just].filter((part): part is string => part !== undefined).join(': ')
+    if (escalated !== '') blocks.push({ output: { text: sanitizePluginText(`⚠ ${escalated}`), lead: 'indent', tone: 'warning' } })
+    if (code !== undefined && code.trim() !== '') {
+      blocks.push({ code: { text: sanitizeLines(code).join('\n'), language: detectCodeLanguage(code), numbered: true } })
+    }
+  } else if (call.activity === 'mcp') {
+    if (entry.kind === 'transcript-tool' && parsed !== undefined && Object.keys(parsed).length > 0) {
+      const omit = isMcpResourceTool(entry.name) ? MCP_RESOURCE_OMIT_SERVER : undefined
+      const filtered = omit === undefined ? parsed : Object.fromEntries(Object.entries(parsed).filter(([k]) => !omit.has(k)))
+      if (Object.keys(filtered).length > 0) {
+        blocks.push({ code: { text: sanitizeLines(JSON.stringify(filtered, null, 2)).join('\n'), language: 'json', numbered: false } })
+      }
+    }
   } else {
     if (call.replaceAll === true) rows.push(bodyRow(t('⚠ replaces all occurrences'), undefined, 'warning'))
     if (call.patch?.some(file => file.kind === 'D') === true) rows.push(bodyRow(t('⚠ deletes files'), undefined, 'warning'))
+    if (entry.kind === 'transcript-tool' && call.file === undefined && call.patch === undefined
+      && genericArgsExceedHeader(entry.arguments, parsed, call.target, call.description)) {
+      blocks.push({ code: { text: sanitizeLines(JSON.stringify(parsed, null, 2)).join('\n'), language: 'json', numbered: false } })
+    }
   }
-  // The line of a call to an MCP tool counts what it left out, and the user decides on all of it.
-  if (call.activity === 'mcp' && call.args !== undefined) rows.push(bodyRow(call.args, undefined, 'muted'))
-  if (request.reason !== undefined && request.reason !== '') rows.push(bodyRow(request.reason, undefined, 'muted'))
+  if (request.reason !== undefined && request.reason.trim() !== '') {
+    blocks.push(...reasonBlocks(request.reason))
+  }
   const place = request.total > 1 ? t('{index} of {total} waiting', { index: request.index, total: request.total }) : t('waiting')
-  const waiting = { rows, ...(markdown === undefined ? {} : { markdown }) }
+  const waiting = {
+    rows,
+    ...(blocks.length === 0 ? {} : { blocks }),
+    ...(markdown === undefined ? {} : { markdown }),
+  }
   // A plan is named for what it is, with how many steps it lists, not by the tool that submitted it.
   if (request.type === 'plan') {
     const { target: _target, ...rest } = call
     const name = t('Plan ready for review')
-    return { ...rest, state: 'waiting', name, label: name, outcome: [planSteps(fields['plan'], t)], waiting }
+    const heading = entry.kind === 'transcript-tool' ? planHeading(entry, fields['plan']) : undefined
+    return {
+      ...rest,
+      state: 'waiting',
+      name,
+      label: name,
+      ...(heading === undefined ? {} : { description: heading }),
+      outcome: [planSteps(fields['plan'], t)],
+      waiting,
+    }
   }
   return { ...call, state: 'waiting', outcome: [place], waiting }
-}
-
-/** A block's body in parts: each under its muted label and within half the block's rows, unless Ctrl+O opened it. */
-function sectionRows(sections: readonly CallSection[], cap: number, open: boolean, hint: string, t: MayflyTranslate): Body {
-  const limit = open ? OPEN_BODY_ROWS : Math.max(1, Math.floor(cap / 2))
-  const rows = sections.flatMap((section): ToolBodyRow[] => {
-    const shown = section.rows.slice(0, limit)
-    const left = section.total - shown.length
-    return [
-      { text: section.label, tone: 'muted' },
-      ...shown.map(row => ({ ...row, lead: row.lead === undefined ? ' ' : ` ${row.lead}` })),
-      ...left > 0 ? [{ lead: ' ', text: `${t('… +{count} more', { count: left })}${hint}`, tone: 'muted' as const }] : [],
-    ]
-  })
-  return { rows, total: rows.length }
 }
 
 function outcomeText(call: Call): string | undefined {
@@ -1523,6 +2259,7 @@ export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTransl
     const target = call.target ?? (compactLine ? call.compactTarget : undefined)
     const outcome = outcomeText(call)
     const rows = asking ? call.waiting!.rows : []
+    const waitingBlocks = asking ? call.waiting!.blocks : undefined
     return {
       kind: 'tool',
       id: call.id,
@@ -1535,16 +2272,18 @@ export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTransl
       ...(command === undefined ? {} : { command }),
       ...(output === undefined ? {} : { output }),
       ...(rows.length === 0 ? {} : { body: rows }),
+      ...(waitingBlocks === undefined || waitingBlocks.length === 0 ? {} : { blocks: waitingBlocks }),
     }
   }
+  const expanded = open || tier === 'verbose'
   const cap = asking ? OPEN_BODY_ROWS
     : running
       ? tier === 'compact' ? 0 : tier === 'standard' ? STANDARD_INPUT_ROWS : open ? OPEN_BODY_ROWS : VERBOSE_BODY_ROWS
       : open ? OPEN_BODY_ROWS : VERBOSE_BODY_ROWS
   const richCap = asking ? undefined
     : running || quiet ? 0
-    : expansion === 'full' ? FULL_FILE_ROWS
-    : expansion === 'turn' ? TURN_OPEN_FILE_ROWS
+    : expansion === 'full' ? FULL_TOOL_ROWS
+    : expansion === 'turn' ? TURN_OPEN_TOOL_ROWS
     : tier === 'verbose' ? VERBOSE_BODY_ROWS
     : 0
   const fileCap = asking ? undefined
@@ -1554,58 +2293,95 @@ export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTransl
     : VERBOSE_CHANGE_ROWS
   let richCode: ToolCodeFacts | undefined
   let richOutput: ToolOutputFacts | undefined
+  let richFields: readonly ToolFieldRow[] | undefined
+  let richBlocks: readonly ToolSectionBlock[] | undefined
+  let richMarkdown: string | undefined
   let richMore: string | undefined
-  const usesRichBody = !running && !asking && !quiet && (call.codeBody !== undefined || call.outputBody !== undefined)
-  if (usesRichBody && richCap !== 0) {
-    if (call.codeBody !== undefined) {
-      const data = call.codeBody()
-      const shown = richCap === undefined ? data.lines : data.lines.slice(0, richCap)
-      const left = data.total - shown.length
+  let richMoreBefore: string | undefined
+  if (running && !asking && call.runningCode !== undefined) {
+    const inputCap = tier === 'compact' ? 0 : open ? undefined : tier === 'standard' ? STANDARD_INPUT_ROWS : VERBOSE_BODY_ROWS
+    if (inputCap !== 0) {
+      const data = call.runningCode()
+      const shown = inputCap === undefined ? data.lines : data.lines.slice(-inputCap)
+      const omitted = data.total - shown.length
       if (shown.length > 0) {
         richCode = {
           text: shown.join('\n'),
           ...(data.language === undefined ? {} : { language: data.language }),
-          ...(data.start === undefined ? {} : { start: data.start }),
-          ...(data.numbered === undefined ? {} : { numbered: data.numbered }),
+          numbered: true,
+          start: omitted + 1,
         }
       }
-      if (left > 0) richMore = `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}`
-    } else if (call.outputBody !== undefined) {
-      const data = call.outputBody()
-      const shown = richCap === undefined ? data.lines : data.lines.slice(0, richCap)
-      const left = data.total - shown.length
-      if (shown.length > 0) {
-        richOutput = {
-          text: shown.join('\n'),
-          ...(data.lead === undefined ? {} : { lead: data.lead }),
-          ...(data.tone === undefined ? {} : { tone: data.tone }),
-        }
-      }
-      if (left > 0) richMore = `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}`
+      if (omitted > 0) richMoreBefore = `${t('… +{count} earlier', { count: omitted })}${expansionHint(expansion, t)}`
     }
   }
-  const image = !running && !asking && !quiet && (tier === 'verbose' || open) ? call.image : undefined
+  const usesRichBody = !running && !asking && !quiet
+    && (call.fields !== undefined || call.richBlocks !== undefined || call.markdownBody !== undefined || call.codeBody !== undefined || call.outputBody !== undefined)
+  if (!running && !asking && !quiet) {
+    if (!expanded && tier === 'standard') {
+      richOutput = call.preview?.()
+    } else if (richCap !== 0) {
+      if (call.fields !== undefined) {
+        richFields = call.fields()
+      }
+      if (call.richBlocks !== undefined) {
+        richBlocks = call.richBlocks(richCap, expansion, t)
+      } else if (call.markdownBody !== undefined) {
+        const data = call.markdownBody()
+        const shown = richCap === undefined ? data.lines : data.lines.slice(0, richCap)
+        const left = data.total - shown.length
+        if (shown.length > 0) richMarkdown = shown.join('\n')
+        if (left > 0) richMore = `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}`
+      } else if (call.codeBody !== undefined) {
+        const data = call.codeBody()
+        const shown = richCap === undefined ? data.lines : data.lines.slice(0, richCap)
+        const left = data.total - shown.length
+        if (shown.length > 0) {
+          richCode = {
+            text: shown.join('\n'),
+            ...(data.language === undefined ? {} : { language: data.language }),
+            ...(data.start === undefined ? {} : { start: data.start }),
+            ...(data.numbered === undefined ? {} : { numbered: data.numbered }),
+          }
+        }
+        if (left > 0) richMore = `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}`
+      } else if (call.outputBody !== undefined) {
+        const data = call.outputBody()
+        const shown = richCap === undefined ? data.lines : data.lines.slice(0, richCap)
+        const left = data.total - shown.length
+        if (shown.length > 0) {
+          richOutput = {
+            text: shown.join('\n'),
+            ...(data.lead === undefined ? {} : { lead: data.lead }),
+            ...(data.tone === undefined ? {} : { tone: data.tone }),
+          }
+        }
+        if (left > 0) richMore = `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}`
+      }
+    }
+  }
+  const image = !running && !asking && !quiet && expanded ? call.image : undefined
   const hint = open ? '' : t(' · Ctrl+O')
-  const sections = tier === 'verbose' && !running && !asking && !quiet ? call.sections?.() : undefined
-  const body: Body = sections !== undefined ? sectionRows(sections, cap, open, hint, t)
-    : asking ? { rows: call.waiting!.rows, total: call.waiting!.rows.length }
-    : quiet || usesRichBody ? NO_ROWS
+  const body: Body = asking ? { rows: call.waiting!.rows, total: call.waiting!.rows.length }
+    : quiet || usesRichBody || (running && call.runningCode !== undefined) ? NO_ROWS
     : running ? call.input()
     : tier === 'verbose' ? call.body() : NO_ROWS
-  const rows = sections !== undefined ? body.rows : body.tail === true ? body.rows.slice(-cap) : body.rows.slice(0, cap)
+  const rows = body.tail === true ? body.rows.slice(-cap) : body.rows.slice(0, cap)
   const left = body.total - rows.length
   const textMore = left > 0 && cap > 0 ? `${t(body.tail === true ? '… +{count} earlier' : '… +{count} more', { count: left })}${hint}` : undefined
   const change = call.file === undefined || (call.state !== 'ok' && !running && !asking) || (tier === 'compact' && !asking) ? {}
     : changeLayout(call, fileCap, expansion, asking, t)
   const patch = call.patch === undefined || call.state === 'cancelled' ? undefined
     : patchLayout(call.patch, tier, running, fileCap, expansion, asking, cwd, t)
+  const blocks = asking ? call.waiting!.blocks : richBlocks
+  const hasArgsBlock = blocks?.some(block => block.label === t('arguments')) === true
   const more = richMore ?? textMore ?? change.more ?? patch?.more
-  const args = tier === 'verbose' && !running && !asking && !quiet ? call.args : undefined
-  const moreBefore = body.tail === true ? more : change.moreBefore
+  const args = expanded && !running && !asking && !quiet && !hasArgsBlock ? call.args : undefined
+  const moreBefore = richMoreBefore ?? (body.tail === true ? more : change.moreBefore)
   const code = change.code ?? richCode
   // A plan the user has decided is a line; Ctrl+O (the Verbose tier) reads it again, and the line says so.
-  const reading = call.plan !== undefined && tier === 'verbose' ? call.plan : undefined
-  const outcome = [outcomeText(call), call.plan !== undefined && tier !== 'verbose' ? t('Ctrl+O to expand') : undefined].filter((part): part is string => part !== undefined).join(' · ') || undefined
+  const reading = call.plan !== undefined && expanded ? call.plan : richMarkdown
+  const outcome = [outcomeText(call), call.plan !== undefined && !expanded ? t('Ctrl+O to expand') : undefined].filter((part): part is string => part !== undefined).join(' · ') || undefined
   return {
     kind: 'tool',
     id: call.id,
@@ -1618,11 +2394,13 @@ export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTransl
     ...((call.file?.statInLine === true && call.state === 'ok') || (asking && call.file !== undefined) ? { stat: call.file!.stat } : {}),
     ...(args === undefined ? {} : { args: sanitizePluginText(args) }),
     ...(richOutput === undefined ? {} : { output: richOutput }),
+    ...(richFields === undefined || richFields.length === 0 ? {} : { fields: richFields }),
     ...(rows.length === 0 ? {} : { body: rows }),
     ...(patch === undefined ? {} : { files: patch.files, filesTree: patch.filesTree }),
     ...(change.diff === undefined || change.diff.length === 0 ? {} : { diff: change.diff }),
     ...(code === undefined ? {} : { code }),
     ...(image === undefined ? {} : { image }),
+    ...(blocks === undefined || blocks.length === 0 ? {} : { blocks }),
     ...(call.waiting?.markdown === undefined && reading === undefined ? {} : { markdown: call.waiting?.markdown ?? reading! }),
     ...(moreBefore === undefined ? {} : { moreBefore }),
     ...(more === undefined || body.tail === true ? {} : { more }),
@@ -1643,9 +2421,9 @@ const NONE_OPENED: ReadonlySet<string> = new Set()
 
 /**
  * A run of calls of one kind as a standard block, from the first call on: the tool's name and what the calls count, and a line
- * per call that changes in place as the call runs and settles. A single call is its own line. A fan-out of calls a view
- * owns (spawns) is the head alone: how many have settled, and how they went. Large Read/Search runs (>8 items) fold middle
- * items behind `… +K more · Enter` until opened.
+ * per call that changes in place as the call runs and settles. A single call is its own line. Subagent fan-out runs show
+ * `settled/total` on the head while preserving every spawned subagent's tree item. Large Read/Search runs (>8 items) fold
+ * middle items behind `… +K more · Enter` until opened.
  * @param calls - the run's calls, in flight or settled, all of one category.
  * @param t - translator for the transcript namespace.
  * @param now - the time, which a block with a call in flight measures its own against.
@@ -1668,25 +2446,25 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
   // Calls stopped or never started are not failures: they are counted apart, in the head's muted tail.
   const interrupted = calls.filter(call => call.state === 'cancelled').length
   const names = [...new Set(calls.map(call => call.name))]
-  const fanOut = kindOf(first.activity).placement === 'line'
-  const head = fanOut ? `${String(calls.filter(call => call.state !== 'pending').length)}/${String(calls.length)}` : [
-    unitPhrase(first.activity, calls.length, t),
-    lines === undefined || lines === 0 ? undefined : t('{count} lines', { count: lines }),
-    matches === undefined || matches === 0 ? undefined : t(matches === 1 ? '{count} match' : '{count} matches', { count: matches }),
-    span,
-  ].filter((part): part is string => part !== undefined).join(' · ')
-  const foldable = !fanOut
-    && (first.activity === 'read' || first.activity === 'readImage' || first.activity === 'search')
+  const isViewOwned = kindOf(first.activity).placement === 'line'
+  const head = isViewOwned
+    ? `${String(calls.filter(call => call.state !== 'pending').length)}/${String(calls.length)}`
+    : [
+        unitPhrase(first.activity, calls.length, t),
+        lines === undefined || lines === 0 ? undefined : t('{count} lines', { count: lines }),
+        matches === undefined || matches === 0 ? undefined : t(matches === 1 ? '{count} match' : '{count} matches', { count: matches }),
+        span,
+      ].filter((part): part is string => part !== undefined).join(' · ')
+  const foldable = (first.activity === 'read' || first.activity === 'readImage' || first.activity === 'search')
     && calls.length > STANDARD_GROUP_MAX_ITEMS
   const middle = foldable ? calls.slice(STANDARD_GROUP_HEAD_ITEMS, calls.length - STANDARD_GROUP_TAIL_ITEMS) : []
   const shouldFold = foldable && !groupOpen && !middle.some(call => call.state === 'pending' || call.state === 'error' || opened.has(call.id))
-  const visibleEntries: readonly { readonly call: Call, readonly index?: number }[] = fanOut ? []
-    : shouldFold
-      ? [
-          ...calls.slice(0, STANDARD_GROUP_HEAD_ITEMS).map((call, index) => ({ call, index })),
-          ...calls.slice(calls.length - STANDARD_GROUP_TAIL_ITEMS).map((call, offset) => ({ call, index: calls.length - STANDARD_GROUP_TAIL_ITEMS + offset })),
-        ]
-      : calls.map(call => ({ call }))
+  const visibleEntries: readonly { readonly call: Call, readonly index?: number }[] = shouldFold
+    ? [
+        ...calls.slice(0, STANDARD_GROUP_HEAD_ITEMS).map((call, index) => ({ call, index })),
+        ...calls.slice(calls.length - STANDARD_GROUP_TAIL_ITEMS).map((call, offset) => ({ call, index: calls.length - STANDARD_GROUP_TAIL_ITEMS + offset })),
+      ]
+    : calls.map(call => ({ call }))
   const itemExpansion: CallExpansion = groupOpen ? 'turn' : 'full'
   return {
     kind: 'tools',
@@ -1702,23 +2480,31 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
       // An opened call shows what its Verbose block would, in place under its line: the block around it stays a run.
       const open = opened.has(call.id) ? verboseRow(call, itemExpansion, t, 'verbose', cwd) : undefined
       let body: readonly ToolBodyRow[] | undefined
+      let fields: readonly ToolFieldRow[] | undefined
       let command: ToolCommandFacts | undefined
       let output: ToolOutputFacts | undefined
       let code: ToolCodeFacts | undefined
       let image: ToolImageFacts | undefined
+      let blocks: readonly ToolSectionBlock[] | undefined
+      let markdown: string | undefined
       let moreBefore: string | undefined
       let more: string | undefined
       if (open?.kind === 'tool') {
         body = [...open.args === undefined ? [] : [{ text: open.args, tone: 'muted' as const }], ...open.body ?? []]
+        fields = open.fields
         command = open.command
         output = open.output
         code = open.code
         image = open.image
+        blocks = open.blocks
+        markdown = open.markdown
         moreBefore = open.moreBefore
         more = open.more
       } else if (call.command !== undefined) {
         if (call.state === 'pending') command = commandBlockLayout(call.command, STANDARD_INPUT_ROWS, t)
         else if (call.state === 'error' && call.interruption === undefined) output = commandOutputLayout(call.command, STANDARD_COMMAND_ERROR_ROWS, 'closed', t)
+      } else if (call.state === 'error' && call.interruption === undefined) {
+        output = call.preview?.()
       }
       return {
         ...(index === undefined ? {} : { index }),
@@ -1729,10 +2515,13 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
         ...(call.labelDetail === undefined ? {} : { detail: sanitizePluginText(call.labelDetail) }),
         ...(outcome === undefined ? {} : { outcome }),
         ...(body === undefined || body.length === 0 ? {} : { body }),
+        ...(fields === undefined || fields.length === 0 ? {} : { fields }),
         ...(command === undefined ? {} : { command }),
         ...(output === undefined ? {} : { output }),
         ...(code === undefined ? {} : { code }),
         ...(image === undefined ? {} : { image }),
+        ...(blocks === undefined || blocks.length === 0 ? {} : { blocks }),
+        ...(markdown === undefined ? {} : { markdown }),
         ...(moreBefore === undefined ? {} : { moreBefore }),
         ...(more === undefined ? {} : { more }),
       }

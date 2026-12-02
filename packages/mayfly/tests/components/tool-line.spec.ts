@@ -210,13 +210,14 @@ describe('tool calls at the three tiers', () => {
     expect(verboseRow(failedCommand, 'closed', t, 'verbose')).toMatchObject({ state: 'error', outcome: 'exit 1', output: { text: 'error TS2304\nboom' } })
   })
 
-  it('caps a verbose body at six rows with its Ctrl+O hint, lifts non-Bash to forty and Bash to 150 (Ctrl+O) / 2000 (Enter)', () => {
+  it('caps a verbose body at six rows with its Ctrl+O hint, lifts tools to 150 (Ctrl+O) / 2000 (Enter)', () => {
     const output = lines(10)
     const plain = callsOf(other({ name: 'custom_tool', activity: 'tools', detail: '', result: { text: output, isError: false, endedAt: 1 } }), t, NOW)[0]!
-    expect(verboseRow(plain, 'closed', t, 'verbose')).toMatchObject({ body: expect.any(Array), more: '… +4 more · Ctrl+O' })
-    expect((verboseRow(plain, 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>).body).toHaveLength(VERBOSE_BODY_ROWS)
+    const closedPlain = verboseRow(plain, 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(closedPlain).toMatchObject({ output: { lead: 'indent' }, more: '… +4 more · Ctrl+O' })
+    expect(closedPlain.output?.text.split('\n')).toHaveLength(VERBOSE_BODY_ROWS)
     const opened = verboseRow(plain, 'turn', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
-    expect(opened.body).toHaveLength(10)
+    expect(opened.output?.text.split('\n')).toHaveLength(10)
     expect(opened).not.toHaveProperty('more')
     expect(OPEN_BODY_ROWS).toBe(40)
     const command = callsOf(bash({ terminal: { command: 'pnpm test', exitCode: 0, output: lines(200) }, result: { text: lines(200), isError: false, endedAt: 1 } }), t, NOW)[0]!

@@ -28,7 +28,7 @@ function stream(mode: TranscriptViewMode, disclosure: Disclosure, entries: Trans
   return new StreamFacts().build(createTranscriptModel('spec', entries, false, 0, turns), inputs).turns
 }
 /** The items of a run row. */
-const itemsOf = (row: unknown): { body?: unknown }[] => (row as { items: { body?: unknown }[] }).items
+const itemsOf = (row: unknown): { body?: unknown, blocks?: unknown }[] => (row as { items: { body?: unknown, blocks?: unknown }[] }).items
 const twoBash = [user(1, 'go'), bash('b1', 'pnpm test'), bash('b2', 'pnpm build'), answer(1)]
 
 describe('openTurns', () => {
@@ -185,18 +185,18 @@ describe('a run keeps its shape when one of its calls opens', () => {
     expect(opened.map(row => row.kind)).toEqual(closed.map(row => row.kind))
     expect(opened[2]).toMatchObject({ kind: 'tools', id: 'w1', items: [{ label: '"a"' }, { label: '"b"' }, { label: '"c"' }] })
     const items = itemsOf(opened[2])
-    expect(items[0]!.body).toBeUndefined()
-    expect(items[1]!.body).toBeDefined()
-    expect(items[2]!.body).toBeUndefined()
+    expect(items[0]!.blocks).toBeUndefined()
+    expect(items[1]!.blocks).toBeDefined()
+    expect(items[2]!.blocks).toBeUndefined()
   })
 
   it('opens every call of the run when the head opens it as a whole, and a call joining an open run comes in open', () => {
     const whole = stream('standard', { ...NO_DISCLOSURE, groups: new Set(['w1']) }, lone)[0]!.rows
     const items = itemsOf(whole[2])
-    expect(items.every(item => item.body !== undefined)).toBe(true)
+    expect(items.every(item => item.blocks !== undefined)).toBe(true)
     const joined = stream('standard', { ...NO_DISCLOSURE, groups: new Set(['w1']) }, [...lone.slice(0, 4), web('w4', 'd'), answer(1)])[0]!.rows
     const joinedItems = itemsOf(joined[2])
     expect(joinedItems).toHaveLength(4)
-    expect(joinedItems[3]!.body).toBeDefined()
+    expect(joinedItems[3]!.blocks).toBeDefined()
   })
 })

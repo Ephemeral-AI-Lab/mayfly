@@ -47,8 +47,21 @@ export interface TranscriptTurnModel { readonly turn: number; readonly startedAt
 export interface TranscriptTerminalModel { readonly command: string; readonly description?: string; /** The working directory the call asked for, when it named one. */ readonly cwd?: string; readonly output?: string; readonly exitCode?: number; readonly signal?: string }
 /** Web-card facts of one settled web call. */
 export type TranscriptWebModel =
-  | { readonly kind: 'search'; readonly sources: readonly { readonly url: string; readonly title?: string }[]; readonly truncated: boolean }
-  | { readonly kind: 'fetch'; readonly url: string; readonly statusCode: number; readonly truncated: boolean }
+  | {
+    readonly kind: 'search'
+    readonly answer?: string
+    readonly sources: readonly { readonly url: string; readonly title?: string; readonly snippet?: string; readonly publishedAt?: string }[]
+    readonly truncated: boolean
+  }
+  | { readonly kind: 'fetch'; readonly url: string; readonly requestedUrl?: string; readonly statusCode: number; readonly truncated: boolean }
+/** Generic presenter metadata preserved when a tool supplies `GenericCallView` / `GenericResultView`. */
+export interface TranscriptGenericToolView {
+  readonly callTitle?: string
+  readonly callContent?: string
+  readonly rawInput?: string
+  readonly resultTitle?: string
+  readonly resultContent?: string
+}
 /** One file of a patch: what happens to it (added, modified, deleted, renamed), where it ends up, and the lines it changes. */
 export interface TranscriptPatchFileModel {
   readonly kind: 'A' | 'M' | 'D' | 'R'
@@ -112,11 +125,13 @@ export interface TranscriptToolModel extends TranscriptEntryBase {
   readonly detail: string
   /** The presenter's call title, when the tool declares one. */
   readonly title?: string
+  /** Generic presenter view facts (`GenericCallView` / `GenericResultView`), when supplied. */
+  readonly generic?: TranscriptGenericToolView
   readonly terminal?: TranscriptTerminalModel
   /** What a call that executes outside a terminal card was given: a background command and its description. */
   readonly execute?: { readonly input: string; readonly note?: string }
   readonly web?: TranscriptWebModel
-  /** The pictures a call to an MCP tool answered with. */
+  /** Pictures a tool call answered with (MCP tools, resource reads, office renders, custom tools). */
   readonly images?: readonly NonNullable<ReadCallModel['image']>[]
   /** The change an edit or write made, once it settled without an error. */
   readonly change?: TranscriptFileChangeModel

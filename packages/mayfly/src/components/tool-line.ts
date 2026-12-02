@@ -115,25 +115,45 @@ export interface ToolOutputFacts {
   readonly moreBefore?: string
 }
 
+/** One labeled key/value row drawn via `ui.fields` for CJK-safe visual alignment and wrapping. */
+export interface ToolFieldRow {
+  readonly label: string
+  readonly value: string
+  readonly tone?: ToolBodyRow['tone']
+}
+
+/** One ordered rich section inside an expanded or waiting tool block (code + output, args + result, wrapped notices). */
+export interface ToolSectionBlock {
+  readonly label?: string
+  readonly code?: ToolCodeFacts
+  readonly output?: ToolOutputFacts
+  readonly fields?: readonly ToolFieldRow[]
+  readonly more?: string
+}
+
 /** The facts of a verbose block: the line, its body, and the row that says how much of the body is left out. */
 export interface ToolBlockFacts extends ToolLineFacts {
   /** A Bash command block under the line behind `$ `. */
   readonly command?: ToolCommandFacts
   /** Multi-line plain output under the line behind `⎿ `, virtualized and wrapping. */
   readonly output?: ToolOutputFacts
+  /** Aligned key/value field rows drawn via `ui.fields` (e.g. answered questions). */
+  readonly fields?: readonly ToolFieldRow[]
   readonly body?: readonly ToolBodyRow[]
   /** A file change's body: the hunks of an edit, or a write/read's code. */
   readonly diff?: readonly ToolDiffHunk[]
   readonly code?: ToolCodeFacts
   /** An expanded image read's attachment preview. */
   readonly image?: ToolImageFacts
+  /** Ordered rich sections for multi-part expanded tools and wrapped approval details. */
+  readonly blocks?: readonly ToolSectionBlock[]
   /** What else the model said about the call, the muted row a block starts with. */
   readonly args?: string
   /** A patch's files, under its line. */
   readonly files?: readonly ToolPatchFile[]
   /** Whether the files read as a tree, each with its counts and no diff. */
   readonly filesTree?: boolean
-  /** A plan under review, as Markdown source of any length: the request's body, wrapped under the line. */
+  /** A plan under review or fetched page, as Markdown source of any length: wrapped under the line. */
   readonly markdown?: string
   /** The translated `… +N more` row after a capped body. */
   readonly more?: string
@@ -158,10 +178,16 @@ export interface ToolGroupItemFacts {
   readonly command?: ToolCommandFacts
   /** Virtualized wrapping output under this call (for failed calls or when expanded via Enter). */
   readonly output?: ToolOutputFacts
+  /** Aligned key/value field rows under an opened call. */
+  readonly fields?: readonly ToolFieldRow[]
   /** Syntax-highlighted code under an opened call (Read, Inspect JSON). */
   readonly code?: ToolCodeFacts
-  /** Inline image under an opened image-read call. */
+  /** Inline image under an opened image-read or tool call. */
   readonly image?: ToolImageFacts
+  /** Ordered rich sections under an opened call (RunCode, MCP, WebSearch, Subagents). */
+  readonly blocks?: readonly ToolSectionBlock[]
+  /** Markdown content under an opened call (e.g. WebFetch, Plan). */
+  readonly markdown?: string
   /** An opened call: the rows under its line, and the translated `… +N more` that follows when the call carries more. */
   readonly body?: readonly ToolBodyRow[]
   readonly moreBefore?: string

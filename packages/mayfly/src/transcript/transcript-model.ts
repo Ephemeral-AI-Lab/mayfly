@@ -1058,11 +1058,8 @@ export class TranscriptController {
     }
     const owner = itemId === undefined ? undefined : facts?.locate(itemId)
     if (facts === undefined || owner === undefined) return
-    // A view has this row's detail: the row has nothing to open, so Enter moves there, and does nothing once the view has gone.
-    if (owner.view !== undefined) {
-      this.screen?.enterViews(owner.view)
-      return
-    }
+    // A view owns this row's live detail: move there while the view is active, and fall back to inline expand once gone.
+    if (owner.view !== undefined && this.screen?.enterViews(owner.view) === true) return
     this.cursorIds = undefined
     // A header, a compact title, and the closing line stand for their turn: the cursor follows to the turn's other row.
     if (owner.kind !== 'entries') {

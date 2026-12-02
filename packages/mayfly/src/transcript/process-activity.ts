@@ -13,8 +13,9 @@ import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
 import { isSpawnToolName } from './tool-names.ts'
 import type { ProcessActivity } from '../frontend/models.ts'
 
-const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'exec_command', 'write_stdin'])
+const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'exec_command', 'write_stdin', 'terminal_send'])
 const GOAL_TOOLS = new Set(['create_goal', 'update_goal', 'get_goal'])
+const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
 
 /**
  * Classify one tool call: the upstream name table first, then the presenter
@@ -30,7 +31,7 @@ export function toolActivity(name: string, call?: ToolCallView, result?: ToolRes
   if (name === 'grep' || name === 'glob' || name.endsWith('_inspect') || name.startsWith('cordis_inspect_')) return 'search'
   if (name === 'write') return 'write'
   if (name === 'edit' || name === 'apply_patch') return 'edit'
-  if (COMMAND_TOOLS.has(name) || name.startsWith('terminal_')) return 'commands'
+  if (COMMAND_TOOLS.has(name)) return 'commands'
   if (name === 'run_code') return 'code'
   if (name === 'web_search') return 'webSearch'
   if (name === 'web_fetch') return 'webFetch'
@@ -41,10 +42,11 @@ export function toolActivity(name: string, call?: ToolCallView, result?: ToolRes
   if (name === 'todo_write') return 'todo'
   if (GOAL_TOOLS.has(name)) return 'goal'
   if (name === 'ask_user_question' || name === 'request_user_input') return 'questions'
-  if (name.startsWith('mcp__')) return 'mcp'
+  if (name.startsWith('mcp__') || MCP_RESOURCE_TOOLS.has(name)) return 'mcp'
+  if (name.startsWith('office_')) return 'tools'
   if (call?.card === 'terminal' || result?.card === 'terminal') return 'commands'
-  if (call?.card === 'diff' || result?.card === 'diff' || (call?.card === 'generic' && call.kind === 'edit')) return 'edit'
-  if (result?.card === 'read' || (call?.card === 'generic' && call.kind === 'read' && (call.locations?.length ?? 0) > 0)) return 'read'
+  if (call?.card === 'diff' || result?.card === 'diff' || (call?.card === 'generic' && call.kind === 'edit' && (call.locations?.length ?? 0) > 0)) return 'edit'
+  if (result?.card === 'read' || (call?.card === 'generic' && call.kind === 'read' && (call.locations?.length ?? 0) > 0 && result === undefined)) return 'read'
   if (result?.card === 'search') return 'search'
   if (result?.card === 'web') return result.kind === 'search' ? 'webSearch' : 'webFetch'
   return 'tools'
