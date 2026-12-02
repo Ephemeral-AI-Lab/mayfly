@@ -2033,6 +2033,7 @@ describe('registerSandboxTransferTools', () => {
 
   it('allows sandbox_import and sandbox_export without prompting when session is in danger-full-access (approval=never)', async () => {
     const h = await createHarness({ permissivePresetFirst: true, approvalOutcome: 'rejected' })
+    ;(h.mainAgent as { session?: unknown }).session = { id: h.mainAgent.id, header: {} }
     h.ctx.provide('permissionPresets', {
       current: () => 'danger-full-access',
     })
