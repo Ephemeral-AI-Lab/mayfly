@@ -152,6 +152,8 @@ export const PROCESS_DONE_ZH: Readonly<Record<string, string>> = {
   '… +{count} rows': '… 还有 {count} 行',
   '… +{count} earlier': '… 前面还有 {count} 项',
   ' · Ctrl+O': ' · 按 Ctrl+O',
+  ' · Enter for full output': ' · 按 Enter 查看完整输出',
+  ' · Ctrl+G': ' · 按 Ctrl+G',
   '{count} line': '{count} 行',
   '{count} lines': '{count} 行',
   '{first}-{last} of {total}': '{first}-{last} 行，共 {total} 行',

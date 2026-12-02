@@ -21,15 +21,6 @@ const SEARCH_PREVIEW_MATCH_LIMIT = 3
 /** Path rows a glob call carries for the body of its verbose block. */
 const SEARCH_PATH_LIMIT = 40
 
-/** Output-tail rows a command carries for the body of its verbose block. */
-const COMMAND_PREVIEW_LINE_LIMIT = 40
-
-/** Lines of a multi-line command that a call carries as its input rows. */
-const COMMAND_INPUT_LINE_LIMIT = 40
-
-/** Characters one command output-tail row keeps before truncation. */
-const COMMAND_PREVIEW_LINE_MAX_CHARS = 160
-
 /** Lines of each side an edit hunk carries; the change's counts are taken over all of them. */
 const FILE_CHANGE_HUNK_LINES = 60
 
@@ -318,17 +309,6 @@ function searchGroupModel(run: readonly ResolvedTool[], counters?: MayflyWorkCou
   }
 }
 
-/**
- * The bounded output tail one command member carries for the expanded view.
- * Lines keep their own spacing (tables and indentation stay aligned); only
- * trailing whitespace goes and long lines truncate.
- */
-function commandPreviewLines(output: string): string[] | undefined {
-  const lines = output.replace(/\n+$/, '').split('\n').map(line => line.replace(/\s+$/, ''))
-  if (lines.every(line => line.trim() === '')) return undefined
-  return lines.slice(-COMMAND_PREVIEW_LINE_LIMIT).map(line => line.length <= COMMAND_PREVIEW_LINE_MAX_CHARS ? line : `${line.slice(0, COMMAND_PREVIEW_LINE_MAX_CHARS - 1)}…`)
-}
-
 /** The exit/signal failure text of a settled terminal run, or `undefined` when it exited 0. */
 function exitFailure(exitCode: number | undefined, signal: string | undefined): string | undefined {
   if (signal !== undefined) return `signal ${signal}`
@@ -339,6 +319,12 @@ function lastNonEmptyLine(text: string): string | undefined {
   return text.split('\n').findLast(line => line.trim() !== '')
 }
 
+/** A non-empty string field from a parsed argument record, or `undefined`. */
+function nonEmptyArg(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key]
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
 /** Build one command call's renderer-neutral facts from entry, arguments, and views. */
 function commandCallModel(resolved: ResolvedTool): CommandCallModel {
   const { entry, args, outcome, call, result } = resolved
@@ -346,15 +332,13 @@ function commandCallModel(resolved: ResolvedTool): CommandCallModel {
   const callView = call?.card === 'terminal' ? call : undefined
   const resultView = result?.card === 'terminal' ? result : undefined
   const argCommand = typeof record['command'] === 'string' && record['command'] !== '' ? record['command'] : undefined
-  const full = callView?.title ?? resultView?.title ?? argCommand ?? entry.name
-  const [first = '', ...rest] = (argCommand ?? full).split('\n').map(line => line.replace(/\s+$/, '')).filter((line, index) => index === 0 || line.trim() !== '')
-  const multi = rest.length > 0
-  const command = multi ? ellipsize(`${first} …`, 120) : ellipsize(full, 120)
-  const commandLines = multi ? [first, ...rest].slice(0, COMMAND_INPUT_LINE_LIMIT).map(line => line.length <= COMMAND_PREVIEW_LINE_MAX_CHARS ? line : `${line.slice(0, COMMAND_PREVIEW_LINE_MAX_CHARS - 1)}…`) : undefined
-  const output = resultView?.output ?? (entry.result === undefined ? undefined : entry.result.text)
+  const command = callView?.title ?? resultView?.title ?? argCommand ?? entry.name
+  const description = callView?.description !== undefined && callView.description.trim() !== '' ? callView.description : nonEmptyArg(record, 'description')
+  const cwd = callView?.cwd ?? nonEmptyArg(record, 'workdir')
+  const rawOutput = resultView?.output ?? (entry.result === undefined ? undefined : entry.result.text)
+  const output = rawOutput !== undefined && rawOutput.trim() !== '' ? rawOutput : undefined
   const exit = exitFailure(resultView?.exitCode, resultView?.signal)
   const state = outcome === undefined ? 'pending' : outcome.isError || exit !== undefined ? 'error' : 'ok'
-  const previewLines = output === undefined ? undefined : commandPreviewLines(output)
   const exitLine = output === undefined ? undefined : lastNonEmptyLine(output)
   return {
     callId: entry.callId,
@@ -365,9 +349,8 @@ function commandCallModel(resolved: ResolvedTool): CommandCallModel {
     step: entry.step,
     ...callFacts(entry),
     command,
-    ...(commandLines === undefined ? {} : { commandLines }),
-    ...(callView?.description === undefined ? {} : { description: callView.description }),
-    ...(callView?.cwd === undefined ? {} : { cwd: callView.cwd }),
+    ...(description === undefined ? {} : { description }),
+    ...(cwd === undefined ? {} : { cwd }),
     state,
     ...(resultView?.exitCode === undefined ? {} : { exitCode: resultView.exitCode }),
     ...(resultView?.signal === undefined ? {} : { signal: resultView.signal }),
@@ -377,7 +360,7 @@ function commandCallModel(resolved: ResolvedTool): CommandCallModel {
         : ellipsize(`${exit!}${exitLine === undefined ? '' : ` · ${exitLine}`}`, 120),
     } : {}),
     ...interruptionFacts(entry),
-    ...(previewLines === undefined ? {} : { previewLines }),
+    ...(output === undefined ? {} : { output }),
   }
 }
 
@@ -403,12 +386,15 @@ function terminalModel(resolved: ResolvedTool): TranscriptTerminalModel | undefi
   const call = resolved.call?.card === 'terminal' ? resolved.call : undefined
   const result = resolved.result?.card === 'terminal' ? resolved.result : undefined
   if (call === undefined && result === undefined) return undefined
-  const argCommand = readArgumentRecord(resolved.args)['command']
-  const command = call?.title ?? result?.title ?? (typeof argCommand === 'string' ? argCommand : resolved.entry.name)
+  const record = readArgumentRecord(resolved.args)
+  const argCommand = record['command']
+  const command = call?.title ?? result?.title ?? (typeof argCommand === 'string' && argCommand !== '' ? argCommand : resolved.entry.name)
+  const description = call?.description !== undefined && call.description.trim() !== '' ? call.description : nonEmptyArg(record, 'description')
+  const cwd = call?.cwd ?? nonEmptyArg(record, 'workdir')
   return {
     command,
-    ...(call?.description === undefined ? {} : { description: call.description }),
-    ...(call?.cwd === undefined ? {} : { cwd: call.cwd }),
+    ...(description === undefined ? {} : { description }),
+    ...(cwd === undefined ? {} : { cwd }),
     ...(result?.output === undefined ? {} : { output: result.output }),
     ...(result?.exitCode === undefined ? {} : { exitCode: result.exitCode }),
     ...(result?.signal === undefined ? {} : { signal: result.signal }),

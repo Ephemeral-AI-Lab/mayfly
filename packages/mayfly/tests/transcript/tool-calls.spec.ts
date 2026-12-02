@@ -9,7 +9,7 @@ import { DEFAULT_TRANSCRIPT_PRESENTATION, PROCESS_POLICIES, type TranscriptPrese
 import type { StreamRow } from '../../src/components/transcript-view.ts'
 import { NO_DISCLOSURE } from '../../src/transcript/disclosure.ts'
 import { StreamFacts, type StreamInputs } from '../../src/transcript/stream-facts.ts'
-import { callsOf, runKey, standardRow, verboseRow, VERBOSE_BODY_ROWS, OPEN_BODY_ROWS, type Call } from '../../src/transcript/tool-calls.ts'
+import { callsOf, runKey, standardRow, verboseRow, FULL_COMMAND_OUTPUT_ROWS, OPEN_BODY_ROWS, SHORT_COMMAND_MAX_CHARS, STANDARD_COMMAND_ERROR_ROWS, STANDARD_COMMAND_LINES, STANDARD_COMMAND_OK_ROWS, STANDARD_INPUT_ROWS, TURN_OPEN_COMMAND_ROWS, VERBOSE_BODY_ROWS, type Call, type CallExpansion } from '../../src/transcript/tool-calls.ts'
 
 const t = interpolateLocaleMessage
 const NOON = Date.UTC(2026, 0, 1, 12, 5)
@@ -45,7 +45,7 @@ const lines = (count: number, prefix = 'line'): string => Array.from({ length: c
 const NOW = NOON + 60_000
 const callOf = (entry: TranscriptEntryModel) => callsOf(entry, t, NOW)[0]!
 /** A verbose block, narrowed to its tool row. */
-const toolRow = (call: ReturnType<typeof callOf>, open: boolean) => verboseRow(call, open, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+const toolRow = (call: ReturnType<typeof callOf>, expansion: CallExpansion) => verboseRow(call, expansion, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
 
 describe('the facts each built-in tool reports', () => {
   const cwd = { asked: new Map(), decided: new Map(), cwd: '/work' }
@@ -87,40 +87,57 @@ describe('the facts each built-in tool reports', () => {
   it('gives a grep its scope in the target and its filter in the block, and a glob its pattern unquoted', () => {
     const grep = under(searchGroup({ name: 'grep', pattern: 'onSelect', scope: '/work/src', include: '*.ts' }))
     expect(grep).toMatchObject({ target: '"onSelect" in src', args: 'include *.ts' })
-    expect(toolRow(grep, false)).toMatchObject({ args: 'include *.ts' })
+    expect(toolRow(grep, 'closed')).toMatchObject({ args: 'include *.ts' })
     expect(callOf(searchGroup({ name: 'glob', pattern: '**/*.ts' }))).toMatchObject({ target: '**/*.ts' })
     // A failed search has only its reason.
-    expect(toolRow(callOf(searchGroup({ name: 'grep', pattern: 'x', include: '*.ts', state: 'error', error: 'bad' })), false)).not.toHaveProperty('args')
+    expect(toolRow(callOf(searchGroup({ name: 'grep', pattern: 'x', include: '*.ts', state: 'error', error: 'bad' })), 'closed')).not.toHaveProperty('args')
   })
 
-  it('opens a command with what it is for and where it ran, at the verbose tier only', () => {
+  it('keeps a command description first-class across every phase and shows cwd on verbose/expanded/asking views', () => {
     const lone = callOf(tool({ terminal: { command: 'pnpm lint', description: 'Lint\nthe ui', cwd: 'packages/ui', output: 'ok' } }))
-    expect(lone.args).toBe('# Lint · cwd packages/ui')
-    expect(toolRow(lone, false)).toMatchObject({ args: '# Lint · cwd packages/ui', body: [{ text: 'ok' }] })
-    expect(verboseRow(lone, false, t, 'standard')).not.toHaveProperty('args')
-    expect(callOf(commandGroup({ description: 'Build' }))).toMatchObject({ args: '# Build' })
+    expect(lone).toMatchObject({ target: 'pnpm lint', description: 'Lint', args: 'cwd packages/ui' })
+    expect(toolRow(lone, 'closed')).toMatchObject({ target: 'pnpm lint', description: 'Lint', args: 'cwd packages/ui', output: { text: 'ok' } })
+    const std = verboseRow(lone, 'closed', t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
+    expect(std).toMatchObject({ target: 'pnpm lint', description: 'Lint', output: { text: 'ok' } })
+    expect(std).not.toHaveProperty('args')
+    expect(callOf(commandGroup({ description: 'Build' }))).toMatchObject({ description: 'Build', label: 'Build', labelTone: 'default', labelDetail: 'pnpm test' })
     expect(callOf(commandGroup({ cwd: 'src' }))).toMatchObject({ args: 'cwd src' })
-    expect(callOf(commandGroup({ description: '' }))).not.toHaveProperty('args')
-    // A call in flight shows what it runs, not what it said about it.
-    expect(toolRow(callOf(tool({ terminal: { command: 'sleep 9', description: 'Wait' }, result: undefined })), false)).not.toHaveProperty('args')
+    expect(callOf(commandGroup({ description: '' }))).not.toHaveProperty('description')
+    // Matching session cwd is omitted as redundant; subdirectory is shortened.
+    expect(under(tool({ terminal: { command: 'pnpm lint', cwd: '/work' } }))).not.toHaveProperty('args')
+    expect(under(tool({ terminal: { command: 'pnpm lint', cwd: '/work/packages/ui' } }))).toMatchObject({ args: 'cwd packages/ui' })
+    // A call in flight still shows its description on the header, and omits cwd until settled/expanded.
+    const pending = toolRow(callOf(tool({ terminal: { command: 'sleep 9', description: 'Wait', cwd: 'src' }, result: undefined })), 'closed')
+    expect(pending).toMatchObject({ description: 'Wait', target: 'sleep 9' })
+    expect(pending).not.toHaveProperty('args')
     // An opened call with nothing to show has an empty body; a patch that names no file says nothing of files.
     const [bare, other] = [callOf(commandGroup({})), callOf(commandGroup({}))]
     expect(standardRow([bare!, other!], t, NOW, new Set([bare!.id]))).toMatchObject({ items: [{}, {}] })
     expect(callOf(tool({ name: 'apply_patch', activity: 'edit', family: 'other', detail: 'x', arguments: '{}' })).outcome).toEqual([])
-    // An opened call of a run carries it under its line.
-    const [first, second] = [callOf(commandGroup({ description: 'Build', previewLines: ['done'] })), callOf(commandGroup({}))]
+    // An opened call of a run carries cwd and full output under its line.
+    const [first, second] = [callOf(commandGroup({ description: 'Build', cwd: 'packages/ui', output: 'done' })), callOf(commandGroup({}))]
     const run = standardRow([first!, second!], t, NOW, new Set([first!.id]))
-    expect(run).toMatchObject({ items: [{ body: [{ text: '# Build', tone: 'muted' }, { text: 'done' }] }, {}] })
+    expect(run).toMatchObject({
+      items: [
+        { label: 'Build', labelTone: 'default', detail: 'pnpm test', body: [{ text: 'cwd packages/ui', tone: 'muted' }], output: { text: 'done' } },
+        {},
+      ],
+    })
   })
 
-  it('shows a command in the background by its command and purpose, and leaves the rest to its job', () => {
+  it('shows a command in the background with its description and command, and leaves output to its job unless it fails', () => {
     const entry = (result: Record<string, unknown>) => tool({ family: 'other', detail: 'Start the dev server', execute: { input: 'pnpm dev\nwait', note: 'Start the dev server' }, result: { text: 'started', isError: false, endedAt: 900, ...result } })
     const call = callOf(entry({}))
-    expect(call).toMatchObject({ name: 'Bash', target: 'pnpm dev …', outcome: ['background'], args: '# Start the dev server' })
-    expect(call.body()).toEqual({ rows: [], total: 0 })
+    expect(call).toMatchObject({ name: 'Bash', description: 'Start the dev server', outcome: ['background'] })
+    expect(call).not.toHaveProperty('target')
+    expect(call.command).toMatchObject({ full: 'pnpm dev\nwait', short: false })
+    expect(call.command).not.toHaveProperty('output')
+    const okRow = verboseRow(call, 'closed', t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
+    expect(okRow).toMatchObject({ description: 'Start the dev server', outcome: 'background', command: { text: 'pnpm dev\nwait' } })
+    expect(okRow).not.toHaveProperty('output')
     const failed = callOf(entry({ text: 'no jobs here', isError: true }))
-    expect(failed).toMatchObject({ state: 'error', outcome: ['no jobs here', '0.9s'] })
-    expect(failed.body().rows).toEqual([{ text: 'no jobs here' }])
+    expect(failed).toMatchObject({ state: 'error', description: 'Start the dev server', outcome: ['no jobs here', '0.9s'] })
+    expect(verboseRow(failed, 'closed', t, 'standard')).toMatchObject({ output: { text: 'no jobs here' } })
   })
 
   it('opens a code run as its code and what it printed, each within half the block', () => {
@@ -128,7 +145,7 @@ describe('the facts each built-in tool reports', () => {
     const run = tool({ name: 'run_code', activity: 'code', family: 'other', detail: 'Count the sites', arguments: JSON.stringify({ code }), result: { text: lines(5, 'out'), isError: false, endedAt: 1_000 } })
     const call = callOf(run)
     expect(call).toMatchObject({ name: 'RunCode', target: 'Count the sites', outcome: ['1s'] })
-    expect(toolRow(call, false).body).toEqual([
+    expect(toolRow(call, 'closed').body).toEqual([
       { text: 'code', tone: 'muted' },
       { lead: ' 1', text: 'line0()' }, { lead: ' 2', text: 'line1()' }, { lead: ' 3', text: 'line2()' },
       { lead: ' ', text: '… +5 more · Ctrl+O', tone: 'muted' },
@@ -136,13 +153,13 @@ describe('the facts each built-in tool reports', () => {
       { lead: ' ', text: 'out 1' }, { lead: ' ', text: 'out 2' }, { lead: ' ', text: 'out 3' },
       { lead: ' ', text: '… +2 more · Ctrl+O', tone: 'muted' },
     ])
-    expect(toolRow(call, true).body).toHaveLength(15)
-    expect(verboseRow(call, false, t, 'standard')).not.toHaveProperty('body')
+    expect(toolRow(call, 'turn').body).toHaveLength(15)
+    expect(verboseRow(call, 'closed', t, 'standard')).not.toHaveProperty('body')
     // While it runs, its code is its input; a run whose arguments still stream has what has come.
     const running = callOf(tool({ name: 'run_code', activity: 'code', family: 'other', detail: 'x', arguments: JSON.stringify({ code }), result: undefined }))
     expect(running).not.toHaveProperty('sections')
     expect(running.input().total).toBe(8)
-    expect(verboseRow(running, false, t, 'standard')).toMatchObject({ body: [{ text: 'line0()' }, {}, {}], more: '… +5 more · Ctrl+O' })
+    expect(verboseRow(running, 'closed', t, 'standard')).toMatchObject({ body: [{ text: 'line0()' }, {}, {}, {}], more: '… +4 more · Ctrl+O' })
     expect(callOf(tool({ name: 'run_code', activity: 'code', family: 'other', detail: 'x', preparing: { characters: 9 }, arguments: '{"code":"a()\\nb(', result: undefined })).input().rows).toEqual([{ text: 'a()' }, { text: 'b(' }])
   })
 
@@ -171,7 +188,7 @@ describe('a patch', () => {
     const call = callsOf(patch(), t, NOW, cwd)[0]!
     expect(call).toMatchObject({ name: 'ApplyPatch', label: 'ApplyPatch', outcome: ['4 files'], state: 'ok' })
     expect(call).not.toHaveProperty('target')
-    expect(verboseRow(call, false, t, 'standard', '/work')).toMatchObject({
+    expect(verboseRow(call, 'closed', t, 'standard', '/work')).toMatchObject({
       stat: { added: 4, removed: 2 }, filesTree: true,
       files: [
         { kind: 'M', path: 'src/list.ts', stat: { added: 1, removed: 1 } },
@@ -186,37 +203,37 @@ describe('a patch', () => {
 
   it('opens each file with its diff within the block\'s rows, and counts what it leaves out', () => {
     const call = callsOf(patch(), t, NOW, cwd)[0]!
-    const closed = verboseRow(call, false, t, 'verbose', '/work') as Extract<StreamRow, { kind: 'tool' }>
+    const closed = verboseRow(call, 'closed', t, 'verbose', '/work') as Extract<StreamRow, { kind: 'tool' }>
     expect(closed.filesTree).toBe(false)
     expect(closed.files?.[0]?.diff?.[0]).toMatchObject({ before: 'a', after: 'b', language: 'typescript' })
     expect(closed.files?.[2]?.diff?.[0]).toMatchObject({ before: 'old', after: '', language: 'markdown' })
     // Only the rows that were cut from the patch's hunks are out here.
     expect(closed.more).toBe('… +2 rows · Ctrl+O')
     const tight = tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', change: { path: 'a', added: 40, removed: 0, hiddenLines: 0, hunks: [], files: [{ kind: 'A', path: 'a', added: 40, removed: 0, hiddenLines: 0, hunks: [{ before: '', after: lines(40) }] }, { kind: 'A', path: 'b', added: 1, removed: 0, hiddenLines: 0, hunks: [{ before: '', after: 'one' }] }] } })
-    const cut = verboseRow(callOf(tight), false, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    const cut = verboseRow(callOf(tight), 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
     expect(cut.files?.[0]?.diff?.[0]?.maxRows).toBe(11)
     expect(cut.files?.[1]).not.toHaveProperty('diff')
     expect(cut.more).toBe('… +30 rows · Ctrl+O')
-    expect((verboseRow(callOf(tight), true, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>).more).toBe('… +2 rows')
+    expect((verboseRow(callOf(tight), 'turn', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>).more).toBe('… +2 rows')
   })
 
   it('fills in its files while the model writes them, with no counts, and has none at the compact tier', () => {
     const arguments_ = JSON.stringify({ input: '*** Begin Patch\n*** Add File: src/a.ts\n+x\n*** Delete File: b.ts' }).slice(0, -2)
     const call = callOf(tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', preparing: { characters: 9 }, arguments: arguments_, result: undefined }))
     expect(call).toMatchObject({ phase: 'preparing', state: 'pending', outcome: [] })
-    expect(verboseRow(call, false, t, 'standard')).toMatchObject({ filesTree: false, files: [{ kind: 'A', path: 'src/a.ts' }, { kind: 'D', path: 'b.ts' }] })
-    expect((verboseRow(call, false, t, 'standard') as Extract<StreamRow, { kind: 'tool' }>).files?.[0]).not.toHaveProperty('stat')
-    expect(verboseRow(call, false, t, 'compact')).not.toHaveProperty('files')
+    expect(verboseRow(call, 'closed', t, 'standard')).toMatchObject({ filesTree: false, files: [{ kind: 'A', path: 'src/a.ts' }, { kind: 'D', path: 'b.ts' }] })
+    expect((verboseRow(call, 'closed', t, 'standard') as Extract<StreamRow, { kind: 'tool' }>).files?.[0]).not.toHaveProperty('stat')
+    expect(verboseRow(call, 'closed', t, 'compact')).not.toHaveProperty('files')
     // Nothing named yet: no file facts at all.
     expect(callOf(tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', preparing: { characters: 1 }, arguments: '{', result: undefined }))).not.toHaveProperty('patch')
   })
 
   it('shows all of itself to a request, and a failure or a stop by what the Harness said', () => {
     const waiting = callsOf(tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', arguments: JSON.stringify({ input: '*** Add File: a\n+x' }), result: undefined }), t, NOW, { asked: new Map([[`c${String(seq)}`, { type: 'approval', index: 1, total: 1 }]]), decided: new Map() })[0]!
-    expect(verboseRow(waiting, false, t, 'compact')).toMatchObject({ state: 'waiting', stat: { added: 1, removed: 0 }, filesTree: false, files: [{ kind: 'A', path: 'a', diff: [{}] }] })
+    expect(verboseRow(waiting, 'closed', t, 'compact')).toMatchObject({ state: 'waiting', stat: { added: 1, removed: 0 }, filesTree: false, files: [{ kind: 'A', path: 'a', diff: [{}] }] })
     const stopped = callOf(tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', result: { text: 'Patch stopped after 1 of 2 operations.\nCompleted:\nA a', isError: true, endedAt: 500 } }))
     expect(stopped).toMatchObject({ state: 'error', outcome: ['Patch stopped after 1 of 2 operations.'] })
-    expect(toolRow(stopped, false)).toMatchObject({ body: [{ text: 'Patch stopped after 1 of 2 operations.' }, { text: 'Completed:' }, { text: 'A a' }] })
+    expect(toolRow(stopped, 'closed')).toMatchObject({ body: [{ text: 'Patch stopped after 1 of 2 operations.' }, { text: 'Completed:' }, { text: 'A a' }] })
     const cut = callOf(tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', result: { text: 'aborted', isError: true, endedAt: 500, interruption: 'aborted' } }))
     expect(cut).toMatchObject({ state: 'cancelled', outcome: ['interrupted'], interruption: 'aborted' })
   })
@@ -247,35 +264,42 @@ describe('tool calls at the three tiers', () => {
     // The Harness settles every call of a turn it ends, so a call with no result is in flight, never a missing row.
     const pending = tool({ result: undefined, startedAt: NOW - 3_000 })
     expect(callOf(pending)).toMatchObject({ state: 'pending', outcome: ['3s'] })
-    expect(toolRow(callOf(pending), false)).toMatchObject({ kind: 'tool', state: 'pending', name: 'Bash' })
+    expect(toolRow(callOf(pending), 'closed')).toMatchObject({ kind: 'tool', state: 'pending', name: 'Bash' })
   })
 
   it('shows a failed read or search only its reason, and keeps a failed command\'s output tail', () => {
     const failedRead = callOf(readGroup({ state: 'error', error: 'File not found: nope.txt', previewLines: [{ number: 1, text: 'ghost' }] }))
-    expect(toolRow(failedRead, false)).toEqual({ kind: 'tool', id: failedRead.id, state: 'error', name: 'Read', target: 'src/a.ts', outcome: 'File not found: nope.txt' })
-    const failedCommand = callOf(commandGroup({ state: 'error', exitCode: 1, previewLines: ['error TS2304', 'boom'] }))
-    expect(toolRow(failedCommand, false)).toMatchObject({ state: 'error', outcome: 'exit 1', body: [{ text: 'error TS2304' }, { text: 'boom' }] })
+    expect(toolRow(failedRead, 'closed')).toEqual({ kind: 'tool', id: failedRead.id, state: 'error', name: 'Read', target: 'src/a.ts', outcome: 'File not found: nope.txt' })
+    const failedCommand = callOf(commandGroup({ state: 'error', exitCode: 1, output: 'error TS2304\nboom' }))
+    expect(toolRow(failedCommand, 'closed')).toMatchObject({ state: 'error', outcome: 'exit 1', output: { text: 'error TS2304\nboom' } })
   })
 
-  it('caps a verbose body at six rows with the Ctrl+O hint, and lifts the cap to forty once Ctrl+O opens the turn', () => {
+  it('caps a verbose body at six rows with Ctrl+O hint, lifts non-Bash to forty and Bash to 150 (Ctrl+O) / 2000 (Enter)', () => {
     const output = lines(10)
     const plain = callOf(tool({ result: { text: output, isError: false, endedAt: 1 } }))
-    const closed = toolRow(plain, false)
+    const closed = toolRow(plain, 'closed')
     expect(closed.body).toHaveLength(VERBOSE_BODY_ROWS)
     expect(closed).toMatchObject({ more: '… +4 more · Ctrl+O' })
-    expect(toolRow(plain, true)).toMatchObject({ body: expect.any(Array) })
-    expect(toolRow(plain, true).body).toHaveLength(10)
-    expect(toolRow(plain, true)).not.toHaveProperty('more')
-    // A command shows its tail; the rows it left out are above them.
-    const command = callOf(tool({ terminal: { command: 'pnpm test', exitCode: 0, output: lines(50) }, result: { text: lines(50), isError: false, endedAt: 1 } }))
-    const shut = toolRow(command, false)
-    expect(shut.body).toHaveLength(VERBOSE_BODY_ROWS)
-    expect(shut).toMatchObject({ moreBefore: '… +44 earlier · Ctrl+O' })
-    expect(shut.body?.at(-1)).toMatchObject({ text: 'line 50' })
-    const opened = toolRow(command, true)
-    expect(opened.body).toHaveLength(OPEN_BODY_ROWS)
-    expect(opened).toMatchObject({ moreBefore: '… +10 earlier' })
-    expect(opened.body?.[0]).toMatchObject({ text: 'line 11' })
+    expect(toolRow(plain, 'turn')).toMatchObject({ body: expect.any(Array) })
+    expect(toolRow(plain, 'turn').body).toHaveLength(10)
+    expect(toolRow(plain, 'turn')).not.toHaveProperty('more')
+    // A command shows its tail; Ctrl+O lifts to 150 lines with Enter hint, Enter lifts to 2000 lines with Ctrl+G hint.
+    const command = callOf(tool({ terminal: { command: 'pnpm test', exitCode: 0, output: lines(200) }, result: { text: lines(200), isError: false, endedAt: 1 } }))
+    const shut = toolRow(command, 'closed')
+    expect(shut.output?.text.split('\n')).toHaveLength(VERBOSE_BODY_ROWS)
+    expect(shut.output).toMatchObject({ moreBefore: '… +194 earlier · Ctrl+O' })
+    expect(shut.output?.text.split('\n').at(-1)).toBe('line 200')
+    const opened = toolRow(command, 'turn')
+    expect(opened.output?.text.split('\n')).toHaveLength(TURN_OPEN_COMMAND_ROWS)
+    expect(opened.output).toMatchObject({ moreBefore: '… +50 earlier · Enter for full output' })
+    expect(opened.output?.text.split('\n')[0]).toBe('line 51')
+    const full = toolRow(command, 'full')
+    expect(full.output?.text.split('\n')).toHaveLength(200)
+    expect(full.output).not.toHaveProperty('moreBefore')
+    const massive = callOf(tool({ terminal: { command: 'cat big', exitCode: 0, output: lines(FULL_COMMAND_OUTPUT_ROWS + 12) }, result: { text: lines(FULL_COMMAND_OUTPUT_ROWS + 12), isError: false, endedAt: 1 } }))
+    const massiveFull = toolRow(massive, 'full')
+    expect(massiveFull.output?.text.split('\n')).toHaveLength(FULL_COMMAND_OUTPUT_ROWS)
+    expect(massiveFull.output?.moreBefore).toBe('… +12 earlier · Ctrl+G')
   })
 
   it('groups consecutive calls of one kind across entries in Standard, splits on another kind or reasoning, and draws a single call as one line', () => {
@@ -327,7 +351,7 @@ describe('tool calls at the three tiers', () => {
 })
 
 /** The row of a call at a tier, narrowed to the tool block. */
-const blockAt = (call: ReturnType<typeof callOf>, tier: 'verbose' | 'standard' | 'compact', open = false) => verboseRow(call, open, t, tier) as Extract<StreamRow, { kind: 'tool' }>
+const blockAt = (call: ReturnType<typeof callOf>, tier: 'verbose' | 'standard' | 'compact', expansion: CallExpansion = 'closed') => verboseRow(call, expansion, t, tier) as Extract<StreamRow, { kind: 'tool' }>
 
 /** An edit or write whose arguments are still being written: `preparing` while the model streams them, running once they are whole. */
 const liveFile = (name: 'edit' | 'write', args: string, overrides: Record<string, unknown> = {}): TranscriptEntryModel =>
@@ -405,14 +429,24 @@ describe('read and search calls', () => {
 })
 
 describe('command groups', () => {
-  it('gives a command the lines it was given as its input, and a one-line command none', () => {
-    const several = callOf(commandGroup({ command: 'cd a …', commandLines: ['cd a', 'make'] }))
-    expect(several.input()).toEqual({ rows: [{ text: 'cd a', lead: '$' }, { text: 'make', lead: ' ' }], total: 2 })
-    expect(several.inputIsTarget).toBe(true)
+  it('distinguishes short inline commands from long/multi-line command blocks and preserves full output', () => {
+    const several = callOf(commandGroup({ command: 'cd a\nmake' }))
+    expect(several.command).toEqual({ full: 'cd a\nmake', lines: ['cd a', 'make'], short: false })
+    expect(several.label).toBe('cd a …')
+    expect(several).not.toHaveProperty('target')
+    const longSingle = 'x'.repeat(SHORT_COMMAND_MAX_CHARS + 1)
+    const longCall = callOf(commandGroup({ command: longSingle, description: 'Long command' }))
+    expect(longCall.command).toMatchObject({ full: longSingle, short: false })
+    expect(longCall).toMatchObject({ description: 'Long command', label: 'Long command', labelTone: 'default' })
+    expect(longCall).not.toHaveProperty('target')
+    expect(longCall).not.toHaveProperty('labelDetail')
+    const shortSingle = 'x'.repeat(SHORT_COMMAND_MAX_CHARS)
+    const shortCall = callOf(commandGroup({ command: shortSingle, description: 'Short command' }))
+    expect(shortCall.command).toMatchObject({ full: shortSingle, short: true })
+    expect(shortCall).toMatchObject({ target: shortSingle, description: 'Short command', label: 'Short command', labelTone: 'default', labelDetail: shortSingle })
     const single = callOf(commandGroup({}))
-    expect(single.input()).toEqual({ rows: [], total: 0 })
-    expect(single).not.toHaveProperty('inputIsTarget')
-    expect(single.body()).toEqual({ rows: [], total: 0, tail: true })
+    expect(single.command).toMatchObject({ full: 'pnpm test', short: true })
+    expect(single.command).not.toHaveProperty('output')
   })
 
   it('explains a failed command by its exit, else its message, and a stopped one by its short reason', () => {
@@ -441,7 +475,7 @@ describe('file changes in flight', () => {
     expect(row.code!.text.split('\n')).toHaveLength(6)
     expect(row.code).not.toHaveProperty('language')
     expect(row).toMatchObject({ moreBefore: '… +24 earlier · Ctrl+O' })
-    expect(blockAt(callOf(liveFile('write', `{"path":"notes","content":"${content}`)), 'standard', true)).toMatchObject({ moreBefore: '… +24 earlier' })
+    expect(blockAt(callOf(liveFile('write', `{"path":"notes","content":"${content}`)), 'standard', 'turn')).toMatchObject({ moreBefore: '… +24 earlier' })
   })
 
   it('draws a write whose arguments are whole from its first rows, with the rest named after them', () => {
@@ -525,22 +559,80 @@ describe('file changes that settled', () => {
 describe('lone tool calls', () => {
   const bash = (command: string, overrides: Record<string, unknown> = {}): TranscriptEntryModel => tool({ detail: command, terminal: { command, exitCode: 0 }, ...overrides })
 
-  it('names a command that spans several lines by its first and carries the rest as its input', () => {
+  it('names a multi-line command by its first line in a group and carries the full command for its command block', () => {
     const call = callOf(bash('cd packages\npnpm test\n\npnpm build'))
-    expect(call).toMatchObject({ target: 'cd packages …', label: 'cd packages …', inputIsTarget: true })
-    expect(call.input().rows.map(row => row.text)).toEqual(['cd packages', 'pnpm test', 'pnpm build'])
-    expect(callOf(bash('pnpm test')).input()).toEqual({ rows: [], total: 0 })
-    expect(callOf(bash('pnpm test'))).not.toHaveProperty('inputIsTarget')
+    expect(call).toMatchObject({ label: 'cd packages …', compactTarget: 'cd packages …' })
+    expect(call).not.toHaveProperty('target')
+    expect(call.command).toMatchObject({ full: 'cd packages\npnpm test\n\npnpm build', lines: ['cd packages', 'pnpm test', 'pnpm build'], short: false })
+    const std = blockAt(call, 'standard')
+    expect(std.command).toEqual({ text: 'cd packages\npnpm test', more: '… +1 more · Ctrl+O' })
+    const expanded = blockAt(call, 'verbose', 'turn')
+    expect(expanded.command).toEqual({ text: 'cd packages\npnpm test\n\npnpm build' })
+    const shortCall = callOf(bash('pnpm test'))
+    expect(shortCall).toMatchObject({ target: 'pnpm test' })
+    expect(shortCall.command?.short).toBe(true)
+    expect(blockAt(shortCall, 'standard')).not.toHaveProperty('command')
   })
 
   it('gives a command of blank lines no target on its row', () => {
     const row = blockAt(callOf(bash('\n  \n')), 'verbose')
     expect(row).not.toHaveProperty('target')
+    expect(row).not.toHaveProperty('command')
+  })
+
+  it('caps single-line and multi-line command previews by character budget when collapsed or running, but never when asking or expanded', () => {
+    const hugeOneLine = `curl -sS https://example.com/api?${'param=value&'.repeat(35)}end=1`
+    const settled = callOf(bash(hugeOneLine, { terminal: { command: hugeOneLine, description: 'Fetch endpoint', exitCode: 0 } }))
+    const std = blockAt(settled, 'standard')
+    expect(std.command?.text.length).toBeLessThanOrEqual(180)
+    expect(std.command?.text.endsWith('…')).toBe(true)
+    expect(std.command?.more).toBe('Ctrl+O to expand')
+    const running = callOf(bash(hugeOneLine, { result: undefined, terminal: { command: hugeOneLine, description: 'Fetch endpoint' }, startedAt: NOW - 1_000 }))
+    const runBlock = blockAt(running, 'standard')
+    expect(runBlock.command?.text.length).toBeLessThanOrEqual(360)
+    expect(runBlock.command?.more).toBe('Ctrl+O to expand')
+    const asking = callsOf(bash(hugeOneLine, { callId: 'ask-huge', result: undefined, terminal: { command: hugeOneLine, description: 'Fetch endpoint' } }), t, NOW, { asked: new Map([['ask-huge', { type: 'approval', index: 1, total: 1 }]]), decided: new Map() })[0]!
+    expect(asking.state).toBe('waiting')
+    expect(blockAt(asking, 'standard').command).toEqual({ text: hugeOneLine })
+    expect(blockAt(settled, 'verbose', 'turn').command).toEqual({ text: hugeOneLine })
+    expect(blockAt(settled, 'verbose', 'full').command).toEqual({ text: hugeOneLine })
+    // Multi-line command whose first two lines already exceed the character cap keeps both the ellipsis and `+N more`.
+    const wideMulti = `${'a'.repeat(120)}\n${'b'.repeat(120)}\n${'c'.repeat(20)}`
+    const multiBlock = blockAt(callOf(bash(wideMulti)), 'standard')
+    expect(multiBlock.command?.text.length).toBeLessThanOrEqual(180)
+    expect(multiBlock.command?.text.endsWith('…')).toBe(true)
+    expect(multiBlock.command?.more).toBe('… +1 more · Ctrl+O')
+  })
+
+  it('strips leading and trailing blank lines from Bash commands and outputs', () => {
+    const shortPadded = callOf(bash('\n\n  \ngit status\n\n', { terminal: { command: '\n\n  \ngit status\n\n', exitCode: 0, output: '\n  \nfirst line\nsecond line\n  \n' }, result: { text: '\n  \nfirst line\nsecond line\n  \n', isError: false, endedAt: 100 } }))
+    expect(shortPadded).toMatchObject({ target: 'git status' })
+    expect(shortPadded.command).toMatchObject({ full: 'git status', short: true, output: 'first line\nsecond line' })
+    expect(blockAt(shortPadded, 'standard')).not.toHaveProperty('command')
+    const multiPadded = callOf(bash('\n\necho a\necho b\n\n'))
+    expect(multiPadded.command).toMatchObject({ full: 'echo a\necho b', lines: ['echo a', 'echo b'], short: false })
+  })
+
+  it('keeps multi-line error output on a failed description-only Bash call with no command text', () => {
+    const errText = 'err 1\nerr 2\nerr 3\nerr 4\nerr 5\nerr 6'
+    const failed = callOf(tool({
+      name: 'bash',
+      activity: 'commands',
+      detail: '',
+      terminal: undefined,
+      arguments: JSON.stringify({ description: 'Run migration' }),
+      result: { text: errText, isError: true, endedAt: 1_000 },
+    }))
+    const std = blockAt(failed, 'standard')
+    expect(std).toMatchObject({ name: 'Bash', state: 'error', description: 'Run migration', output: { text: 'err 2\nerr 3\nerr 4\nerr 5\nerr 6', moreBefore: '… +1 earlier · Ctrl+O' } })
+    expect(std).not.toHaveProperty('command')
+    const expanded = blockAt(failed, 'verbose', 'turn')
+    expect(expanded.output).toEqual({ text: errText })
   })
 
   it('names a call by the arguments written so far while they stream, a command or else the salient one', () => {
-    const typing = callOf(tool({ result: undefined, preparing: { characters: 20 }, arguments: '{"command":"pnpm te', terminal: undefined, startedAt: NOW - 1_000 }))
-    expect(typing).toMatchObject({ phase: 'preparing', target: 'pnpm te', outcome: [] })
+    const typing = callOf(tool({ result: undefined, preparing: { characters: 20 }, arguments: '{"description":"Run tests","command":"pnpm te', terminal: undefined, startedAt: NOW - 1_000 }))
+    expect(typing).toMatchObject({ phase: 'preparing', target: 'pnpm te', description: 'Run tests', outcome: [] })
     const searching = callOf(tool({ name: 'web_search', activity: 'webSearch', result: undefined, preparing: { characters: 20 }, arguments: '{"query":"may', detail: '', startedAt: NOW - 1_000 }))
     expect(searching).toMatchObject({ phase: 'preparing', target: '"may"' })
   })
@@ -642,23 +734,35 @@ describe('calls that wait on the user', () => {
     expect(waiting(pendingBash('ls'), approval({ reason: '' })).waiting).toEqual({ rows: [] })
   })
 
-  it('shows every line of a command that spans several, the first led by the prompt', () => {
-    const call = waiting(pendingBash('cd out\nrm -r tmp'), approval())
-    expect(call.waiting!.rows).toEqual([{ lead: '$', text: 'cd out' }, { lead: ' ', text: 'rm -r tmp' }, { text: '⚠ deletes files', tone: 'warning' }])
-    expect(waiting(pendingBash('cd out\nls'), approval()).waiting!.rows).toEqual([{ lead: '$', text: 'cd out' }, { lead: ' ', text: 'ls' }])
+  it('shows the complete untruncated command under approval waiting, with description, deletes-files warning, and reason', () => {
+    const call = waiting(pendingBash('cd out\nrm -r tmp', { terminal: { command: 'cd out\nrm -r tmp', description: 'Clean temp folder', cwd: 'packages/ui' } }), approval({ reason: 'needs approval' }))
+    expect(call.waiting!.rows).toEqual([{ text: '⚠ deletes files', tone: 'warning' }, { text: 'needs approval', tone: 'muted' }])
+    const row = blockAt(call, 'compact')
+    expect(row).toMatchObject({
+      state: 'waiting',
+      description: 'Clean temp folder',
+      args: 'cwd packages/ui',
+      command: { text: 'cd out\nrm -r tmp' },
+      body: [{ text: '⚠ deletes files', tone: 'warning' }, { text: 'needs approval', tone: 'muted' }],
+    })
+    expect(row).not.toHaveProperty('target')
+    expect(waiting(pendingBash('cd out\nls'), approval()).waiting!.rows).toEqual([])
   })
 
-  it('keeps the first forty lines of a longer grouped command under the wait and counts the rest', () => {
-    const commandLines = Array.from({ length: 45 }, (_, index) => `step ${String(index + 1)}`)
-    const grouped = callsOf(commandGroup({ callId: 'wait', state: 'pending', endedAt: undefined, command: 'step 1 …', commandLines }), t, NOW, askedOf('wait', approval()))[0]!
-    expect(grouped.waiting!.rows).toHaveLength(OPEN_BODY_ROWS + 1)
-    expect(grouped.waiting!.rows[0]).toEqual({ lead: '$', text: 'step 1' })
-    expect(grouped.waiting!.rows.at(-1)).toEqual({ text: '… +5 more', tone: 'muted' })
+  it('never truncates a 50-line command waiting for approval, and detects rm beyond line 40', () => {
+    const script = [...Array.from({ length: 45 }, (_, index) => `step ${String(index + 1)}`), 'rm -rf tmp'].join('\n')
+    const grouped = callsOf(commandGroup({ callId: 'wait', state: 'pending', endedAt: undefined, command: script, description: 'Clean all stages' }), t, NOW, askedOf('wait', approval()))[0]!
+    expect(grouped.waiting!.rows).toEqual([{ text: '⚠ deletes files', tone: 'warning' }])
+    const row = blockAt(grouped, 'standard')
+    expect(row.command).toEqual({ text: script })
+    expect(row.command).not.toHaveProperty('more')
+    expect(row.description).toBe('Clean all stages')
   })
 
-  it('shows the lines of a command in a group, and checks a command that has no target for deleting', () => {
-    const grouped = callsOf(commandGroup({ callId: 'wait', state: 'pending', endedAt: undefined, command: 'cd a …', commandLines: ['cd a', 'rm b'] }), t, NOW, askedOf('wait', approval()))[0]!
-    expect(grouped.waiting!.rows).toEqual([{ lead: '$', text: 'cd a' }, { lead: ' ', text: 'rm b' }, { text: '⚠ deletes files', tone: 'warning' }])
+  it('checks grouped commands and blank commands for deletes-files warnings', () => {
+    const grouped = callsOf(commandGroup({ callId: 'wait', state: 'pending', endedAt: undefined, command: 'cd a\nrm b' }), t, NOW, askedOf('wait', approval()))[0]!
+    expect(grouped.waiting!.rows).toEqual([{ text: '⚠ deletes files', tone: 'warning' }])
+    expect(blockAt(grouped, 'standard').command).toEqual({ text: 'cd a\nrm b' })
     expect(waiting(pendingBash('', { terminal: undefined, detail: '' }), approval()).waiting).toEqual({ rows: [] })
   })
 
@@ -713,10 +817,10 @@ describe('calls to MCP tools', () => {
   const PICTURE = { mediaType: 'image/png', width: 800, height: 600, bytes: 2_048 }
 
   it('names the tool and its server apart, with its arguments as the target', () => {
-    const row = toolRow(callOf(mcp('github__get_issue', { owner: 'acme', repo: 'web' }, { text: 'plain' })), false)
+    const row = toolRow(callOf(mcp('github__get_issue', { owner: 'acme', repo: 'web' }, { text: 'plain' })), 'closed')
     expect(row).toMatchObject({ server: 'github', name: 'get_issue', target: 'owner=acme, repo=web' })
-    expect(toolRow(callOf(mcp('cut_name', {}, { text: 'plain' })), false)).not.toHaveProperty('server')
-    expect(toolRow(callOf(mcp('cut_name', {}, { text: 'plain' })), false)).not.toHaveProperty('target')
+    expect(toolRow(callOf(mcp('cut_name', {}, { text: 'plain' })), 'closed')).not.toHaveProperty('server')
+    expect(toolRow(callOf(mcp('cut_name', {}, { text: 'plain' })), 'closed')).not.toHaveProperty('target')
   })
 
   it('says how many items a JSON list holds, one in the singular, and otherwise its size in bytes', () => {
@@ -744,9 +848,9 @@ describe('calls to MCP tools', () => {
   it('keeps the reason of a failure on its line and the words of it under the line', () => {
     const failed = callOf(mcp('github__create_issue', { title: 'x', labels: ['docs'] }, { text: 'Error: 401 Bad credentials\nThe token has expired.', isError: true }))
     expect(failed).toMatchObject({ state: 'error', outcome: ['401 Bad credentials', '1.1s'] })
-    expect(toolRow(failed, false)).toMatchObject({ args: 'labels=["docs"]', body: [{ text: '401 Bad credentials' }, { text: 'The token has expired.' }] })
-    expect(toolRow(callOf(mcp('s__t', {}, { text: 'Error: 401 Bad credentials', isError: true })), false)).not.toHaveProperty('body')
-    expect(toolRow(callOf(mcp('s__t', {}, { text: 'x'.repeat(90), isError: true })), false).body).toEqual([{ text: 'x'.repeat(90) }])
+    expect(toolRow(failed, 'closed')).toMatchObject({ args: 'labels=["docs"]', body: [{ text: '401 Bad credentials' }, { text: 'The token has expired.' }] })
+    expect(toolRow(callOf(mcp('s__t', {}, { text: 'Error: 401 Bad credentials', isError: true })), 'closed')).not.toHaveProperty('body')
+    expect(toolRow(callOf(mcp('s__t', {}, { text: 'x'.repeat(90), isError: true })), 'closed').body).toEqual([{ text: 'x'.repeat(90) }])
   })
 
   it('lists what the line left out when the user decides on the call', () => {
@@ -780,21 +884,47 @@ describe('a call as a block at each tier', () => {
   const script = 'cd out\n' + Array.from({ length: 9 }, (_, index) => `step ${String(index + 1)}`).join('\n')
   const running = (): ReturnType<typeof callOf> => callOf(tool({ terminal: { command: script }, detail: script, result: undefined, startedAt: NOW - 2_000 }))
 
-  it('shows the lines a running command was given under the bare tool name, three at Standard, six at Verbose, forty once opened, and none at Compact', () => {
+  it('shows a running command\'s lines behind $ (4 at Standard, 6 at Verbose, full once opened, none at Compact) and 2 when settled collapsed', () => {
     const call = running()
-    expect(call.input().total).toBe(10)
+    expect(call.command?.lines).toHaveLength(10)
     const standard = blockAt(call, 'standard')
-    expect(standard.body).toHaveLength(3)
-    expect(standard).toMatchObject({ state: 'pending', name: 'Bash', more: '… +7 more · Ctrl+O' })
+    expect(standard.command?.text.split('\n')).toHaveLength(STANDARD_INPUT_ROWS)
+    expect(standard).toMatchObject({ state: 'pending', name: 'Bash', command: { more: '… +6 more · Ctrl+O' } })
     expect(standard).not.toHaveProperty('target')
-    expect(blockAt(call, 'verbose').body).toHaveLength(6)
-    expect(blockAt(call, 'verbose', true).body).toHaveLength(10)
-    expect(blockAt(call, 'verbose', true)).not.toHaveProperty('more')
-    // At Compact the line alone is drawn, so the command is named on it.
+    expect(blockAt(call, 'verbose').command?.text.split('\n')).toHaveLength(VERBOSE_BODY_ROWS)
+    expect(blockAt(call, 'verbose', 'turn').command?.text.split('\n')).toHaveLength(10)
+    expect(blockAt(call, 'verbose', 'turn').command).not.toHaveProperty('more')
+    // Settled long/multi-line commands keep 2 lines at Standard and full command on Ctrl+O / Enter.
+    const settled = callOf(tool({ terminal: { command: script, exitCode: 0, output: 'done' }, result: { text: 'done', isError: false, endedAt: 1_000 } }))
+    const collapsed = blockAt(settled, 'standard')
+    expect(collapsed.command?.text.split('\n')).toHaveLength(STANDARD_COMMAND_LINES)
+    expect(collapsed.command?.more).toBe('… +8 more · Ctrl+O')
+    expect(collapsed.output).toEqual({ text: 'done' })
+    expect(blockAt(settled, 'verbose', 'turn').command).toEqual({ text: script })
+    // At Compact the line alone is drawn, so the command is named on it when no description exists.
     const compact = blockAt(call, 'compact')
     expect(compact).toMatchObject({ target: 'cd out …' })
-    expect(compact).not.toHaveProperty('body')
-    expect(compact).not.toHaveProperty('more')
+    expect(compact).not.toHaveProperty('command')
+  })
+
+  it('shows running command previews and failed error tails inside a grouped Bash run, and expands full on Enter', () => {
+    const longScript = 'echo step 1\necho step 2\necho step 3\necho step 4\necho step 5'
+    const c1 = callOf(tool({ id: 'g1', terminal: { command: 'git status', description: 'Check status', exitCode: 0, output: 'clean' }, result: { text: 'clean', isError: false, endedAt: 200 } }))
+    const c2 = callOf(tool({ id: 'g2', terminal: { command: longScript, description: 'Run script', exitCode: 1, output: lines(12) }, result: { text: lines(12), isError: false, endedAt: 500 } }))
+    const c3 = callOf(tool({ id: 'g3', terminal: { command: longScript, description: 'Build assets' }, result: undefined, startedAt: NOW - 2_000 }))
+    const grouped = standardRow([c1, c2, c3], t, NOW) as Extract<StreamRow, { kind: 'tools' }>
+    expect(grouped.items[0]).toMatchObject({ label: 'Check status', labelTone: 'default', detail: 'git status' })
+    expect(grouped.items[0]).not.toHaveProperty('output')
+    expect(grouped.items[1]).toMatchObject({ label: 'Run script', labelTone: 'default', state: 'error', output: { moreBefore: '… +7 earlier · Ctrl+O' } })
+    expect(grouped.items[1]!.output?.text.split('\n')).toHaveLength(STANDARD_COMMAND_ERROR_ROWS)
+    expect(grouped.items[2]).toMatchObject({ label: 'Build assets', labelTone: 'default', state: 'pending', command: { more: '… +1 more · Ctrl+O' } })
+    expect(grouped.items[2]!.command?.text.split('\n')).toHaveLength(STANDARD_INPUT_ROWS)
+    // Pressing Enter on the failed item expands its complete command and complete output in place.
+    const expanded = standardRow([c1, c2, c3], t, NOW, new Set([c2.id])) as Extract<StreamRow, { kind: 'tools' }>
+    expect(expanded.items[1]!.command).toEqual({ text: longScript })
+    expect(expanded.items[1]!.output).toEqual({ text: lines(12) })
+    // Settled OK lone command shows 3 output lines at Standard.
+    expect(STANDARD_COMMAND_OK_ROWS).toBe(3)
   })
 
   it('draws no change for a file call at Compact unless a request waits on it, and none for a change that did not settle', () => {
@@ -815,7 +945,7 @@ describe('a call as a block at each tier', () => {
     expect(row.diff![0]!.after!.split('\n').at(-1)).toBe('new 10')
     expect(row.diff![0]!.start).toBeGreaterThan(1)
     expect(row.moreBefore).toMatch(/^… \+\d+ earlier · Ctrl\+O$/u)
-    expect(blockAt(call, 'standard', true).moreBefore).toMatch(/^… \+\d+ earlier$/u)
+    expect(blockAt(call, 'standard', 'turn').moreBefore).toMatch(/^… \+\d+ earlier$/u)
   })
 
   it('starts the window of a streaming edit on one line of context at most, numbering the rows from where it starts', () => {
@@ -1045,6 +1175,7 @@ describe('remaining tool-call fact shapes', () => {
     const row = blockAt(callOf(liveFile('edit', '{"file_path":"notes","old_string":"a","new_string":"b"')), 'standard')
     expect(row.diff).toBeDefined()
     expect(row).not.toHaveProperty('moreBefore')
+    expect(callOf(tool({ name: 'bash', activity: 'commands', terminal: { command: 'true', output: 'ok\n   \n\t\n', exitCode: 0 } })).command?.output).toBe('ok')
   })
 })
 

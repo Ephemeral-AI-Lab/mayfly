@@ -213,9 +213,9 @@ describe('change rows at the tiers', () => {
 
   it('keeps the change of a Verbose-opened block at the tier\'s cap, and the verbose row of a call draws the same diff', () => {
     const call = callsOf(edit(longHunk('src/c.ts', 30)), t, 0)[0]!
-    const row = verboseRow(call, false, t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
+    const row = verboseRow(call, 'closed', t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
     expect(row.diff?.[0]?.maxRows).toBe(STANDARD_DIFF_ROWS)
-    const verbose = verboseRow(call, false, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    const verbose = verboseRow(call, 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
     expect(verbose.diff?.[0]?.maxRows).toBe(VERBOSE_CHANGE_ROWS)
   })
 

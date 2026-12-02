@@ -16,7 +16,7 @@ import { argumentDetail } from '@ephemeral-ai/mayfly-host/conversation'
 import type { MayflyTranslate } from '../frontend/locale.ts'
 import { isCancelled, type CommandCallModel, type ProcessActivity, type ReadCallModel, type SearchCallModel, type ToolInterruption, type TranscriptEntryModel, type TranscriptPatchFileModel } from '../frontend/models.ts'
 import type { StreamRow } from '../components/transcript-view.ts'
-import type { ToolBodyRow, ToolDiffHunk, ToolLineState, ToolPatchFile, ToolStat } from '../components/tool-line.ts'
+import type { ToolBodyRow, ToolCommandFacts, ToolDiffHunk, ToolLineState, ToolOutputFacts, ToolPatchFile, ToolStat } from '../components/tool-line.ts'
 import { compactElapsedMs } from './agent-presentation.ts'
 import { WRITE_HEAD_LINES } from './conversation-model.ts'
 import { elapsedText, toolActivity } from './process-activity.ts'
@@ -36,8 +36,26 @@ export const OPEN_BODY_ROWS = 40
 /** Rows of a file change's body at the Standard tier, settled or being generated. */
 export const STANDARD_DIFF_ROWS = 6
 
-/** Rows of input a running call shows at the Standard tier: a command's lines after the first. */
-export const STANDARD_INPUT_ROWS = 3
+/** Rows of input a running call shows at the Standard tier: a command's lines or code run input. */
+export const STANDARD_INPUT_ROWS = 4
+
+/** Maximum characters of a single-line Bash command shown inline inside `Bash(...)`. */
+export const SHORT_COMMAND_MAX_CHARS = 40
+
+/** Command lines shown for a collapsed long/multi-line Bash call at the Standard tier. */
+export const STANDARD_COMMAND_LINES = 2
+
+/** Output tail lines shown for a settled OK Bash call at the Standard tier. */
+export const STANDARD_COMMAND_OK_ROWS = 3
+
+/** Output tail lines shown for a settled failed Bash call at the Standard tier (and failed items in a group). */
+export const STANDARD_COMMAND_ERROR_ROWS = 5
+
+/** Output tail lines shown for a Bash call opened by turn-level Ctrl+O. */
+export const TURN_OPEN_COMMAND_ROWS = 150
+
+/** Maximum output lines rendered for a single Bash call opened by Enter. */
+export const FULL_COMMAND_OUTPUT_ROWS = 2000
 
 /** Lines of a file change's input the facts keep while it is generated: the same bound a settled change keeps. */
 const LIVE_CHANGE_LINES = 60
@@ -48,14 +66,34 @@ export const VERBOSE_CHANGE_ROWS = 12
 /** Characters of a salient argument kept on a row. */
 const TARGET_MAX_CHARS = 80
 
-/** Characters of a command kept on its line, the same bound the model keeps. */
+/** Characters of a command kept on its line when no description leads it. */
 const COMMAND_MAX_CHARS = 120
+
+/** Characters of a command description kept on its header line. */
+const DESCRIPTION_MAX_CHARS = 160
 
 /** Characters of the failure reason kept on a line. */
 const REASON_MAX_CHARS = 80
 
-/** Characters of one body row kept in the facts: the row clips to the width it is given. */
+/** Characters of one non-command body row kept in the facts: the row clips to the width it is given. */
 const BODY_ROW_MAX_CHARS = 200
+
+/** How much of a tool block the reader opened: closed (tier default), turn-level Ctrl+O, or single-call Enter. */
+export type CallExpansion = 'closed' | 'turn' | 'full'
+
+/** Normalized Bash command and output facts shared by lone calls and command groups. */
+export interface CommandFacts {
+  /** Complete sanitized command text (trailing newlines stripped). */
+  readonly full: string
+  /** Non-empty logical lines for line-budget previews. */
+  readonly lines: readonly string[]
+  /** Whether the command is a single non-empty line within {@link SHORT_COMMAND_MAX_CHARS}. */
+  readonly short: boolean
+  /** Working directory override relative to the session directory, when it differs. */
+  readonly cwd?: string
+  /** Complete sanitized output text, absent when empty or `(no output)`. */
+  readonly output?: string
+}
 
 /** The body of a call: its rows, and how many rows the output has in all. */
 interface Body {
@@ -91,8 +129,16 @@ export interface Call {
   /** The MCP server the tool is on, which a line names before the tool and a run of its calls names as its head. */
   readonly server?: string
   readonly target?: string
-  /** What a line of a standard block calls it: the target, or the name and target of a tool the head does not name. */
+  /** First-class description of what the call is for, shown in the header across all phases. */
+  readonly description?: string
+  /** What a line of a standard block calls it: the description or target, or the name and target of a tool the head does not name. */
   readonly label: string
+  /** Tone of `label` in a standard group item; defaults to `accent`. */
+  readonly labelTone?: 'default' | 'accent' | 'muted'
+  /** Secondary short command shown after `·` beside a description label in a standard group item. */
+  readonly labelDetail?: string
+  /** Compact-tier single-line target fallback for a long/multi-line command without a description. */
+  readonly compactTarget?: string
   readonly outcome: readonly (string | undefined)[]
   readonly startedAt: number
   readonly endedAt?: number
@@ -101,16 +147,16 @@ export interface Call {
   /** Matches a search found, for the sum a standard block reports. */
   readonly matches?: number
   readonly body: () => Body
-  /** What else the model said about the call, the muted row a block starts with: a command's purpose and directory, a search's filter. */
+  /** What else the model said about the call, the muted row a block starts with: a command's directory, a search's filter. */
   readonly args?: string
   /** A block's body when it comes in parts: a code run's code and what it printed. */
   readonly sections?: () => readonly CallSection[]
   /** A patch's files. */
   readonly patch?: readonly TranscriptPatchFileModel[]
-  /** What the call was given, for the time it runs: the lines of a command that spans several. */
+  /** What the call was given, for the time it runs (non-command tools such as `run_code`). */
   readonly input: () => Body
-  /** Whether the input's rows are the call's target in full, so a running line at the tiers that draw them names only the tool. */
-  readonly inputIsTarget?: boolean
+  /** Normalized Bash command and output facts, when the call is a shell command. */
+  readonly command?: CommandFacts
   /** A file change: its kind and diffstat, and the diff or code its body draws (while it is generated, too). */
   readonly file?: { readonly stat: ToolStat, readonly statInLine: boolean, readonly content: () => ChangeBody }
   /** A plan that was under review, once the user has decided it: its Markdown, which Ctrl+O opens again. */
@@ -195,6 +241,7 @@ export function flightName(name: string): string {
 }
 
 const NO_ROWS: Body = { rows: [], total: 0 }
+const noRows = (): Body => NO_ROWS
 
 function phaseOf(state: ToolLineState, preparing: boolean): CallPhase {
   if (state !== 'pending') return 'settled'
@@ -288,7 +335,7 @@ function readCall(groupId: string, call: ReadCallModel, t: MayflyTranslate, cwd:
     startedAt: call.startedAt,
     ...(call.endedAt === undefined ? {} : { endedAt: call.endedAt }),
     ...(shown === undefined ? {} : { lines: shown }),
-    input: () => NO_ROWS,
+    input: noRows,
     body: () => {
       const preview = call.previewLines ?? []
       return { rows: numberedRows(preview), total: shown ?? preview.length }
@@ -341,43 +388,126 @@ function searchCall(groupId: string, call: SearchCallModel, t: MayflyTranslate, 
   }
 }
 
-/** The row a command's block starts with: what it is for, and where it ran when the call said. */
-function commandArgs(description: string | undefined, cwd: string | undefined, t: MayflyTranslate): { readonly args?: string } {
-  const parts = [...description === undefined || description === '' ? [] : [`# ${flat(description, TARGET_MAX_CHARS)!}`], ...cwd === undefined ? [] : [t('cwd {path}', { path: cwd })]]
-  return parts.length === 0 ? {} : { args: parts.join(' · ') }
+/** Maximum characters kept per preview line when a Bash command block is collapsed or running. */
+const COMMAND_PREVIEW_CHARS_PER_LINE = 90
+
+function clipPreview(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1).trimEnd()}…`
 }
 
-/** A command's lines as a running block shows them: the first behind a prompt. */
-function promptRows(rows: readonly ToolBodyRow[]): readonly ToolBodyRow[] {
-  return rows.map((row, index) => ({ ...row, lead: index === 0 ? '$' : ' ' }))
+function cleanCommand(raw: string | undefined): { readonly full: string, readonly lines: readonly string[], readonly short: boolean } | undefined {
+  if (raw === undefined) return undefined
+  const normalized = sanitizePluginText(raw.replace(/\r\n?/gu, '\n'))
+  if (normalized.trim() === '') return undefined
+  const rawLines = normalized.split('\n').map(line => line.replace(/\t/gu, '  ').trimEnd())
+  while (rawLines.length > 0 && rawLines[0]!.trim() === '') rawLines.shift()
+  while (rawLines.length > 0 && rawLines.at(-1)!.trim() === '') rawLines.pop()
+  const lines = rawLines.filter(line => line.trim() !== '')
+  return { full: rawLines.join('\n'), lines, short: rawLines.length === 1 && rawLines[0]!.trim().length <= SHORT_COMMAND_MAX_CHARS }
+}
+
+/** Sanitized Bash output with leading and trailing blank lines stripped, or `undefined` for blank / `(no output)`. */
+function cleanCommandOutput(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const normalized = sanitizePluginText(raw.replace(/\r\n?/gu, '\n'))
+  const trimmed = normalized.trim()
+  if (trimmed === '' || trimmed === '(no output)') return undefined
+  const lines = normalized.split('\n').map(line => line.replace(/\t/gu, '  ').trimEnd())
+  while (lines.length > 0 && lines[0]!.trim() === '') lines.shift()
+  while (lines.length > 0 && lines.at(-1)!.trim() === '') lines.pop()
+  return lines.join('\n')
+}
+
+/** Shared header, group-item label, and command/output facts for one Bash call. */
+function commandCallFields(
+  rawCommand: string | undefined,
+  rawDescription: string | undefined,
+  rawCwd: string | undefined,
+  rawOutput: string | undefined,
+  name: string,
+  sessionCwd: string | undefined,
+  t: MayflyTranslate,
+): Pick<Call, 'target' | 'description' | 'label' | 'labelTone' | 'labelDetail' | 'compactTarget' | 'args' | 'command'> {
+  const cmd = cleanCommand(rawCommand)
+  const description = rawDescription === undefined ? undefined : flat(rawDescription, DESCRIPTION_MAX_CHARS)
+  const shownCwd = rawCwd !== undefined && rawCwd.trim() !== '' && rawCwd !== sessionCwd ? underCwd(rawCwd, sessionCwd) : undefined
+  const output = cleanCommandOutput(rawOutput)
+  const firstLine = cmd === undefined ? undefined : ellipsize(`${cmd.lines[0]!}${cmd.lines.length > 1 ? ' …' : ''}`, COMMAND_MAX_CHARS)
+  const shortText = cmd?.short === true ? cmd.full.trim() : undefined
+  const label = description ?? firstLine ?? name
+  return {
+    ...(shortText === undefined ? {} : { target: shortText }),
+    ...(description === undefined ? {} : { description }),
+    label,
+    ...(description === undefined ? {} : { labelTone: 'default' as const }),
+    ...(description !== undefined && shortText !== undefined ? { labelDetail: shortText } : {}),
+    ...(shortText === undefined && description === undefined && firstLine !== undefined ? { compactTarget: firstLine } : {}),
+    ...(shownCwd === undefined ? {} : { args: t('cwd {path}', { path: shownCwd }) }),
+    ...(cmd === undefined && output === undefined ? {} : {
+      command: {
+        full: cmd?.full ?? '',
+        lines: cmd?.lines ?? [],
+        short: cmd?.short ?? true,
+        ...(shownCwd === undefined ? {} : { cwd: shownCwd }),
+        ...(output === undefined ? {} : { output }),
+      },
+    }),
+  }
+}
+
+/** A long/multi-line Bash command as a syntax-highlighted block behind `$ `, capped when collapsed or running. */
+function commandBlockLayout(cmd: CommandFacts, maxLines: number | undefined, t: MayflyTranslate): ToolCommandFacts | undefined {
+  if (cmd.short) return undefined
+  if (maxLines === undefined) return { text: cmd.full }
+  const maxChars = maxLines * COMMAND_PREVIEW_CHARS_PER_LINE
+  if (cmd.lines.length > maxLines) {
+    return {
+      text: clipPreview(cmd.lines.slice(0, maxLines).join('\n'), maxChars),
+      more: `${t('… +{count} more', { count: cmd.lines.length - maxLines })}${t(' · Ctrl+O')}`,
+    }
+  }
+  if (cmd.full.length > maxChars) {
+    return {
+      text: clipPreview(cmd.full, maxChars),
+      more: t('Ctrl+O to expand'),
+    }
+  }
+  return { text: cmd.full }
+}
+
+/** A settled Bash call's output tail as a virtualized wrapping text block behind `⎿ `. */
+function commandOutputLayout(cmd: CommandFacts, cap: number, expansion: CallExpansion, t: MayflyTranslate): ToolOutputFacts | undefined {
+  if (cmd.output === undefined || cap <= 0) return undefined
+  const lines = cmd.output.split('\n')
+  const shown = lines.slice(-cap)
+  const left = lines.length - shown.length
+  if (left <= 0) return { text: shown.join('\n') }
+  const suffix = expansion === 'closed' ? t(' · Ctrl+O') : expansion === 'turn' ? t(' · Enter for full output') : t(' · Ctrl+G')
+  return {
+    text: shown.join('\n'),
+    moreBefore: `${t('… +{count} earlier', { count: left })}${suffix}`,
+  }
 }
 
 function commandCall(groupId: string, call: CommandCallModel, t: MayflyTranslate, cwd: string | undefined): Call {
   const state = stateOf(call.state, call.interruption)
+  const name = nameOf(call.name)
   const why = interruptionText(call.interruption, t) ?? (state === 'error' ? exitText(call.exitCode, call.signal, t) ?? reason(call.error, cwd) : undefined)
+  const output = state === 'pending' || call.interruption !== undefined ? undefined : call.output
   return {
     id: `${groupId}:${call.callId}`,
     callId: call.callId,
     activity: call.activity,
     state,
     phase: phaseOf(state, false),
-    name: nameOf(call.name),
-    target: call.command,
-    label: call.command,
+    name,
+    ...commandCallFields(call.command, call.description, call.cwd, output, name, cwd, t),
     ...(call.interruption === undefined ? {} : { interruption: call.interruption }),
     outcome: [why, took(call.startedAt, call.endedAt)],
     startedAt: call.startedAt,
     ...(call.endedAt === undefined ? {} : { endedAt: call.endedAt }),
-    ...commandArgs(call.description, call.cwd, t),
-    input: () => {
-      const lines = call.commandLines ?? []
-      return { rows: promptRows(lines.map(line => bodyRow(line))), total: lines.length }
-    },
-    ...(call.commandLines === undefined ? {} : { inputIsTarget: true }),
-    body: () => {
-      const rows = (call.previewLines ?? []).map(line => bodyRow(line))
-      return { rows, total: rows.length, tail: true }
-    },
+    input: noRows,
+    body: noRows,
   }
 }
 
@@ -619,18 +749,18 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const text = entry.result?.text ?? ''
   const mcp = entry.activity === 'mcp' ? { ...mcpNameOf(entry.name), ...mcpArguments(entry.arguments) } : undefined
   const images = entry.images ?? []
-  // A call whose arguments still stream names the target as far as they have gone.
-  const fields = entry.preparing === undefined ? undefined : partialStrings(entry.arguments).fields
+  // A call whose arguments still stream names the target as far as they have gone; commands also read description/command fallback.
+  const fields = entry.preparing !== undefined || entry.activity === 'commands' ? partialStrings(entry.arguments).fields : undefined
   // A command in the background has no terminal: it starts, and a job has it from then on.
   const background = entry.activity === 'commands' && entry.terminal === undefined && entry.execute !== undefined
-  const command = entry.terminal?.command ?? (entry.activity === 'commands' ? fields?.['command'] ?? entry.execute?.input : undefined)
+  const rawCommand = entry.terminal?.command ?? (entry.activity === 'commands' ? entry.execute?.input ?? fields?.['command'] : undefined)
+  const rawDescription = entry.activity === 'commands' ? entry.terminal?.description ?? entry.execute?.note ?? fields?.['description'] : undefined
+  const isShellCommand = entry.terminal !== undefined || background || (entry.activity === 'commands' && (rawCommand !== undefined || rawDescription !== undefined))
   // `run_code` is the executor's own transport and no registered tool: it has no presenter, only its arguments.
   const code = entry.activity === 'code' ? partialStrings(entry.arguments).fields['code'] : undefined
-  const salient = ownedTarget(entry) ?? ellipsize(sanitizePluginText(fields === undefined ? entry.detail : argumentDetail(fields)), TARGET_MAX_CHARS)
-  const further = command === undefined ? NO_ROWS : allLines(command)
-  // The arguments the model gave: a command, a query, an address, else the salient one (not the tool's own name).
+  const salient = ownedTarget(entry) ?? ellipsize(sanitizePluginText(entry.preparing === undefined ? entry.detail : argumentDetail(fields!)), TARGET_MAX_CHARS)
+  // The arguments the model gave: a query, an address, else the salient one (not the tool's own name).
   const target = mcp !== undefined ? mcp.target
-    : command !== undefined ? ellipsize(`${linesOf(command).find(line => line.trim() !== '') ?? command}${further.total > 1 ? ' …' : ''}`, COMMAND_MAX_CHARS)
     : web?.kind === 'fetch' ? web.url
     : entry.activity === 'webSearch' && salient !== '' ? `"${salient}"`
     : salient === '' || salient === entry.name ? undefined : salient
@@ -666,6 +796,27 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
       body: () => ({ rows: answered.rows, total: answered.rows.length }),
     }
   }
+  if (isShellCommand) {
+    const rawOutput = state === 'pending' || interruption !== undefined || (background && state !== 'error')
+      ? undefined
+      : entry.terminal?.output ?? (entry.result === undefined ? undefined : entry.result.text)
+    const rawCwd = entry.terminal?.cwd ?? fields?.['workdir']
+    return {
+      id: entry.id,
+      callId: entry.callId,
+      activity: entry.activity,
+      state,
+      ...(interruption === undefined ? {} : { interruption }),
+      phase: phaseOf(state, entry.preparing !== undefined),
+      name,
+      ...commandCallFields(rawCommand, rawDescription, rawCwd, rawOutput, name, cwd, t),
+      outcome,
+      startedAt: entry.startedAt,
+      ...(entry.result === undefined ? {} : { endedAt: entry.result.endedAt }),
+      input: noRows,
+      body: noRows,
+    }
+  }
   if (plan) outcome.splice(0, outcome.length, planSteps(planText, t), sentBack ? `"${flat(revision, REASON_MAX_CHARS)!}"` : undefined)
   return {
     id: entry.id,
@@ -681,27 +832,20 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     outcome,
     startedAt: entry.startedAt,
     ...(entry.result === undefined ? {} : { endedAt: entry.result.endedAt }),
-    // A command on one line is its line; the rows under a call are the lines the line cannot carry.
     ...(planText === undefined || planText.trim() === '' ? {} : { plan: sanitizePluginText(planText) }),
-    ...(entry.activity === 'commands' ? commandArgs(entry.terminal?.description ?? entry.execute?.note, entry.terminal?.cwd, t) : {}),
     ...(mcp?.args === undefined ? {} : { args: mcp.args }),
     ...(code === undefined || state === 'pending' ? {} : { sections: (): readonly CallSection[] => codeSections(code, text) }),
-    input: () => code !== undefined ? allLines(code) : further.total > 1 ? { rows: promptRows(further.rows), total: further.total } : NO_ROWS,
-    ...(further.total > 1 ? { inputIsTarget: true } : {}),
+    input: () => code !== undefined ? allLines(code) : NO_ROWS,
     body: () => {
       // A decided plan reads as the plan itself (its Markdown), not the tool's one-line answer.
       if (plan) return NO_ROWS
       // A view owns what such a call started; only why it failed is the stream's to say.
       if (kindOf(entry.activity).owner !== undefined && state !== 'error') return NO_ROWS
-      // A loaded skill's text is the model's, and a background command's output is its job's.
-      if ((entry.activity === 'skill' || background) && state !== 'error') return NO_ROWS
+      // A loaded skill's text is the model's.
+      if (entry.activity === 'skill' && state !== 'error') return NO_ROWS
       if (mcp !== undefined) return state === 'ok' ? mcpBody(images, text) : mcpFailure(text)
       if (web?.kind === 'search') {
         return { rows: web.sources.map(source => bodyRow(source.title === undefined ? source.url : `${source.title} · ${source.url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '')}`)), total: web.sources.length }
-      }
-      if (entry.terminal !== undefined) {
-        const lines = (entry.terminal.output ?? text).replace(/\n+$/, '').split('\n').filter(line => line.trim() !== '')
-        return { rows: lines.slice(-OPEN_BODY_ROWS).map(line => bodyRow(line)), total: lines.length, tail: true }
       }
       return headOf(text, OPEN_BODY_ROWS)
     },
@@ -815,11 +959,8 @@ function awaiting(call: Call, request: CallRequest, entry: TranscriptEntryModel,
     const plan = fields['plan']
     if (plan !== undefined && plan.trim() !== '') markdown = sanitizePluginText(plan)
   } else if (call.activity === 'commands') {
-    // The line carries a command on one line; a command on several is the bare tool name over its lines.
-    const lines = call.input().rows.map(row => row.text)
-    lines.slice(0, OPEN_BODY_ROWS).forEach((line, index) => rows.push(bodyRow(line, index === 0 ? '$' : ' ')))
-    if (lines.length > OPEN_BODY_ROWS) rows.push(bodyRow(t('… +{count} more', { count: lines.length - OPEN_BODY_ROWS }), undefined, 'muted'))
-    if (deletesFiles(lines.length > 0 ? lines.join('\n') : call.target ?? '')) rows.push(bodyRow(t('⚠ deletes files'), undefined, 'warning'))
+    // Check the complete, untruncated command for destructive operations; long/multi-line commands render full via `command`.
+    if (deletesFiles(call.command?.full ?? call.target ?? '')) rows.push(bodyRow(t('⚠ deletes files'), undefined, 'warning'))
   }
   // The line of a call to an MCP tool counts what it left out, and the user decides on all of it.
   if (call.activity === 'mcp' && call.args !== undefined) rows.push(bodyRow(call.args, undefined, 'muted'))
@@ -941,23 +1082,56 @@ function changeLayout(call: Call, cap: number, open: boolean, t: MayflyTranslate
 /**
  * One call as a block: its line and the first rows of its body. A call in flight shows its input under the line instead.
  * @param call - the call.
- * @param open - whether Ctrl+O opened the turn, which shows every row the facts carry.
+ * @param expansion - disclosure depth: `'closed'` (tier default), `'turn'` (Ctrl+O), or `'full'` (Enter on this call).
  * @param t - translator for the transcript namespace.
- * @param tier - `standard` for a call the standard tier draws alone: a file change is open at 6 rows, any other call has no body;
- *   `compact` for a call in flight at the compact level: its line alone.
+ * @param tier - `standard` for a call the standard tier draws alone: a file change is open at 6 rows, a Bash call shows
+ *   its command/output preview, any other call has no body; `compact` for a call in flight at the compact level: its line alone.
  * @param cwd - the Session's directory, which a patch's paths are shown against.
  * @returns the block's row.
  */
-export function verboseRow(call: Call, open: boolean, t: MayflyTranslate, tier: 'verbose' | 'standard' | 'compact' = 'verbose', cwd?: string): StreamRow {
+export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTranslate, tier: 'verbose' | 'standard' | 'compact' = 'verbose', cwd?: string): StreamRow {
+  const open = expansion !== 'closed'
   const running = call.state === 'pending'
   // A request open on the user shows all it asks about, whatever the tier: the user decides on what they see.
   const asking = call.state === 'waiting'
+  // A call the Harness cut short has no output, only the reason its line gives; and a failed read or search has only its reason, which the line already gives.
+  const quiet = call.interruption !== undefined || (call.state === 'error' && (call.activity === 'read' || call.activity === 'readImage' || call.activity === 'search'))
+  const cmd = call.command
+  if (cmd !== undefined) {
+    const compactLine = tier === 'compact' && !asking && !open
+    const command = compactLine ? undefined
+      : asking || open ? commandBlockLayout(cmd, undefined, t)
+      : running ? commandBlockLayout(cmd, tier === 'standard' ? STANDARD_INPUT_ROWS : VERBOSE_BODY_ROWS, t)
+      : commandBlockLayout(cmd, tier === 'standard' ? STANDARD_COMMAND_LINES : VERBOSE_BODY_ROWS, t)
+    const outputCap = running || asking || quiet || compactLine ? 0
+      : expansion === 'full' ? FULL_COMMAND_OUTPUT_ROWS
+      : expansion === 'turn' ? TURN_OPEN_COMMAND_ROWS
+      : tier === 'verbose' ? VERBOSE_BODY_ROWS
+      : call.state === 'error' ? STANDARD_COMMAND_ERROR_ROWS
+      : STANDARD_COMMAND_OK_ROWS
+    const output = commandOutputLayout(cmd, outputCap, expansion, t)
+    const args = asking || open || (tier === 'verbose' && !running && !quiet) ? call.args : undefined
+    const target = call.target ?? (compactLine ? call.compactTarget : undefined)
+    const outcome = outcomeText(call)
+    const rows = asking ? call.waiting!.rows : []
+    return {
+      kind: 'tool',
+      id: call.id,
+      state: call.state,
+      name: sanitizePluginText(call.name),
+      ...(target === undefined || target === '' ? {} : { target: sanitizePluginText(target) }),
+      ...(call.description === undefined ? {} : { description: sanitizePluginText(call.description) }),
+      ...(outcome === undefined ? {} : { outcome }),
+      ...(args === undefined ? {} : { args: sanitizePluginText(args) }),
+      ...(command === undefined ? {} : { command }),
+      ...(output === undefined ? {} : { output }),
+      ...(rows.length === 0 ? {} : { body: rows }),
+    }
+  }
   const cap = asking ? OPEN_BODY_ROWS
     : running
       ? tier === 'compact' ? 0 : tier === 'standard' ? STANDARD_INPUT_ROWS : open ? OPEN_BODY_ROWS : VERBOSE_BODY_ROWS
       : open ? OPEN_BODY_ROWS : VERBOSE_BODY_ROWS
-  // A call the Harness cut short has no output, only the reason its line gives; and a failed read or search has only its reason, which the line already gives.
-  const quiet = call.interruption !== undefined || (call.state === 'error' && (call.activity === 'read' || call.activity === 'readImage' || call.activity === 'search'))
   const hint = open ? '' : t(' · Ctrl+O')
   const sections = tier === 'verbose' && !running && !asking && !quiet ? call.sections?.() : undefined
   const body: Body = sections !== undefined ? sectionRows(sections, cap, open, hint, t) : asking ? { rows: call.waiting!.rows, total: call.waiting!.rows.length } : quiet ? NO_ROWS : running ? call.input() : tier === 'verbose' ? call.body() : NO_ROWS
@@ -980,8 +1154,8 @@ export function verboseRow(call: Call, open: boolean, t: MayflyTranslate, tier: 
     state: call.state,
     name: sanitizePluginText(call.name),
     ...(call.server === undefined ? {} : { server: sanitizePluginText(call.server) }),
-    // A running command that spans several lines shows them under the bare tool name; the target comes back with the result.
-    ...(call.target === undefined || call.target === '' || ((running || asking) && call.inputIsTarget === true && rows.length > 0) ? {} : { target: sanitizePluginText(call.target) }),
+    ...(call.target === undefined || call.target === '' ? {} : { target: sanitizePluginText(call.target) }),
+    ...(call.description === undefined ? {} : { description: sanitizePluginText(call.description) }),
     ...(outcome === undefined ? {} : { outcome }),
     ...((call.file?.statInLine === true && call.state === 'ok') || (asking && call.file !== undefined) ? { stat: call.file!.stat } : {}),
     ...(args === undefined ? {} : { args: sanitizePluginText(args) }),
@@ -1020,7 +1194,7 @@ const NONE_OPENED: ReadonlySet<string> = new Set()
 
 export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: number, opened: ReadonlySet<string> = NONE_OPENED, cwd?: string): StreamRow {
   const first = calls[0]!
-  if (calls.length === 1) return opened.has(first.id) ? verboseRow(first, true, t, 'verbose', cwd) : verboseRow(first, false, t, 'standard', cwd)
+  if (calls.length === 1) return opened.has(first.id) ? verboseRow(first, 'full', t, 'verbose', cwd) : verboseRow(first, 'closed', t, 'standard', cwd)
   const running = calls.some(call => call.state === 'pending')
   const lines = !running && calls.every(call => call.lines !== undefined || call.state !== 'ok') ? calls.reduce((sum, call) => sum + (call.lines ?? 0), 0) : undefined
   const matches = !running && calls.every(call => call.matches !== undefined || call.state !== 'ok') ? calls.reduce((sum, call) => sum + (call.matches ?? 0), 0) : undefined
@@ -1050,14 +1224,29 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
     items: fanOut ? [] : calls.map((call) => {
       const outcome = outcomeText(call)
       // An opened call shows what its Verbose block would, in place under its line: the block around it stays a run.
-      const open = opened.has(call.id) ? verboseRow(call, true, t, 'verbose') : undefined
-      const body = open?.kind === 'tool' ? [...open.args === undefined ? [] : [{ text: open.args, tone: 'muted' as const }], ...open.body ?? []] : undefined
-      const more = open?.kind === 'tool' ? open.more : undefined
+      const open = opened.has(call.id) ? verboseRow(call, 'full', t, 'verbose', cwd) : undefined
+      let body: readonly ToolBodyRow[] | undefined
+      let command: ToolCommandFacts | undefined
+      let output: ToolOutputFacts | undefined
+      let more: string | undefined
+      if (open?.kind === 'tool') {
+        body = [...open.args === undefined ? [] : [{ text: open.args, tone: 'muted' as const }], ...open.body ?? []]
+        command = open.command
+        output = open.output
+        more = open.more
+      } else if (call.command !== undefined) {
+        if (call.state === 'pending') command = commandBlockLayout(call.command, STANDARD_INPUT_ROWS, t)
+        else if (call.state === 'error' && call.interruption === undefined) output = commandOutputLayout(call.command, STANDARD_COMMAND_ERROR_ROWS, 'closed', t)
+      }
       return {
         state: call.state,
         label: sanitizePluginText(call.label),
+        ...(call.labelTone === undefined ? {} : { labelTone: call.labelTone }),
+        ...(call.labelDetail === undefined ? {} : { detail: sanitizePluginText(call.labelDetail) }),
         ...(outcome === undefined ? {} : { outcome }),
         ...(body === undefined || body.length === 0 ? {} : { body }),
+        ...(command === undefined ? {} : { command }),
+        ...(output === undefined ? {} : { output }),
         ...(more === undefined ? {} : { more }),
       }
     }),

@@ -471,11 +471,11 @@ describe('official conversation model mapping', () => {
     const group = model.entries[2] as unknown as { kind: string; id: string; commands: Array<Record<string, unknown>> }
     expect(group).toMatchObject({ kind: 'transcript-command-group', id: 'command-group:b2', seq: 3, turn: 1, step: 1 })
     expect(group.commands).toHaveLength(5)
-    expect(group.commands[0]).toMatchObject({ callId: 'c-b2', command: 'git status', state: 'ok', exitCode: 0, previewLines: ['clean'], activity: 'commands', detail: 'git status' })
+    expect(group.commands[0]).toMatchObject({ callId: 'c-b2', command: 'git status', state: 'ok', exitCode: 0, output: 'clean', activity: 'commands', detail: 'git status' })
     expect(group.commands[1]).toMatchObject({ callId: 'c-b3', command: 'pnpm build', state: 'error', exitCode: 1, error: 'error TS2304' })
     expect(group.commands[2]).toMatchObject({ callId: 'c-b4', command: 'pnpm lint', state: 'pending' })
-    // A non-zero exit without a tool error is still a failed command; output keeps its spacing.
-    expect(group.commands[3]).toMatchObject({ callId: 'c-b5', state: 'error', exitCode: 1, error: 'exit 1 · Tests 1 failed', previewLines: [' FAIL  login', '   Tests  1 failed'] })
+    // A non-zero exit without a tool error is still a failed command; full output keeps its spacing.
+    expect(group.commands[3]).toMatchObject({ callId: 'c-b5', state: 'error', exitCode: 1, error: 'exit 1 · Tests 1 failed', output: ' FAIL  login\n   Tests  1 failed   \n' })
     expect(group.commands[4]).toMatchObject({ callId: 'c-b6', state: 'error', signal: 'SIGTERM', error: 'signal SIGTERM' })
     expect(Object.isFrozen(group)).toBe(true)
 
@@ -484,8 +484,8 @@ describe('official conversation model mapping', () => {
       bash('b2', 'c-b2', 2, 'true', commandResult('\n  \n', { exitCode: 0 })),
     ]), commandSource())
     const longGroup = long.entries[0] as unknown as { commands: Array<Record<string, unknown>> }
-    expect((longGroup.commands[0]!['previewLines'] as string[])[0]).toBe(`${'y'.repeat(159)}…`)
-    expect(longGroup.commands[1]!['previewLines']).toBeUndefined()
+    expect(longGroup.commands[0]!['output']).toBe('y'.repeat(200))
+    expect(longGroup.commands[1]!['output']).toBeUndefined()
   })
 
   it('keeps a lone command a plain tool card and splits runs on families and turns', () => {
@@ -590,7 +590,7 @@ describe('official conversation model mapping', () => {
       expect.objectContaining({ command: 'ls -la' }),
       expect.objectContaining({ command: 'bash', signal: 'SIGTERM' }),
       expect.objectContaining({ command: 'nope', state: 'error', error: 'command failed' }),
-      expect.objectContaining({ command: 'raw', previewLines: ['text body'] }),
+      expect.objectContaining({ command: 'raw', output: 'text body' }),
     ])
   })
 })
@@ -672,20 +672,25 @@ function fileTool(name: 'edit' | 'write', overrides: Partial<ConversationToolEnt
 const lines = (prefix: string, count: number): string => Array.from({ length: count }, (_, index) => `${prefix}${String(index + 1)}`).join('\n')
 
 describe('how a command call maps its input', () => {
-  it('keeps the first line of a multi-line command, drops its blank lines, truncates long lines, and caps the input lines', () => {
+  it('preserves the complete multi-line command, full output, and argument description/workdir fallbacks', () => {
     const script = ['echo first', '', '   ', `echo ${'z'.repeat(200)}`, ...Array.from({ length: 50 }, (_, index) => `step ${String(index)}`)].join('\n')
+    const bigOut = lines('out ', 200)
     const model = conversationTranscriptModel(projection([
-      bash('b1', 'c-b1', 1, script, commandResult('ok', { exitCode: 0 })),
+      { ...bash('b1', 'c-b1', 1, script, commandResult(bigOut, { exitCode: 0 })), arguments: JSON.stringify({ command: script, description: 'Run script', workdir: 'packages/ui' }) },
       bash('b2', 'c-b2', 2, 'true', commandResult('ok', { exitCode: 0 })),
     ]), commandSource())
-    const group = model.entries[0] as unknown as { commands: { command: string, commandLines?: string[] }[] }
-    expect(group.commands[0]!.command).toBe('echo first …')
-    const shown = group.commands[0]!.commandLines!
-    expect(shown).toHaveLength(40)
-    expect(shown.slice(0, 2)).toEqual(['echo first', `${`echo ${'z'.repeat(200)}`.slice(0, 159)}…`])
-    expect(shown[2]).toBe('step 0')
-    // A one-line command carries no input lines.
-    expect(group.commands[1]).not.toHaveProperty('commandLines')
+    const group = model.entries[0] as unknown as { commands: { command: string, description?: string, cwd?: string, output?: string }[] }
+    expect(group.commands[0]!.command).toBe(script)
+    expect(group.commands[0]!.description).toBe('Run script')
+    expect(group.commands[0]!.cwd).toBe('packages/ui')
+    expect(group.commands[0]!.output).toBe(bigOut)
+    expect(group.commands[1]!.command).toBe('true')
+    expect(group.commands[1]).not.toHaveProperty('description')
+    // Lone terminal calls also fall back to argument description and workdir when the presenter omits them.
+    const lone = conversationTranscriptModel(projection([
+      { ...bash('b3', 'c-b3', 3, 'ls', commandResult('a', { exitCode: 0 })), arguments: JSON.stringify({ command: 'ls', description: 'List files', workdir: 'src' }) },
+    ]), commandSource()).entries[0] as unknown as { terminal: { description?: string, cwd?: string } }
+    expect(lone.terminal).toMatchObject({ description: 'List files', cwd: 'src' })
   })
 })
 

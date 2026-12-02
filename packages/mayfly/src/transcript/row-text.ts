@@ -46,6 +46,10 @@ function changeText(entry: ToolEntry): string | undefined {
   return diffText(change.path, change.path, change)
 }
 
+function commandHeading(description: string | undefined): string | undefined {
+  return description === undefined || description.trim() === '' ? undefined : `# ${description.trim()}`
+}
+
 function toolText(entry: ToolEntry): string {
   const head = entry.detail === '' ? entry.name : `${entry.name}(${entry.detail})`
   const fields = partialStrings(entry.arguments).fields
@@ -57,7 +61,15 @@ function toolText(entry: ToolEntry): string {
   if (plan !== undefined) return plan
   const diff = changeText(entry)
   if (diff !== undefined) return diff
-  if (entry.terminal !== undefined) return join([`$ ${entry.terminal.command}`, output])
+  if (entry.terminal !== undefined) {
+    return join([commandHeading(entry.terminal.description ?? fields['description']), `$ ${entry.terminal.command}`, output])
+  }
+  if (entry.activity === 'commands' && entry.execute !== undefined) {
+    return join([commandHeading(entry.execute.note ?? fields['description']), `$ ${entry.execute.input}`, output])
+  }
+  if (entry.activity === 'commands' && (fields['command'] !== undefined || fields['description'] !== undefined)) {
+    return join([commandHeading(fields['description']), fields['command'] === undefined ? undefined : `$ ${fields['command']}`, output])
+  }
   return join([head, entry.name === 'run_code' ? fields['code'] : entry.activity === 'mcp' ? entry.arguments : undefined, web, output])
 }
 
@@ -75,7 +87,8 @@ function searchText(search: SearchCallModel): string {
 }
 
 function commandText(command: CommandCallModel): string {
-  return join([`$ ${command.commandLines?.join('\n') ?? command.command}`, command.previewLines?.join('\n'), command.error])
+  const error = command.error !== undefined && (command.output === undefined || !command.output.includes(command.error)) ? command.error : undefined
+  return join([commandHeading(command.description), `$ ${command.command}`, command.output, error])
 }
 
 /** One call of a group entry, by the kind of group it came from. */

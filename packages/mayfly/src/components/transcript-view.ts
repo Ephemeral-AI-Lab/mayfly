@@ -12,7 +12,7 @@
 
 import { freezeWire, ui, type MayflyInlineSpan, type MayflyListHighlight, type MayflyListItem, type MayflyListNode, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { CompactionRow, type CompactionFacts } from './compaction-row.ts'
-import { ToolBody, ToolGroupHead, ToolGroupItem, ToolLine, ToolMore, ToolPatchFileRow, type ToolBlockFacts, type ToolDiffHunk, type ToolGroupFacts } from './tool-line.ts'
+import { ToolBody, ToolGroupHead, ToolGroupItem, ToolLine, ToolMore, ToolPatchFileRow, type ToolBlockFacts, type ToolCommandFacts, type ToolDiffHunk, type ToolGroupFacts, type ToolOutputFacts } from './tool-line.ts'
 
 /** A prompt shows at most this many lines; opening it (or a search hit inside it) shows the rest. */
 export const PROMPT_MAX_LINES = 4
@@ -145,11 +145,49 @@ function promptItem(id: string, text: string, open: boolean, suffix?: string): M
  */
 function asBlock(items: readonly [MayflyListItem, ...MayflyListItem[]]): readonly MayflyListItem[] {
   const [head, ...rest] = items
-  return [head, ...rest.map((item): MayflyListItem => ({ ...item, under: head.id, disabled: true }))]
+  return [head, ...rest.map((item): MayflyListItem => item.under === head.id && item.disabled === true ? item : { ...item, under: head.id, disabled: true })]
 }
 
 function rowItems(row: StreamRow): readonly MayflyListItem[] {
   return row.kind === 'tools' ? runItems(row) : asBlock(rowParts(row))
+}
+
+/** Frozen command items kept by command facts identity, so a 1 Hz tick on a running command never re-admits its code block. */
+const commandCache = new WeakMap<ToolCommandFacts, { readonly key: string, readonly items: readonly MayflyListItem[] }>()
+
+/** A Bash command block under a tool line or group item, syntax-highlighted and wrapping behind `$ `. */
+function commandItems(id: string, command: ToolCommandFacts, lead: readonly MayflyInlineSpan[], moreLead: readonly MayflyInlineSpan[], more: Partial<MayflyListItem> = {}): readonly MayflyListItem[] {
+  const key = `${id}\0${lead.map(part => part.text).join('')}\0${more.under ?? ''}`
+  const cached = commandCache.get(command)
+  if (cached !== undefined && cached.key === key) return cached.items
+  const items = freezeWire([
+    {
+      id: `${id}.command`,
+      label: '',
+      body: ui.code(command.text, { language: 'bash', label: false }),
+      bodyAlways: true,
+      bodyLead: lead,
+      ...more,
+    },
+    ...(command.more === undefined ? [] : [{ ...line(`${id}.command.more`, [...moreLead, span(command.more, 'muted')]), ...more } satisfies MayflyListItem]),
+  ])
+  commandCache.set(command, { key, items })
+  return items
+}
+
+/** Virtualized wrapping plain output under a tool line or group item behind `⎿ `. */
+function outputItems(id: string, output: ToolOutputFacts, lead: readonly MayflyInlineSpan[], contLead: readonly MayflyInlineSpan[], more: Partial<MayflyListItem> = {}): readonly MayflyListItem[] {
+  return [
+    ...(output.moreBefore === undefined ? [] : [{ ...line(`${id}.output.before`, [...lead, span(output.moreBefore, 'muted')]), ...more } satisfies MayflyListItem]),
+    {
+      id: `${id}.output`,
+      label: '',
+      body: ui.text(output.text, output.tone === undefined ? {} : { tone: output.tone }),
+      bodyAlways: true,
+      bodyLead: output.moreBefore === undefined ? lead : contLead,
+      ...more,
+    },
+  ]
 }
 
 /**
@@ -170,11 +208,15 @@ function runItems(row: Extract<StreamRow, { readonly kind: 'tools' }>): readonly
       ? { id, label: item.label, body: ui.richText(spans, { overflow: 'truncate' }), bodyAlways: true, bodyLead: [span('')], under: row.id }
       : { ...line(id, spans), under: row.id }
     const guide = span(last ? '      ' : '  │   ', 'muted')
+    const branch = span(guide.text.slice(0, 4), 'muted')
+    const sub: Partial<MayflyListItem> = { under: id, disabled: true }
     const body = (item.body ?? []).map((part, at): MayflyListItem => ({
-      ...line(`${id}.body.${String(at)}`, [guide, ...ToolBody(part).slice(1)]), under: id, disabled: true,
+      ...line(`${id}.body.${String(at)}`, [guide, ...ToolBody(part).slice(1)]), ...sub,
     }))
-    const more = item.more === undefined ? [] : [{ ...line(`${id}.more`, [guide, span(item.more, 'muted')]), under: id, disabled: true } satisfies MayflyListItem]
-    return [call, ...body, ...more]
+    const command = item.command === undefined ? [] : commandItems(id, item.command, [branch, span('$ ', 'muted')], [guide], sub)
+    const output = item.output === undefined ? [] : outputItems(id, item.output, [branch, span('⎿ ', 'muted')], [span('      ')], sub)
+    const more = item.more === undefined ? [] : [{ ...line(`${id}.more`, [guide, span(item.more, 'muted')]), ...sub } satisfies MayflyListItem]
+    return [call, ...body, ...command, ...output, ...more]
   })
   return [head, ...items]
 }
@@ -241,6 +283,8 @@ function rowParts(row: Exclude<StreamRow, { readonly kind: 'tools' }>): readonly
         ? { id: row.id, label: row.name, body: ui.richText(ToolLine(row), { overflow: 'truncate' }), bodyAlways: true, bodyLead: [span('')] } satisfies MayflyListItem
         : line(row.id, ToolLine(row)),
       ...(row.args === undefined ? [] : [line(`${row.id}.args`, ToolMore(row.args))]),
+      ...(row.command === undefined ? [] : commandItems(row.id, row.command, [span('  $ ', 'muted')], [span('    ')], { under: row.id, disabled: true })),
+      ...(row.output === undefined ? [] : outputItems(row.id, row.output, [span('  ⎿ ', 'muted')], [span('    ')])),
       ...(row.moreBefore === undefined ? [] : [line(`${row.id}.before`, ToolMore(row.moreBefore))]),
       ...(row.body ?? []).map((part, index) => line(`${row.id}.body.${String(index)}`, ToolBody(part))),
       ...(row.files ?? []).flatMap((file, index, files): MayflyListItem[] => [

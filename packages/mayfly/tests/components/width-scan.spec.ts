@@ -78,15 +78,16 @@ function streamRows(text: string): StreamRow[] {
     { kind: 'reasoning', id: 'r1', label: text, pending: true },
     { kind: 'reasoning', id: 'r2', label: text, rows: [text, `${text}\n${text}`], earlier: text, more: text },
     { kind: 'answer', id: 'a1', text: `${text}\n\n${text}` },
-    // The verbose tier: each state, with and without a target and an outcome, and the tool's body and its tail.
-    { kind: 'tool', id: 'tl1', state: 'ok', name: text, target: text, outcome: text },
-    { kind: 'tool', id: 'tl2', state: 'error', name: 'Bash', target: text, outcome: 'exit 1', body: [{ lead: '12', text, tone: 'danger' }, { lead: '⎿', text, tone: 'muted' }], moreBefore: text, more: text },
-    { kind: 'tool', id: 'tl3', state: 'cancelled', name: text },
-    { kind: 'tool', id: 'tl3b', state: 'cancelled', name: 'Bash', target: text, outcome: `interrupted · ${text}` },
+    // The verbose tier: each state, with and without a target/description/outcome, and the tool's command/output/body/tail.
+    { kind: 'tool', id: 'tl1', state: 'ok', name: text, target: text, description: text, outcome: text },
+    { kind: 'tool', id: 'tl2', state: 'error', name: 'Bash', target: text, description: text, outcome: 'exit 1', command: { text: `${text}\n${text}`, more: text }, output: { text: `${text}\n${text}`, moreBefore: text }, body: [{ lead: '12', text, tone: 'danger' }, { lead: '⎿', text, tone: 'muted' }], moreBefore: text, more: text },
+    { kind: 'tool', id: 'tl2b', state: 'ok', name: 'Bash', description: text, outcome: '0.2s', command: { text }, output: { text, tone: 'muted' } },
+    { kind: 'tool', id: 'tl3', state: 'cancelled', name: text, description: text },
+    { kind: 'tool', id: 'tl3b', state: 'cancelled', name: 'Bash', target: text, description: text, outcome: `interrupted · ${text}` },
     { kind: 'tool', id: 'tl3c', state: 'error', name: 'Bash', target: text, outcome: `outcome unknown · ${text}` },
-    { kind: 'tool', id: 'tl4', state: 'waiting', name: text, target: text },
+    { kind: 'tool', id: 'tl4', state: 'waiting', name: text, target: text, description: text, command: { text: `${text}\nrm -rf /tmp/x` }, body: [{ text: '⚠ deletes files', tone: 'warning' }] },
     { kind: 'tool', id: 'tl5', state: 'returned', name: 'Edit', target: text },
-    { kind: 'tool', id: 'tl6', state: 'pending', name: text, target: text, body: [{ text, tone: 'warning' }] },
+    { kind: 'tool', id: 'tl6', state: 'pending', name: text, target: text, description: text, command: { text, more: text }, body: [{ text, tone: 'warning' }] },
     { kind: 'tool', id: 'tl7', state: 'pending', name: 'Read' },
     // The edit's diff: a stat with its bar in each direction, hunks with a tail, and a write's numbered code.
     { kind: 'tool', id: 'ed1', state: 'ok', name: 'Edit', target: text, stat: { added: 4, removed: 2 }, diff: [{ before: text, after: `${text}\n${text}`, language: 'ts', start: 10, maxRows: 2, tail: text }, { before: 'x', after: text, start: 90 }] },
@@ -94,10 +95,10 @@ function streamRows(text: string): StreamRow[] {
     { kind: 'tool', id: 'ed3', state: 'ok', name: 'Edit', target: text, stat: { added: 9, removed: 0 } },
     { kind: 'tool', id: 'wr1', state: 'ok', name: 'Write', target: text, stat: { added: 3, removed: 0 }, code: { text: `${text}\n${text}`, language: 'ts', start: 1 } },
     { kind: 'tool', id: 'md1', state: 'ok', name: 'ExitPlanMode', markdown: `${text}\n\n- ${text}` },
-    // The standard tier: a run's head in each state, its calls, an opened call's body, and its `… +N more`.
-    { kind: 'tools', id: 'g1', state: 'ok', name: text, head: text, items: [{ state: 'ok', label: text, outcome: text, body: [{ text, tone: 'muted' }], more: text }, { state: 'ok', label: text }] },
-    { kind: 'tools', id: 'g2', state: 'partial', name: text, head: text, failed: `⚠ ${text}`, items: [{ state: 'error', label: text, outcome: text }, { state: 'ok', label: text, body: [{ lead: '3', text }] }] },
-    { kind: 'tools', id: 'g3', state: 'pending', name: text, head: text, items: [{ state: 'pending', label: text }, { state: 'waiting', label: text, outcome: text }, { state: 'returned', label: text }, { state: 'cancelled', label: text }] },
+    // The standard tier: a run's head in each state, its calls, an opened call's command/output/body, and its `… +N more`.
+    { kind: 'tools', id: 'g1', state: 'ok', name: text, head: text, items: [{ state: 'ok', label: text, labelTone: 'default', detail: text, outcome: text, command: { text: `${text}\n${text}`, more: text }, output: { text: `${text}\n${text}`, moreBefore: text }, body: [{ text, tone: 'muted' }], more: text }, { state: 'ok', label: text, output: { text } }] },
+    { kind: 'tools', id: 'g2', state: 'partial', name: text, head: text, failed: `⚠ ${text}`, items: [{ state: 'error', label: text, labelTone: 'default', outcome: text, output: { text: `${text}\n${text}`, moreBefore: text } }, { state: 'ok', label: text, body: [{ lead: '3', text }] }] },
+    { kind: 'tools', id: 'g3', state: 'pending', name: text, head: text, items: [{ state: 'pending', label: text, labelTone: 'default', command: { text: `${text}\n${text}`, more: text } }, { state: 'waiting', label: text, outcome: text }, { state: 'returned', label: text }, { state: 'cancelled', label: text, detail: text }] },
     { kind: 'tools', id: 'g4', state: 'error', name: text, head: '', failed: text, items: [{ state: 'error', label: text }] },
     { kind: 'tools', id: 'g5', state: 'cancelled', name: text, head: text, interrupted: text, items: [{ state: 'cancelled', label: text, outcome: text }, { state: 'cancelled', label: text, outcome: 'not started' }] },
     { kind: 'tools', id: 'g6', state: 'partial', name: text, head: text, failed: text, interrupted: text, items: [{ state: 'cancelled', label: text, outcome: 'interrupted' }, { state: 'error', label: text, outcome: 'outcome unknown' }, { state: 'ok', label: text }] },

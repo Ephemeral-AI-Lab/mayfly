@@ -9,7 +9,7 @@ import { compactElapsedMs } from './agent-presentation.ts'
 import { openTurns, type Disclosure } from './disclosure.ts'
 import { buildDisplay, runningTurnOf, type DisplayItem, type EntryItem, type ProcessTitleItem, type TurnHeaderItem } from './process-groups.ts'
 import { diffStat, elapsedText } from './process-activity.ts'
-import { callsOf, runKey, standardRow, verboseRow, type Call, type CallFacts, type SpawnedChildren } from './tool-calls.ts'
+import { callsOf, runKey, standardRow, verboseRow, type Call, type CallExpansion, type CallFacts, type SpawnedChildren } from './tool-calls.ts'
 import { kindOf, ownerViewOf } from './tool-kinds.ts'
 import type { TranscriptPresentationSnapshot } from './presentation-policy.ts'
 import { ellipsize } from './present.ts'
@@ -273,7 +273,20 @@ export class StreamFacts {
 
   private intern(row: StreamRow, kept: Map<string, StreamRow>): StreamRow {
     const previous = this.rows.get(row.id)
-    const result = previous !== undefined && sameRow(previous, row) ? previous : row
+    let result = previous !== undefined && sameRow(previous, row) ? previous : row
+    if (result === row && previous?.kind === 'tool' && row.kind === 'tool'
+      && previous.command !== undefined && row.command !== undefined && sameValue(previous.command, row.command)) {
+      result = { ...row, command: previous.command }
+    } else if (result === row && previous?.kind === 'tools' && row.kind === 'tools') {
+      let reused = false
+      const items = row.items.map((item, index) => {
+        const prior = previous.items[index]
+        if (prior?.command === undefined || item.command === undefined || !sameValue(prior.command, item.command)) return item
+        reused = true
+        return { ...item, command: prior.command }
+      })
+      if (reused) result = { ...row, items }
+    }
     kept.set(row.id, result)
     return result
   }
@@ -695,8 +708,8 @@ function entryRows(item: EntryItem, entry: TranscriptEntryModel, inputs: StreamI
     // the title's, but for a failure, which keeps its line and opens from it.
     const calls = callsOf(entry, inputs.t, inputs.now, asked)
     return (item.tier === 'compact' ? calls.filter(call => call.state === 'pending' || call.state === 'waiting' || call.state === 'error') : calls).map((call) => {
-      const open = item.expanded || inputs.disclosure.rows.has(call.id)
-      return verboseRow(call, open, inputs.t, open && call.state === 'error' ? 'verbose' : item.tier ?? 'verbose', inputs.cwd)
+      const expansion: CallExpansion = inputs.disclosure.rows.has(call.id) ? 'full' : item.expanded ? 'turn' : 'closed'
+      return verboseRow(call, expansion, inputs.t, expansion !== 'closed' && call.state === 'error' ? 'verbose' : item.tier ?? 'verbose', inputs.cwd)
     })
   }
   const row = entryRow(item, entry, inputs)

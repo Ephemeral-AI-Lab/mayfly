@@ -208,9 +208,9 @@ export interface SearchCallModel {
 /** A run of consecutive search calls collapsed into one transcript entry. */
 export interface TranscriptSearchGroupModel extends TranscriptEntryBase { readonly kind: 'transcript-search-group'; readonly step: number; readonly searches: readonly SearchCallModel[] }
 /**
- * One terminal-card call's renderer-neutral facts: the command line, its
- * settlement state and exit status, a one-line error on failure, and a
- * bounded output tail for the group's expanded view.
+ * One terminal-card call's renderer-neutral facts: the complete command text,
+ * its description and working directory, its settlement state and exit status,
+ * a one-line error on failure, and its complete output text.
  */
 export interface CommandCallModel {
   readonly callId: string
@@ -227,10 +227,8 @@ export interface CommandCallModel {
   /** Producer time the call started, and the time its result settled. */
   readonly startedAt: number
   readonly endedAt?: number
-  /** The command's first line (the terminal call view's title, or the `command` argument), with `…` when more follow. */
+  /** The complete command text (from the terminal call/result view title, the `command` argument, or the tool name). */
   readonly command: string
-  /** Every line of a command that spans several, bounded: what a running call shows as its input in place of its line's target. */
-  readonly commandLines?: readonly string[]
   /** What the call said the command is for. */
   readonly description?: string
   /** The working directory the call asked for, when it named one. */
@@ -241,7 +239,8 @@ export interface CommandCallModel {
   readonly error?: string
   /** Set when the error is the call being cut short rather than failing. */
   readonly interruption?: ToolInterruption
-  readonly previewLines?: readonly string[]
+  /** Complete output text, when non-empty. */
+  readonly output?: string
 }
 /** A run of consecutive terminal-card calls collapsed into one transcript entry. */
 export interface TranscriptCommandGroupModel extends TranscriptEntryBase { readonly kind: 'transcript-command-group'; readonly step: number; readonly commands: readonly CommandCallModel[] }

@@ -25,6 +25,8 @@ interface ToolLineFacts {
   readonly server?: string
   /** What the call was given, shown in parentheses after the name: a path, a pattern, a command, an address. */
   readonly target?: string
+  /** First-class description of what the call is for, shown in readable text after `·` and elastic on narrow rows. */
+  readonly description?: string
   /** What came of it: a count, an exit status, a time. */
   readonly outcome?: string
   /** The lines a file change added and removed: a diffstat with its bar, in place of an outcome. */
@@ -82,8 +84,27 @@ export interface ToolPatchFile {
   readonly diff?: readonly ToolDiffHunk[]
 }
 
+/** A Bash command block shown behind `$ ` under a tool line or group item, syntax-highlighted and wrapping. */
+export interface ToolCommandFacts {
+  readonly text: string
+  /** Translated `… +N more · Ctrl+O` row below a capped command preview. */
+  readonly more?: string
+}
+
+/** Multi-line plain output shown behind `⎿ ` through a virtualized, wrapping text block. */
+export interface ToolOutputFacts {
+  readonly text: string
+  readonly tone?: 'default' | 'muted' | 'danger' | 'warning'
+  /** Translated `… +N earlier` row above a tailed output block. */
+  readonly moreBefore?: string
+}
+
 /** The facts of a verbose block: the line, its body, and the row that says how much of the body is left out. */
 export interface ToolBlockFacts extends ToolLineFacts {
+  /** A Bash command block under the line behind `$ `. */
+  readonly command?: ToolCommandFacts
+  /** Multi-line plain output under the line behind `⎿ `, virtualized and wrapping. */
+  readonly output?: ToolOutputFacts
   readonly body?: readonly ToolBodyRow[]
   /** A file change's body: the hunks of an edit (each numbered from its own first row, the Harness gives no file line), or a write's code. */
   readonly diff?: readonly ToolDiffHunk[]
@@ -106,7 +127,15 @@ export interface ToolBlockFacts extends ToolLineFacts {
 export interface ToolGroupItemFacts {
   readonly state: ToolLineState
   readonly label: string
+  /** Tone of `label`: defaults to `accent` (or `muted` when cancelled); set `default` for a readable description. */
+  readonly labelTone?: 'default' | 'accent' | 'muted'
+  /** Secondary short command shown in `accent` after `·` beside a description label. */
+  readonly detail?: string
   readonly outcome?: string
+  /** A Bash command block under this call (while running or when expanded via Enter). */
+  readonly command?: ToolCommandFacts
+  /** Virtualized wrapping output under this call (for failed calls or when expanded via Enter). */
+  readonly output?: ToolOutputFacts
   /** An opened call: the rows under its line, and the translated `… +N more` that follows when the call carries more. */
   readonly body?: readonly ToolBodyRow[]
   readonly more?: string
@@ -147,6 +176,7 @@ export function ToolLine(facts: ToolLineFacts): readonly MayflyInlineSpan[] {
     ...(facts.server === undefined ? [] : [{ text: `${facts.server} › `, tone: 'muted' } as const]),
     { text: facts.name, tone: facts.state === 'cancelled' ? 'muted' : 'default', styles: ['strong'] },
     ...(facts.target === undefined ? [] : [{ text: '(', tone: 'muted', elastic: true } as const, { text: facts.target, tone: 'accent', elastic: true } as const, { text: ')', tone: 'muted', elastic: true } as const]),
+    ...(facts.description === undefined ? [] : [{ text: ' · ', tone: 'muted', elastic: true } as const, { text: facts.description, tone: facts.state === 'cancelled' ? 'muted' : 'default', elastic: true } as const]),
     ...(facts.outcome === undefined ? [] : [{ text: ` · ${facts.outcome}`, tone: 'muted' } as const]),
     ...(facts.stat === undefined ? [] : [{ text: ' · ', tone: 'muted' } as const, ...ToolStatSpans(facts.stat)]),
   ]
@@ -259,10 +289,12 @@ export function ToolGroupHead(facts: ToolGroupFacts): readonly MayflyInlineSpan[
  * @returns the spans: the tree mark, a glyph for a call that did not work (a breathing small dot for one in flight, which only a row body may paint), the label, and the outcome.
  */
 export function ToolGroupItem(item: ToolGroupItemFacts, last: boolean): readonly MayflyInlineSpan[] {
+  const tone = item.state === 'cancelled' ? 'muted' : item.labelTone ?? 'accent'
   return [
     treeMark(last),
     ...item.state === 'ok' ? [] : item.state === 'pending' ? ITEM_PENDING_GLYPH : [{ text: GLYPH[item.state], tone: GLYPH_TONE[item.state] } as const],
-    { text: item.label, tone: 'accent', elastic: true },
+    { text: item.label, tone, elastic: true },
+    ...(item.detail === undefined ? [] : [{ text: ' · ', tone: 'muted', elastic: true } as const, { text: item.detail, tone: item.state === 'cancelled' ? 'muted' : 'accent', elastic: true } as const]),
     ...(item.outcome === undefined ? [] : [{ text: ` · ${item.outcome}`, tone: 'muted' } as const]),
   ]
 }

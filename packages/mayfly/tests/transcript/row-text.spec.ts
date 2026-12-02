@@ -89,14 +89,21 @@ describe('partText in text mode', () => {
     expect(partText({ entry: group, call: search as never }, 'text')).toBe('**/*.ts\ntruncated\na.ts\nb.ts')
   })
 
-  it('gives a command that spans several lines by all of them, and the error it failed with', () => {
-    const command = { callId: 'g', activity: 'commands', detail: 'cd a', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'bash', startedAt: 0, state: 'error', command: 'cd a …', commandLines: ['cd a', 'make'], error: 'exit 2' }
+  it('gives a command that spans several lines by all of them, with its description, full output, and failure error', () => {
+    const command = { callId: 'g', activity: 'commands', detail: 'cd a', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'bash', startedAt: 0, state: 'error', command: 'cd a\nmake', error: 'exit 2' }
     const group = { ...base, id: 'cmd:1', kind: 'transcript-command-group', step: 0, commands: [command] } as unknown as TranscriptEntryModel
     expect(partText({ entry: group, call: command as never }, 'text')).toBe('$ cd a\nmake\nexit 2')
+    const described = { ...command, description: 'Build package', output: 'line 1\nFAIL', error: 'FAIL' }
+    const group2 = { ...base, id: 'cmd:2', kind: 'transcript-command-group', step: 0, commands: [described] } as unknown as TranscriptEntryModel
+    expect(partText({ entry: group2, call: described as never }, 'text')).toBe('# Build package\n$ cd a\nmake\nline 1\nFAIL')
   })
 
-  it('gives a command with its output, and a plain tool with its head, web sources, and result', () => {
+  it('gives a command with its description and output (foreground, background, and preparing), and a plain tool with its head, web sources, and result', () => {
     expect(text(entry(tool({ terminal: { command: 'pnpm test', exitCode: 0, output: 'ok 中' } })))).toBe('$ pnpm test\nok 中')
+    expect(text(entry(tool({ terminal: { command: 'pnpm test', description: 'Run unit tests', exitCode: 0, output: 'ok' } })))).toBe('# Run unit tests\n$ pnpm test\nok')
+    expect(text(entry(tool({ execute: { input: 'pnpm dev', note: 'Start dev server' }, result: { text: 'started', isError: false, endedAt: 1 } })))).toBe('# Start dev server\n$ pnpm dev\nstarted')
+    expect(text(entry(tool({ arguments: '{"description":"Check git","command":"git status"}', result: undefined })))).toBe('# Check git\n$ git status')
+    expect(text(entry(tool({ arguments: '{"description":"Check git', result: undefined })))).toBe('# Check git')
     const search = tool({ name: 'web_search', activity: 'webSearch', family: 'web', detail: 'mayfly', web: { kind: 'search', sources: [{ url: 'https://a.dev', title: 'A' }, { url: 'https://b.dev' }], truncated: false }, result: { text: 'done', isError: false, endedAt: 1 } })
     expect(text(entry(search))).toBe('web_search(mayfly)\nA https://a.dev\nhttps://b.dev\ndone')
   })
@@ -120,7 +127,7 @@ describe('partText in text mode', () => {
     const search = { callId: 's1', activity: 'search', detail: 'foo', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'grep', startedAt: 0, state: 'ok', shape: 'matches', pattern: 'foo', files: [{ path: 'a.ts', count: 1, previews: [{ lineNumber: 3, line: 'foo()' }] }] }
     const searchGroup = { ...base, id: 'search:1', kind: 'transcript-search-group', step: 0, searches: [search] } as unknown as TranscriptEntryModel
     expect(partText({ entry: searchGroup, call: search as never }, 'text')).toBe('foo\na.ts\n  3: foo()')
-    const command = { callId: 'g1', activity: 'commands', detail: 'pnpm test', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'bash', startedAt: 0, state: 'ok', command: 'pnpm test', previewLines: ['a', '中'] }
+    const command = { callId: 'g1', activity: 'commands', detail: 'pnpm test', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'bash', startedAt: 0, state: 'ok', command: 'pnpm test', output: 'a\n中' }
     const commandGroup = { ...base, id: 'cmd:1', kind: 'transcript-command-group', step: 0, commands: [command] } as unknown as TranscriptEntryModel
     expect(partText({ entry: commandGroup, call: command as never }, 'text')).toBe('$ pnpm test\na\n中')
   })
@@ -139,8 +146,8 @@ describe('partText in text mode', () => {
     ])
     expect(text(entry(searches))).toBe('foo\na.ts\n  3: foo()\n\nbar\nb.ts\n  7: bar()')
     const commands = group('transcript-command-group', 'commands', [
-      call({ callId: 'g1', activity: 'commands', name: 'bash', command: 'ls', previewLines: ['a'] }),
-      call({ callId: 'g2', activity: 'commands', name: 'bash', command: 'pwd', previewLines: ['/repo'] }),
+      call({ callId: 'g1', activity: 'commands', name: 'bash', command: 'ls', output: 'a' }),
+      call({ callId: 'g2', activity: 'commands', name: 'bash', command: 'pwd', output: '/repo' }),
     ])
     expect(text(entry(commands))).toBe('$ ls\na\n\n$ pwd\n/repo')
   })

@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import type { MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
-import type { StreamRow, StreamTurn } from '../../src/components/transcript-view.ts'
+import { TranscriptView, type StreamRow, type StreamTurn } from '../../src/components/transcript-view.ts'
 import { createTranscriptModel } from '../../src/transcript/transcript-model.ts'
 import type { TranscriptEntryModel, TranscriptModel } from '../../src/frontend/models.ts'
 import { DEFAULT_TRANSCRIPT_PRESENTATION, PROCESS_POLICIES, TranscriptPresentationPolicy, type TranscriptPresentationSnapshot } from '../../src/transcript/presentation-policy.ts'
@@ -718,5 +718,60 @@ describe('assistant message feedback plumbing', () => {
     expect(stream.assistantMessageIdOf(`${finalized.id}.feedback`)).toBe('msg-final')
     expect(stream.assistantMessageIdOf(draft.id)).toBeUndefined()
     expect(stream.assistantMessageIdOf('user:1')).toBeUndefined()
+  })
+})
+
+describe('running Bash command identity across ticks', () => {
+  it('reuses command facts and frozen command list items when only elapsed time ticks', () => {
+    const stream = new StreamFacts()
+    const command = 'echo step-1\necho step-2\necho step-3\necho step-4\necho step-5'
+    const runningBash: TranscriptEntryModel = {
+      ...base(1), id: 'bash:1', kind: 'transcript-tool', step: 1, callId: 'c-bash', name: 'bash',
+      family: 'command', activity: 'commands', detail: 'echo step-1', arguments: JSON.stringify({ command, description: 'Run steps' }),
+      startedAt: NOON, terminal: { command, description: 'Run steps' },
+    }
+    const stored = model([user(1, 'run'), runningBash], [{ turn: 1, startedAt: NOON }], true)
+    const first = stream.build(stored, inputs({ now: NOON + 2_000 }))
+    const second = stream.build(stored, inputs({ now: NOON + 3_000 }))
+    const firstRow = rowsOf(first.turns[0]).find(row => row.id === 'bash:1') as Extract<StreamRow, { kind: 'tool' }>
+    const secondRow = rowsOf(second.turns[0]).find(row => row.id === 'bash:1') as Extract<StreamRow, { kind: 'tool' }>
+    expect(firstRow.outcome).toBe('2s')
+    expect(secondRow.outcome).toBe('3s')
+    expect(secondRow.command).toBe(firstRow.command)
+    const firstItems = TranscriptView(first).items
+    const secondItems = TranscriptView(second).items
+    expect(secondItems.find(item => item.id === 'bash:1.command')).toBe(firstItems.find(item => item.id === 'bash:1.command'))
+    expect(secondItems.find(item => item.id === 'bash:1.command.more')).toBe(firstItems.find(item => item.id === 'bash:1.command.more'))
+  })
+
+  it('reuses grouped Bash command facts and frozen items across ticks and leaves non-command groups alone', () => {
+    const stream = new StreamFacts()
+    const command = 'echo step-1\necho step-2\necho step-3\necho step-4\necho step-5'
+    const settledBash: TranscriptEntryModel = {
+      ...base(1), id: 'bash:a', kind: 'transcript-tool', step: 1, callId: 'ca', name: 'bash',
+      family: 'command', activity: 'commands', detail: 'ls', arguments: JSON.stringify({ command: 'ls' }),
+      startedAt: NOON, terminal: { command: 'ls', exitCode: 0 }, result: { text: '', isError: false, endedAt: NOON + 500 },
+    }
+    const runningBash: TranscriptEntryModel = {
+      ...base(1), id: 'bash:b', kind: 'transcript-tool', step: 1, callId: 'cb', name: 'bash',
+      family: 'command', activity: 'commands', detail: 'echo step-1', arguments: JSON.stringify({ command, description: 'Run steps' }),
+      startedAt: NOON + 500, terminal: { command, description: 'Run steps' },
+    }
+    const stored = model([user(1, 'run'), settledBash, runningBash], [{ turn: 1, startedAt: NOON }], true)
+    const std = (now: number) => inputs({ policy: { ...DEFAULT_TRANSCRIPT_PRESENTATION, process: PROCESS_POLICIES.standard }, now })
+    const first = stream.build(stored, std(NOON + 2_000))
+    const second = stream.build(stored, std(NOON + 3_000))
+    const firstGroup = rowsOf(first.turns[0]).find(row => row.kind === 'tools') as Extract<StreamRow, { kind: 'tools' }>
+    const secondGroup = rowsOf(second.turns[0]).find(row => row.kind === 'tools') as Extract<StreamRow, { kind: 'tools' }>
+    expect(secondGroup.items[1]!.command).toBe(firstGroup.items[1]!.command)
+    const firstItems = TranscriptView(first).items
+    const secondItems = TranscriptView(second).items
+    expect(secondItems.find(item => item.id === `${firstGroup.id}.item.1.command`)).toBe(firstItems.find(item => item.id === `${firstGroup.id}.item.1.command`))
+    // A pending non-command run ticks without any command facts to reuse.
+    const pendingTools = model([user(1, 'wait'), tool(1, 'custom', 'a', false), tool(1, 'custom', 'b', false)], [{ turn: 1, startedAt: NOON }], true)
+    const other = new StreamFacts()
+    const g1 = rowsOf(other.build(pendingTools, std(NOON + 2_000)).turns[0]).find(row => row.kind === 'tools')
+    const g2 = rowsOf(other.build(pendingTools, std(NOON + 3_000)).turns[0]).find(row => row.kind === 'tools')
+    expect(g2).not.toBe(g1)
   })
 })
