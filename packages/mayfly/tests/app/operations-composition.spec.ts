@@ -203,6 +203,14 @@ describe('retained child operation composition', () => {
     expect(f.contexts[0]!.options.primary?.()).toEqual(f.primary())
     f.contexts[0]!.options.showPrimary?.()
     expect(f.showPrimary).toHaveBeenCalledOnce()
+    // Bound Swarm source forwards snapshot and subscription through the composition handle.
+    expect(f.handle.swarm()).toBeUndefined()
+    f.handle.subscribeSwarm(() => {})()
+    const swarmOff = vi.fn()
+    const swarmSnap = { enabled: true, rootSessionId: 'lead', title: null, backend: 'local', headSeq: 0, members: [], messages: [] } as const
+    f.contexts[0]!.bindSwarm?.({ snapshot: () => swarmSnap, subscribe: () => swarmOff, refresh: vi.fn(), killWorker: vi.fn(), dispose: vi.fn() })
+    expect(f.handle.swarm()).toBe(swarmSnap)
+    expect(f.handle.subscribeSwarm(() => {})).toBe(swarmOff)
     await f.handle.openChild(f.client, { ...f.address, mode: 'unknown' }, new AbortController().signal)
     expect(f.refreshProjections).toHaveBeenCalledWith('lead')
     expect(f.retain).toHaveBeenCalledWith(f.ref, { host: 'one', sessionId: 'child' }, 'remote-agents-cold')

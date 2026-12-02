@@ -57,9 +57,7 @@ const TRANSCRIPT_MESSAGES = identityCatalog({
   '{count} failed': '{count} 个失败',
   '{count} interrupted': '{count} 个已中断',
   'Ctrl+O to expand': '按 Ctrl+O 展开',
-  'conversation': '对话',
   'view': '视图',
-  'search': '搜索',
   'Copied {count} characters': '已复制 {count} 个字符',
   'Copied {count} characters of JSON': '已复制 {count} 个字符的 JSON',
   'Copied {count} characters of JSON (unverified)': '已通过终端转义序列复制 {count} 个字符的 JSON（未验证）',
@@ -144,10 +142,8 @@ export const TRANSCRIPT_LOCALE: MayflyLocaleCatalog = TRANSCRIPT_MESSAGES
 
 /** Activity-pane copy: phase labels plus the running and preparing process labels. */
 export const ACTIVITY_LOCALE = identityCatalog({
-  'Ctrl+X conversation · ↓ views': 'Ctrl+X 对话流 · ↓ 状态视图',
-  'Enter steer · Tab queue · Esc interrupt': 'Enter 引导 · Tab 排队 · Esc 中断',
-  'Ctrl+C clear · Ctrl+G editor': 'Ctrl+C 清空 · Ctrl+G 编辑器',
-  'Shift+Tab plan · Ctrl+N model · ? help': 'Shift+Tab 计划 · Ctrl+N 切模型 · ? 帮助',
+  'conversation': '对话',
+  'search': '搜索',
   '↑/↓ select': '↑/↓ 选择',
   '[/] turn': '[/] 轮次',
   '↑/↓ or n/N match': '↑/↓ 或 n/N 切换匹配',

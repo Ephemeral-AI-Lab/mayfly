@@ -99,9 +99,11 @@ describe('surface fields', () => {
     expect(absent.render().join('\n')).not.toContain('Esc')
   })
 
-  it('paints a right-aligned title at the corner, eliding its start, and a border tone', () => {
-    const rows = mount(ui.surface({ title: '~/work/mayfly/packages/mayfly', titleAlign: 'right', chrome: 'surface', border: 'warning', badges: [{ text: 'dirty' }], child: ui.text('body') }), { width: 30 }).render()
-    expect(plainText(rows[0]!)).toMatch(/^─+ …\S+ ─$/u)
+  it('paints a right-aligned title at the corner, eliding its start while keeping left badges, and a border tone', () => {
+    const withBadge = mount(ui.surface({ title: '~/work/mayfly/packages/mayfly', titleAlign: 'right', chrome: 'surface', border: 'warning', badges: [{ text: 'dirty' }], child: ui.text('body') }), { width: 30 }).render()
+    expect(plainText(withBadge[0]!)).toMatch(/^─ dirty ─+ …\S+ ─$/u)
+    const plain = mount(ui.surface({ title: '~/work/mayfly/packages/mayfly', titleAlign: 'right', chrome: 'surface', border: 'warning', child: ui.text('body') }), { width: 30 }).render()
+    expect(plainText(plain[0]!)).toMatch(/^─+ …\S+ ─$/u)
   })
 })
 

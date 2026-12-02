@@ -1151,9 +1151,41 @@ describe('registerSandboxSwarmTools', () => {
       coordinator.executeSwarm(stdRoot, { action: 'add', name: 'failed-wt', brief: 'boom', workspace: 'share' }, sig),
     ).rejects.toThrow('spawn boom')
 
-    // Killing "share" and "branch" workers deletes their isolated checkouts
-    await coordinator.executeSwarm(stdRoot, { action: 'kill', name: 'writer' }, sig)
+    // Passive client-safe snapshots work from both root and worker session ids
+    const rootSnap = coordinator.getSnapshot('std-1')
+    expect(rootSnap).toMatchObject({
+      enabled: true,
+      rootSessionId: 'std-1',
+      backend: 'local',
+      current: { name: 'coordinator', role: 'coordinator', workspace: 'inherit' },
+    })
+    expect(rootSnap?.members.map(m => ({ name: m.name, workspace: m.workspace, sessionId: m.sessionId }))).toEqual([
+      { name: 'coordinator', workspace: 'inherit', sessionId: 'std-1' },
+      { name: 'reader', workspace: 'inherit', sessionId: String(readerAgent.id) },
+      { name: 'writer', workspace: 'share', sessionId: String(writerAgent.id) },
+      { name: 'cloner', workspace: 'branch', sessionId: String(clonerAgent.id) },
+    ])
+    const writerSnap = coordinator.getSnapshot(String(writerAgent.id))
+    expect(writerSnap?.current).toMatchObject({
+      name: 'writer',
+      role: 'worker',
+      workspace: 'share',
+      addedBy: 'coordinator',
+    })
+    expect(writerSnap?.messages.some(m => m.text.includes('Ready for review'))).toBe(true)
+
+    // Remote killWorkerByName validates arguments and cleans up isolated checkouts
+    await expect(coordinator.killWorkerByName('std-1', '', sig)).rejects.toMatchObject({ code: 'SWARM_INVALID_ARGS' })
+    await expect(coordinator.killWorkerByName('std-1', 'coordinator', sig)).rejects.toMatchObject({ code: 'SWARM_FORBIDDEN' })
+    await expect(coordinator.killWorkerByName('std-1', 'ghost', sig)).rejects.toMatchObject({ code: 'SWARM_NOT_FOUND' })
+    await expect(coordinator.killWorkerByName('unknown-root', 'writer', sig)).rejects.toMatchObject({ code: 'SWARM_UNAVAILABLE' })
+    const afterRemoteKill = await coordinator.killWorkerByName(String(writerAgent.id), 'writer', sig)
+    expect(afterRemoteKill?.members.find(m => m.name === 'writer')?.state).toBe('killed')
     expect(existsSync(writerCwd)).toBe(false)
+    // Killing an already-killed worker is idempotent
+    expect((await coordinator.killWorkerByName('std-1', 'writer', sig))?.members.find(m => m.name === 'writer')?.state).toBe('killed')
+
+    // Killing "branch" worker deletes its isolated checkout
     await coordinator.executeSwarm(stdRoot, { action: 'kill', name: 'cloner' }, sig)
     expect(existsSync(clonerCwd)).toBe(false)
 
@@ -1171,13 +1203,17 @@ describe('registerSandboxSwarmTools', () => {
     ).rejects.toThrow('requires a local Git repository')
     expect(coordinator.readBoard(plainRoot, {})).toMatchObject({ headSeq: 0, count: 0 })
 
-    // Disabling Swarm Mode clears restrictions and leaves minimal untouched
+    // Disabling Swarm Mode clears restrictions and returns null snapshot
     coordinator.configureSession('std-1', { enabled: false })
     expect(coordinator.isSwarmAgent(stdRoot)).toBe(false)
+    expect(coordinator.getSnapshot('std-1')).toBeNull()
+    await expect(coordinator.killWorkerByName('std-1', 'reader', sig)).rejects.toMatchObject({ code: 'SWARM_UNAVAILABLE' })
     expect(minimalAgent.restrictedTools).toEqual([])
 
     disposePrompts()
     disposePrompts()
     coordinator.dispose()
+    expect(coordinator.getSnapshot('std-1')).toBeNull()
+    await expect(coordinator.killWorkerByName('std-1', 'reader', sig)).rejects.toMatchObject({ code: 'SWARM_UNAVAILABLE' })
   })
 })

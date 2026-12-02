@@ -10,11 +10,23 @@
  */
 import { equalPaneSummary, type MayflyStatusEntry, type MayflyStatusNode } from '@ephemeral-ai/mayfly-ui'
 import { interpolateLocaleMessage, type MayflyTranslate } from '../frontend/locale.ts'
-import { displayKey, keyActionKeys, ACTION_NEXT_TAB, ACTION_PREV_TAB, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT } from './key-actions.ts'
+import {
+  ACTION_CANCEL,
+  ACTION_INTERRUPT,
+  ACTION_MOVE_DOWN,
+  ACTION_MOVE_UP,
+  ACTION_NEXT_TAB,
+  ACTION_PREV_TAB,
+  ACTION_SEGMENT_LEFT,
+  ACTION_SEGMENT_RIGHT,
+  ACTION_SUBMIT,
+  displayKey,
+  keyActionKeys,
+} from './key-actions.ts'
 import { matchesKeyAction } from './key-matching.ts'
 import { normalizePointerHit, type MayflyPointerEvent, type MayflyPointerHit, type MayflyPointerTarget } from './mouse.ts'
 import type { MayflyGlyphMode } from './glyphs.ts'
-import { renderOverflowRow } from './ui-patterns.ts'
+import { renderHintRow, renderOverflowRow, type HintPart } from './ui-patterns.ts'
 import { concatRows, mapRows, sliceRows } from './ui-rows.ts'
 import { holdHeight, type PagePeaks } from './ui-stacks.ts'
 import type { MayflyComponent, MayflyFocusable, MayflyKeymap, MayflySemanticColors } from './types.ts'
@@ -87,6 +99,9 @@ export interface ViewsLaneHost {
   viewport(): { readonly columns: number, readonly rows: number }
 }
 
+/** Where keyboard focus sits while a view is entered: inside the active panel or on the view-pane options strip. */
+export type ViewsFocusZone = 'panel' | 'tabs'
+
 /** The footer's read-only window onto the lane. */
 export interface MayflyViewsSource {
   /** The summaries of the status row as status entries (id `views/<id>`, left band), in the lane's order. */
@@ -95,6 +110,8 @@ export interface MayflyViewsSource {
   readonly isEntered: boolean
   /** The id of the active view (the one entered, or last entered) while it is still enterable. */
   readonly active: string | undefined
+  /** Whether entered focus is inside the active panel or stepped up onto the view-pane options strip. */
+  readonly focusZone?: ViewsFocusZone
   /** Listen to any change of the lane (summaries, panels, entered state); the listener reads the lane again. */
   subscribe(listener: () => void): () => void
 }
@@ -139,6 +156,7 @@ export class ViewsLane implements MayflyViewsSource {
   private revisionValue = 0
   private serial = 0
   private entered = false
+  private zone: ViewsFocusZone = 'panel'
   private activeId: string | undefined
   /** Where the active view sorted, so a vanished view hands over to the one now at its place. */
   private activeAt: { readonly priority: number, readonly id: string } | undefined
@@ -154,6 +172,9 @@ export class ViewsLane implements MayflyViewsSource {
 
   /** Whether a view is entered: its panel opens under the status row and the lane holds focus. */
   get isEntered(): boolean { return this.entered }
+
+  /** Whether entered focus is inside the active panel (`panel`) or on the view-pane options strip (`tabs`). */
+  get focusZone(): ViewsFocusZone { return this.zone }
 
   private readonly enteredListeners = new Set<(entered: boolean) => void>()
 
@@ -264,8 +285,11 @@ export class ViewsLane implements MayflyViewsSource {
     const target = id === undefined ? tabs.find(view => view.id === this.activeId) ?? tabs[0] : tabs.find(view => view.id === id)
     if (target === undefined) return false
     const wasEntered = this.entered
+    const wasTabs = this.zone === 'tabs'
+    this.zone = 'panel'
     this.moveActive(target.id)
     this.entered = true
+    if (wasEntered && wasTabs) this.syncFocus(this.component.focused)
     this.changed()
     if (!wasEntered) {
       host.focus(this.component)
@@ -278,6 +302,7 @@ export class ViewsLane implements MayflyViewsSource {
   leave(): void {
     if (!this.entered) return
     this.entered = false
+    this.zone = 'panel'
     this.changed()
     // Announced first: what takes the focus back says so itself, and has the last word.
     this.announceEntered()
@@ -312,6 +337,7 @@ export class ViewsLane implements MayflyViewsSource {
         this.leave()
         return true
       }
+      this.zone = 'panel'
       this.moveActive(viewId)
       this.changed()
       return true
@@ -321,7 +347,7 @@ export class ViewsLane implements MayflyViewsSource {
 
   /** Whether a pointer click outside the active view must stay blocked (editing or confirmation open). */
   blocksPointerLeave(active: ViewState | undefined = this.entered ? this.activeView() : undefined): boolean {
-    if (!this.entered || active === undefined) return false
+    if (!this.entered || active === undefined || this.zone === 'tabs') return false
     const focus = active.focusTarget?.captureFocusIdentity?.()
     return focus?.editing === true || focus?.controlId.startsWith('mayfly.decision.') === true
   }
@@ -336,7 +362,13 @@ export class ViewsLane implements MayflyViewsSource {
   /** Dispatch a pointer click to the entered view's active panel. */
   handlePanelPointer(event: MayflyPointerEvent, width: number, height: number): boolean {
     const target = this.activePointerTarget()
-    return target?.handlePointer?.(event, width, height) === true
+    if (target?.handlePointer === undefined) return false
+    if (this.zone === 'tabs') {
+      this.zone = 'panel'
+      this.syncFocus(this.component.focused)
+      this.changed()
+    }
+    return target.handlePointer(event, width, height) === true
   }
 
   /** Dispatch a vertical wheel step to the entered view's active panel. */
@@ -359,6 +391,7 @@ export class ViewsLane implements MayflyViewsSource {
   focusLost(): void {
     if (!this.entered) return
     this.entered = false
+    this.zone = 'panel'
     this.changed()
     this.announceEntered()
   }
@@ -426,11 +459,40 @@ export class ViewsLane implements MayflyViewsSource {
     const budget = Math.max(1, this.laneRows(viewportRows))
     // Every view keeps the height of the tallest one (component-development-spec §1 rule 13), so `←/→` never moves the rows.
     const key = `${String(available)}|${String(viewportRows)}`
-    const rows = holdHeight(mapRows(active.panel!.render(available), row => fit(row, available)), this.heldPeaks(), key, this.othersHeight(active, available, key))
+    const base = mapRows(active.panel!.render(available), row => fit(row, available))
+    const stripHint = this.zone === 'tabs' ? this.stripHintRow(available) : undefined
+    const combined = stripHint === undefined ? base : concatRows(base, [fit(stripHint, available)])
+    const rows = holdHeight(combined, this.heldPeaks(), key, this.othersHeight(active, available, key))
     const body = rows.length <= budget || budget <= 1
       ? sliceRows(rows, 0, budget)
       : concatRows(sliceRows(rows, 0, budget - 1), [fit(host.colors.muted(renderOverflowRow(rows.length - budget + 1, host.translate ?? interpolateLocaleMessage)), available)])
     return body
+  }
+
+  /** One-row key hint shown while focus sits on the view-pane options strip (`zone === 'tabs'`). */
+  private stripHintRow(width: number): string | undefined {
+    const host = this.host!
+    const keymap = host.keymap
+    const translate = host.translate ?? interpolateLocaleMessage
+    const left = keyActionKeys(keymap, ACTION_SEGMENT_LEFT)[0]
+    const right = keyActionKeys(keymap, ACTION_SEGMENT_RIGHT)[0]
+    const down = keyActionKeys(keymap, ACTION_MOVE_DOWN)[0]
+    const accept = keyActionKeys(keymap, ACTION_SUBMIT)[0]
+    const up = keyActionKeys(keymap, ACTION_MOVE_UP)[0]
+    const cancel = keyActionKeys(keymap, ACTION_CANCEL)[0]
+    const parts: HintPart[] = []
+    if (this.tabs().length > 1 && left !== undefined && right !== undefined) {
+      parts.push({ keys: `${displayKey(left)}/${displayKey(right)}`, label: translate('items') })
+    }
+    const openKeys = [down, accept].filter((key): key is string => key !== undefined).map(displayKey)
+    if (openKeys.length > 0) parts.push({ keys: openKeys.join('/'), label: translate('open') })
+    const leaveKeys = [up, cancel].filter((key): key is string => key !== undefined).map(displayKey)
+    if (leaveKeys.length > 0) parts.push({ keys: leaveKeys.join('/'), label: translate('leave') })
+    if (parts.length === 0) return undefined
+    const labeled = renderHintRow(parts, host.colors)
+    if (visibleWidth(labeled) <= width) return labeled
+    const compact = renderHintRow(parts.map(part => ({ keys: part.keys })), host.colors)
+    return visibleWidth(compact) <= width ? compact : undefined
   }
 
   /** The remembered heights, forgotten when the set of enterable views changes (a view that left no longer counts). */
@@ -459,24 +521,57 @@ export class ViewsLane implements MayflyViewsSource {
     return tallest
   }
 
-  /** The component's key route: `←/→` and `[/]` switch views unless the panel owns horizontal arrows; every other key is the panel's. */
+  /**
+   * The component's key route: inside a panel `↑` at the top boundary steps focus up to the view-pane options strip
+   * (`zone === 'tabs'`), where `←/→` switch views, `↓/Enter` re-enters the panel, and a second `↑` (or `Esc`) leaves
+   * views and returns focus to the editor.
+   */
   handleInput(data: string): void {
     const active = this.entered ? this.activeView() : undefined
     if (active === undefined) return
     const keymap = this.host?.keymap
+    if (this.zone === 'tabs') {
+      if (matchesKeyAction(keymap, data, ACTION_MOVE_UP) || matchesKeyAction(keymap, data, ACTION_CANCEL) || matchesKeyAction(keymap, data, ACTION_INTERRUPT)) {
+        this.leave()
+        return
+      }
+      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_LEFT) || matchesKeyAction(keymap, data, ACTION_PREV_TAB)) {
+        this.switchView(-1)
+        return
+      }
+      if (matchesKeyAction(keymap, data, ACTION_SEGMENT_RIGHT) || matchesKeyAction(keymap, data, ACTION_NEXT_TAB)) {
+        this.switchView(1)
+        return
+      }
+      if (matchesKeyAction(keymap, data, ACTION_MOVE_DOWN) || matchesKeyAction(keymap, data, ACTION_SUBMIT)) {
+        this.zone = 'panel'
+        this.syncFocus(this.component.focused)
+        this.changed()
+      }
+      return
+    }
     if (!this.blocksSwitch(active)) {
       if (matchesKeyAction(keymap, data, ACTION_SEGMENT_LEFT) || matchesKeyAction(keymap, data, ACTION_PREV_TAB)) { this.switchView(-1); return }
       if (matchesKeyAction(keymap, data, ACTION_SEGMENT_RIGHT) || matchesKeyAction(keymap, data, ACTION_NEXT_TAB)) { this.switchView(1); return }
     }
+    if (matchesKeyAction(keymap, data, ACTION_MOVE_UP) && !this.blocksPointerLeave(active)) {
+      active.focusTarget!.handleInput?.(data)
+      if (this.entered && this.activeView() === active && !this.blocksPointerLeave(active) && active.focusTarget!.lastInputIdle !== false) {
+        this.zone = 'tabs'
+        this.syncFocus(this.component.focused)
+        this.changed()
+      }
+      return
+    }
     active.focusTarget!.handleInput?.(data)
   }
 
-  /** Mirror the component's focus onto the active panel's focus target. */
+  /** Mirror the component's focus onto the active panel's focus target (blurred while on the view-pane options strip). */
   syncFocus(focused: boolean): void {
     // Focus lands on a current panel: the compile a hidden view skipped happens before the panel takes it.
     if (focused) this.activeView()?.refresh?.()
     const target = this.activeView()?.focusTarget
-    if (target !== null && target !== undefined) target.focused = focused
+    if (target !== null && target !== undefined) target.focused = focused && this.zone === 'panel'
   }
 
   private laneRows(terminalRows: number): number {
@@ -514,6 +609,7 @@ export class ViewsLane implements MayflyViewsSource {
       const next = tabs.find(view => this.follows(view)) ?? tabs.at(-1)
       if (next === undefined) {
         this.entered = false
+        this.zone = 'panel'
         this.changed()
         this.host?.release()
         this.announceEntered()

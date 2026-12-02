@@ -17,6 +17,7 @@ import type { HostViewLease } from '../../hosts/host-registry.ts'
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import { remoteValue } from '../features/official.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../features.ts'
+import type { RemoteSwarmSource } from './swarm-source.ts'
 
 /** Native child authority and display metadata for one independently presented conversation. */
 export interface RemotePresentedViewFacts {
@@ -60,6 +61,8 @@ export interface RemoteOperationsContext {
   readonly options: RemoteOperationsOptions
   /** One lease owner for retained children and the externally owned BTW view. */
   readonly presentSlot: RemotePresentSlot
+  /** Register the shared Swarm source with the operations composition handle. */
+  readonly bindSwarm?: (source: RemoteSwarmSource) => void
 }
 
 /** Register one operations locale namespace with English keys and Chinese messages. */

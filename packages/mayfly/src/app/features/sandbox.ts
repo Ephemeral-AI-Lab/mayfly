@@ -33,6 +33,7 @@ import type { HostClient } from '../../client/types.ts'
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import { RemoteSandboxPoller } from '../../hosts/sandbox.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../features.ts'
+import type {} from '../operations/swarm-source.ts'
 import { isRemoteFeatureSelection } from '../interactions/selection.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
 import {
@@ -414,6 +415,7 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
   private probeLifetime = new AbortController()
   private ticket = 0
   private configOpenSequence = 0
+  private lastSwarmEnabled: boolean | undefined
   private stopped = false
 
   constructor(options: RemoteFeatureContext) {
@@ -550,6 +552,7 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
         )
         if (!operation.valid()) return
         this.poller.accept(current.ref, status)
+        this.options.ctx.emit('mayfly/swarm-state-changed')
         this.options.notice.set(
           this.t(status.swarmEnabled === true ? 'Swarm Mode: enabled' : 'Swarm Mode: disabled'),
           'info',
@@ -570,6 +573,7 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
       )
       if (!operation.valid()) return
       this.poller.accept(current.ref, result.status)
+      this.options.ctx.emit('mayfly/swarm-state-changed')
       this.options.notice.set(result.message, 'info')
     } catch (error) {
       if (operation.valid()) {
@@ -1616,6 +1620,11 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
     if (result === undefined || !result.ok) {
       this.status.set(null)
       return
+    }
+    const nextSwarm = result.value.swarmEnabled === true
+    if (nextSwarm !== this.lastSwarmEnabled) {
+      this.lastSwarmEnabled = nextSwarm
+      this.options.ctx.emit('mayfly/swarm-state-changed')
     }
     this.status.set(buildSandboxStatusNode(result.value))
   }

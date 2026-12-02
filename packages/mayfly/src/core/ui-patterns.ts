@@ -85,7 +85,8 @@ function framedTopRule(title: string, badges: string, width: number, paint: (tex
   const inner = width - 2
   const titleWidth = title.length === 0 ? 0 : visibleWidth(title) + 2
   const badgeWidth = badges.length === 0 ? 0 : visibleWidth(badges) + 2
-  const showBadges = badgeWidth > 0 && inner - titleWidth - badgeWidth >= 1
+  // Right-aligned rules (the editor) anchor identity/mode badges at the left and elide the right title first.
+  const showBadges = badgeWidth > 0 && (align === 'right' ? inner - badgeWidth >= 1 : inner - titleWidth - badgeWidth >= 1)
   const titleRoom = inner - (showBadges ? badgeWidth : 0) - 3
   // A title that cuts its start keeps its distinguishing end (a path); one that cuts its end keeps its name.
   const elided = (): string => cut === 'start' ? truncateMiddle(title, titleRoom, 'start') : `${sliceByColumn(title, 0, titleRoom - ELLIPSIS_WIDTH, true)}${ELLIPSIS}`

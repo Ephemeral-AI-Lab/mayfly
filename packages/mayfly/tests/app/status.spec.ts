@@ -4,7 +4,6 @@ import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { MayflyStatusService } from '@ephemeral-ai/mayfly-ui/provider'
 import type { MayflyStatusEntry, MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
-import type { focusModeNode } from '../../src/transcript/status-focus.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { plain, plainColors, fakeMayflyComponents } from './render-fixture.ts'
 import { HostKey } from '../../src/client/types.ts'
@@ -20,7 +19,6 @@ vi.mock('../../src/transcript/status-shed.ts', async importOriginal => {
 
 const components = fakeMayflyComponents()
 const colors = plainColors()
-type MayflyFocusMode = Parameters<typeof focusModeNode>[0]
 
 function facts(overrides: Partial<RemotePresentationFacts> = {}): RemotePresentationFacts {
   return {
@@ -39,7 +37,9 @@ async function mount(initial: RemoteStatusSnapshot, paths?: { home?: () => strin
   const lane = { entries: [] as MayflyStatusEntry[], entered: false, active: undefined as string | undefined }
   const dispose = vi.fn()
   const on = vi.spyOn(ctx, 'on')
+  const screenState = { rows: 24 }
   const screen = {
+    get rows() { return screenState.rows },
     mountNodeSlot: vi.fn(() => ({ set: (node: MayflyUiNode | null) => { publications.push(node) }, dispose })),
     views: {
       statusEntries: () => lane.entries,
@@ -58,11 +58,11 @@ async function mount(initial: RemoteStatusSnapshot, paths?: { home?: () => strin
   const rows = (width: number): string[] => {
     const node = publications.at(-1)
     if (node == null) return []
-    const compiled = compileMayflyUiNode(node, { components, colors, getViewport: () => ({ columns: width, rows: 24 }), screenMode: 'alternate', emit: () => {} })
+    const compiled = compileMayflyUiNode(node, { components, colors, getViewport: () => ({ columns: width, rows: screenState.rows }), screenMode: 'alternate', emit: () => {} })
     expect(compiled.ok).toBe(true)
     return plain((compiled.ok ? compiled.value.component : compiled.errorComponent).render(width)).map(row => row.trimEnd())
   }
-  return { ctx, on, status, publications, screen, lane, listeners, owner, handle, rows, update(next: RemoteStatusSnapshot) { snapshot = next; handle.refresh() } }
+  return { ctx, on, status, publications, screen, screenState, lane, listeners, owner, handle, rows, update(next: RemoteStatusSnapshot) { snapshot = next; handle.refresh() } }
 }
 
 describe('mountRemoteStatus', () => {
@@ -70,36 +70,52 @@ describe('mountRemoteStatus', () => {
     const current = { presentation: facts({ reasoningEffort: 'high' }), values: {
       modelSelection: { next: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' } },
       contextPressure: { projectedTokens: 100, contextWindow: 1000 },
-    }, conversation: 'subagent' as const, access }
+    }, access }
     const mounted = await mount(current)
     try {
       expect(mounted.rows(160).join('\n')).toContain('deepseek/deepseek-chat')
-      expect(mounted.rows(160).join('\n')).toContain('subagent')
       expect(mounted.rows(160).join('\n')).not.toMatch(/High|Max|ctx/u)
       mounted.update({ ...current, access: 'interactive' })
       expect(mounted.rows(160).join('\n')).toContain('Max')
       expect(mounted.rows(160).join('\n')).toContain('ctx')
     } finally { await mounted.owner.dispose() }
   })
-  it('shows the shared inverse focus chip and withdraws it on prompt return and unload', async () => {
-    const mounted = await mount({ presentation: facts(), values: {} })
+  it('separates readonly environment telemetry from interactive views, anchors the view chip on the right, and collapses on short terminals', async () => {
+    const mounted = await mount({ presentation: facts(), values: { contextPressure: { pressureTokens: 512, contextWindow: 2048 } } })
     try {
-      const queued = mounted.on.mock.calls.find(call => call[0] === 'mayfly/focus-mode-changed')?.[1] as ((mode: MayflyFocusMode) => void) | undefined
-      expect(queued).toBeTypeOf('function')
-      for (const mode of ['conversation', 'search', 'search-select', 'view'] as const) {
-        mounted.ctx.emit('mayfly/focus-mode-changed', mode)
-        const node = mounted.status.list().find(entry => entry.id === 'mayfly.status.focus')!.node
-        expect(node).toMatchObject({ kind: 'rich-text', spans: [{ text: ` ${mode === 'search-select' ? 'search' : mode} `, tone: 'primary', styles: ['strong', 'inverse'] }] })
-        expect(mounted.rows(160).join('\n')).toContain(mode === 'search-select' ? 'search' : mode)
-        for (const width of [1, 8, 20, 40, 80, 160]) {
-          expect(mounted.rows(width).every(row => components.visibleWidth(row) <= width)).toBe(true)
-        }
+      expect(mounted.rows(160)).toHaveLength(1)
+      mounted.lane.entries = [{ id: 'views/agents', definition: { id: 'views/agents', priority: 11 }, node: { kind: 'text', content: '● agents 1/2' }, revision: 1 }]
+      for (const listener of mounted.listeners) listener()
+      const twoRows = mounted.rows(120)
+      expect(twoRows).toHaveLength(2)
+      expect(twoRows[0]).toContain('deepseek/deepseek-chat')
+      expect(twoRows[0]).not.toContain('agents')
+      expect(twoRows[1]).toContain('● agents 1/2')
+      expect(twoRows[1]).not.toContain('view')
+      const colBefore = twoRows[1]!.indexOf('● agents 1/2')
+
+      mounted.lane.entered = true
+      mounted.lane.active = 'agents'
+      for (const listener of mounted.listeners) listener()
+      const entered = mounted.rows(120)
+      expect(entered).toHaveLength(3)
+      expect(entered[1]!.indexOf('● agents 1/2')).toBe(colBefore)
+      expect(entered[1]!.trimEnd().endsWith('view')).toBe(true)
+      expect(entered[2]).toContain('━')
+      for (const width of [1, 8, 20, 40, 80, 160]) {
+        expect(mounted.rows(width).every(row => components.visibleWidth(row) <= width)).toBe(true)
       }
-      mounted.ctx.emit('mayfly/focus-mode-changed', 'prompt')
-      expect(mounted.status.list().find(entry => entry.id === 'mayfly.status.focus')!.node).toBeNull()
+
+      // Short terminal collapses unentered views into a single row and restores Row 2 when entered.
+      mounted.lane.entered = false
+      mounted.screenState.rows = 16
+      for (const listener of mounted.listeners) listener()
+      const compact = mounted.rows(120)
+      expect(compact).toHaveLength(1)
+      expect(compact[0]).toContain('● agents 1/2')
+      expect(compact[0]).toContain('deepseek/deepseek-chat')
+
       await mounted.handle.dispose()
-      queued!('conversation')
-      mounted.ctx.emit('mayfly/focus-mode-changed', 'search')
       expect(mounted.status.list()).toEqual([])
     } finally { await mounted.owner.dispose() }
   })
@@ -159,10 +175,11 @@ describe('mountRemoteStatus', () => {
     mounted.lane.entered = true
     mounted.lane.active = 'jobs'
     for (const listener of mounted.listeners) listener()
-    expect(mounted.rows(160)).toHaveLength(2)
+    expect(mounted.rows(160)).toHaveLength(3)
     expect(mounted.rows(160)[0]).toContain('feature')
-    expect(mounted.rows(160)[0]).toContain('jobs 2')
-    expect(mounted.rows(160)[1]).toContain('━')
+    expect(mounted.rows(160)[1]).toContain('jobs 2')
+    expect(mounted.rows(160)[1]).toContain('view')
+    expect(mounted.rows(160)[2]).toContain('━')
     for (const width of [1, 2, 3, 8, 12, 20, 40, 60, 80, 160]) {
       for (const row of mounted.rows(width)) expect(components.visibleWidth(row), `${width}: ${row}`).toBeLessThanOrEqual(width)
     }

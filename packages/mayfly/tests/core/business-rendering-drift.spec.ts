@@ -57,6 +57,10 @@ const approvedPresentation = new Set([
   "pointer:packages/mayfly/src/app/operations/update.ts:`v${from} \u2192 v${to}`,",
   "pointer:packages/mayfly/src/transcript/stream-facts.ts:const tokens = mark?.before !== undefined && mark.after !== undefined ? `${approx(mark.before)} \u2192 ${approx(mark.after)} ${t('tokens')}`",
   "pointer:packages/mayfly/src/transcript/tool-calls.ts:const shownPath = (file: TranscriptPatchFileModel): string => file.from === undefined ? underCwd(file.path, cwd) : `${underCwd(file.from, cwd)} \u2192 ${underCwd(file.path, cwd)}`",
+  // Swarm message-board recipient and model-switch arrows, not selection pointers.
+  "pointer:packages/mayfly/src/app/panels/swarm.ts:const mentions = message.mentions.length === 0 ? '' : ` \u2192 ${message.mentions.map(name => `@${name}`).join(' ')}`",
+  "pointer:packages/mayfly/src/transcript/tool-calls-swarm.ts:? `\u2192 ${mentions.map(name => `@${name}`).join(' ')}`",
+  "pointer:packages/mayfly/src/transcript/tool-calls-swarm.ts:target = member !== undefined && model !== undefined ? `${member} \u2192 ${model}` : model ?? member",
 ])
 
 interface Audit {

@@ -23,6 +23,7 @@ import {
   LocalSwarmWorkspaceError,
   LocalSwarmWorkspaceManager,
 } from './local-swarm-workspace.ts'
+import type { MayflySwarmMember, MayflySwarmStatus } from '../types.ts'
 
 /** Canonical names of the 4 Swarm collaboration tools. */
 export const SANDBOX_SWARM_TOOL_NAMES = [
@@ -769,6 +770,104 @@ export class SandboxSwarmCoordinator {
     return `Swarm Mode enabled (${backend})${titleSuffix} · headSeq=${String(record.headSeq)} · members(${String(members.length)}): ${memberSummary}`
   }
 
+  /** Passive, client-safe snapshot of the Swarm owning `sessionId` (root or worker), or `null` when inactive. */
+  getSnapshot(sessionId: string): MayflySwarmStatus | null {
+    if (this.disposed) return null
+    const rootId = this.resolveOwningRootId(sessionId)
+    if (rootId === undefined) return null
+    const record = this.sessions.get(rootId)
+    if (record === undefined || !record.enabled) return null
+    const rootAgent = this.getLiveAgent(rootId)
+    if (!checkSwarmSessionSupport(this.hostCtx, rootId, rootAgent).supported) return null
+    const backend: SwarmBackendKind = this.isCloudSessionBound(rootId) ? 'cloud' : 'local'
+    const coordRoute = record.coordinatorModel ?? resolveAgentCurrentRoute(rootAgent)
+    const rootBranch = backend === 'cloud' ? this.resolveBranchForSession(rootId) : null
+    const rootCwd = backend === 'local' ? (this.resolveCwdForSession(rootId, rootAgent) ?? record.hostRoot) : null
+    const coordinatorMember: MayflySwarmMember = Object.freeze({
+      sessionId: rootId,
+      name: 'coordinator',
+      role: 'coordinator',
+      model: formatRoute(coordRoute),
+      state: this.effectiveCoordinatorState(record),
+      workspace: 'inherit',
+      branch: rootBranch,
+      cwd: rootCwd,
+      addedBy: null,
+      lastPostSeq: record.coordinatorLastPostSeq,
+    })
+    const workerMembers: readonly MayflySwarmMember[] = [...record.workers.values()].map(worker => Object.freeze({
+      sessionId: worker.sessionId,
+      name: worker.name,
+      role: 'worker' as const,
+      model: formatRoute(worker.modelRoute ?? coordRoute),
+      state: this.effectiveWorkerState(record, worker),
+      workspace: worker.workspace,
+      branch: worker.branch ?? (backend === 'cloud' ? this.resolveBranchForSession(worker.sessionId) : null),
+      cwd: worker.cwd ?? (backend === 'local' ? (this.resolveCwdForSession(worker.sessionId, this.getLiveAgent(worker.sessionId)) ?? record.hostRoot) : null),
+      addedBy: worker.addedBy,
+      lastPostSeq: worker.lastPostSeq,
+    }))
+    const members = Object.freeze([coordinatorMember, ...workerMembers])
+    const currentMember = sessionId === rootId
+      ? coordinatorMember
+      : workerMembers.find(member => member.sessionId === sessionId)
+    const current = currentMember === undefined
+      ? undefined
+      : Object.freeze({
+          name: currentMember.name,
+          role: currentMember.role,
+          workspace: currentMember.workspace,
+          branch: currentMember.branch,
+          cwd: currentMember.cwd,
+          addedBy: currentMember.addedBy,
+        })
+    return Object.freeze({
+      enabled: true,
+      rootSessionId: rootId,
+      title: record.title,
+      backend,
+      headSeq: record.headSeq,
+      members,
+      messages: Object.freeze(record.messages.map(msg => Object.freeze({
+        seq: msg.seq,
+        author: msg.author,
+        text: msg.text,
+        mentions: Object.freeze([...msg.mentions]),
+        createdAt: msg.createdAt,
+      }))),
+      ...(current === undefined ? {} : { current }),
+    })
+  }
+
+  /** Terminate one Swarm worker by roster name on behalf of the TUI Remote caller. */
+  async killWorkerByName(sessionId: string, rawWorkerName: string, signal: AbortSignal): Promise<MayflySwarmStatus | null> {
+    if (this.disposed) {
+      throw new SwarmError('SWARM_UNAVAILABLE', 'SandboxSwarmCoordinator has been disposed')
+    }
+    const rootId = this.resolveOwningRootId(sessionId)
+    if (rootId === undefined) {
+      throw new SwarmError('SWARM_UNAVAILABLE', 'Swarm Mode is not active for this session')
+    }
+    const record = this.sessions.get(rootId)
+    if (record === undefined || !record.enabled) {
+      throw new SwarmError('SWARM_UNAVAILABLE', 'Swarm Mode is not active for this session')
+    }
+    const targetName = rawWorkerName.trim()
+    if (targetName === '') {
+      throw new SwarmError('SWARM_INVALID_ARGS', 'Swarm kill requires a non-empty workerName')
+    }
+    if (targetName === 'coordinator') {
+      throw new SwarmError('SWARM_FORBIDDEN', 'Cannot kill coordinator')
+    }
+    const worker = record.workers.get(targetName)
+    if (worker === undefined) {
+      throw new SwarmError('SWARM_NOT_FOUND', `Unknown swarm worker "${targetName}"`)
+    }
+    const backend: SwarmBackendKind = this.isCloudSessionBound(rootId) ? 'cloud' : 'local'
+    await this.performWorkerKill(record, worker, backend, signal)
+    return this.getSnapshot(sessionId)
+  }
+
   /** Consume pending child-spawn metadata during `handleAgentCreated`. */
   consumePendingSpawn(childSessionId: string): PendingSwarmChildSpawn | undefined {
     const spec = this.pendingSpawns.get(childSessionId)
@@ -1443,6 +1542,24 @@ export class SandboxSwarmCoordinator {
       }
     }
 
+    await this.performWorkerKill(record, worker, actor.backend, signal)
+
+    return {
+      action: 'kill',
+      name: worker.name,
+      state: 'killed',
+      branch: worker.branch,
+      headSeq: record.headSeq,
+    }
+  }
+
+  private async performWorkerKill(
+    record: SwarmSessionRecord,
+    worker: SwarmWorkerRecord,
+    backend: SwarmBackendKind,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (worker.state === 'killed') return
     worker.state = 'killed'
     worker.activeRuns = 0
     for (const waiter of [...record.parkedWaiters.values()]) {
@@ -1463,23 +1580,15 @@ export class SandboxSwarmCoordinator {
       await activeHandle.dispose().catch(() => undefined)
     }
     if (worker.workspace !== 'inherit') {
-      if (actor.backend === 'cloud' && this.releaseKilledWorkerWorkspace !== undefined) {
+      if (backend === 'cloud' && this.releaseKilledWorkerWorkspace !== undefined) {
         await this.releaseKilledWorkerWorkspace(worker.sessionId, signal).catch(() => undefined)
-      } else if (actor.backend === 'local') {
+      } else if (backend === 'local') {
         await this.localWorkspaces.releaseWorkerWorkspace(worker.sessionId, signal).catch(() => undefined)
         worker.cwd = null
       }
     }
     this.clearAgentRestrictions(worker.sessionId)
     this.notifyQuiescenceWaiters(record)
-
-    return {
-      action: 'kill',
-      name: worker.name,
-      state: 'killed',
-      branch: worker.branch,
-      headSeq: record.headSeq,
-    }
   }
 
   private expandAddTargets(

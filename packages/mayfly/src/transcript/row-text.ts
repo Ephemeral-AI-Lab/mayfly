@@ -50,6 +50,7 @@ function toolText(entry: ToolEntry): string {
   const head = entry.detail === '' ? entry.name : `${entry.name}(${entry.detail})`
   const fields = partialStrings(entry.arguments).fields
   const plan = fields['plan']
+  if (entry.name === 'post_message' && fields['text'] !== undefined && fields['text'].trim() !== '') return fields['text']
   const web = entry.web === undefined ? undefined : entry.web.kind === 'search'
     ? entry.web.sources.map(source => source.title === undefined ? source.url : `${source.title} ${source.url}`).join('\n')
     : entry.web.url

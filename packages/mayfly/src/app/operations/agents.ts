@@ -10,6 +10,8 @@ import { RemoteFeatureController, type RemoteFeatureOperation, remoteErrorMessag
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
 import { registerRemoteOperationsLocale, type RemoteOperationsContext } from './support.ts'
 import { mountAgentsView } from './agents-view.ts'
+import { createRemoteSwarmSource } from './swarm-source.ts'
+import { mountSwarmView } from './swarm-view.ts'
 import { mountWorkflowFeature } from '../features/workflow.ts'
 
 const COLD_ROLE = 'remote-agents-cold'
@@ -34,6 +36,12 @@ const zh: Readonly<Record<string, string>> = {
   'External subagents have no local conversation': '外部子代理没有本地对话',
   'Select a subagent first': '请先选择一个子代理',
   'agents': '子代理', 'failed': '失败', 'stopped': '已停止', 'Using {tool}': '正在使用 {tool}', 'Thinking…': '思考中…', 'Writing…': '写作中…',
+  'working': '运行中', 'waiting': '待命', 'killed': '已终止', 'kill': '终止', 'Kill': '终止',
+  'Kill Swarm worker?': '终止该 Swarm 成员？',
+  'The worker terminates permanently and its isolated workspace is deleted. Its conversation history stays readable.': '该成员将被永久终止并删除其隔离工作区；其对话历史仍可浏览。',
+  'The coordinator cannot be killed': '无法终止主协调者',
+  'Already killed': '已终止',
+  'Use Esc in the prompt to interrupt the coordinator': '请在输入框按 Esc 中断主协调者',
 }
 
 class RemoteAgentsController extends RemoteFeatureController<RemoteOperationsContext['base']> {
@@ -251,6 +259,8 @@ export function mountRemoteAgentsOperations(context: RemoteOperationsContext): (
     input: { hint: '[interrupt|stop <id>]' }, execute: controller.execute,
   })
   const open = (id: string, signal: AbortSignal): Promise<MayflyUiActionReply> => controller.viewOpen(id, signal)
+  const swarm = createRemoteSwarmSource(context.base, context.presentSlot)
+  context.bindSwarm?.(swarm)
   const offAgents = mountAgentsView(context.base, {
     tree: signal => controller.viewTree(signal),
     interrupt: (id, signal) => controller.viewInterrupt(id, signal),
@@ -260,7 +270,13 @@ export function mountRemoteAgentsOperations(context: RemoteOperationsContext): (
     blocked: reason => controller.blocked(reason),
     children: () => context.options.children?.(),
     subscribeChildren: listener => context.options.subscribeChildren?.(listener) ?? (() => {}),
+    swarm,
+  })
+  const offSwarm = mountSwarmView(context.base, {
+    swarm,
+    open,
+    ...context.options.copy === undefined ? {} : { copy: context.options.copy },
   })
   const offWorkflow = mountWorkflowFeature(context.base, { open })
-  return () => { offWorkflow(); offAgents(); unregister(); controller.dispose() }
+  return () => { offWorkflow(); offSwarm(); offAgents(); swarm.dispose(); unregister(); controller.dispose() }
 }

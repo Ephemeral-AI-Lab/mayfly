@@ -665,6 +665,8 @@ const zh: Readonly<Record<string, string>> = {
   'main': '主会话',
   'btw': '旁问',
   'subagent': '子代理',
+  'worker': '工作节点',
+  'helper': '协作节点',
   'starting a new session': '正在开始新会话',
   'cannot fork while the agent is running': 'Agent 运行时无法派生',
   'forking the current session': '正在派生当前会话',

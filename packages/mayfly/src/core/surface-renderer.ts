@@ -114,6 +114,7 @@ function compile(
     surfaceRuntime: options.runtime,
     ...(options.title === undefined ? {} : { title: options.title }),
     ...(options.escapeHint === undefined ? {} : { escapeHint: options.escapeHint }),
+    ...(options.viewHints === undefined ? {} : { viewsLane: true }),
   })
   /* A non-capturing surface compiles once: the surface compile itself
      reports the interactive controls that disqualify it, so the old
@@ -218,6 +219,8 @@ class PaneComponent implements MayflyFocusable, MayflyPointerTarget {
   }
   /** The semantic control holding focus, so the views lane can tell an editing field from a browsing one. */
   captureFocusIdentity(): MayflyFocusIdentity | undefined { return this.targetValue?.focusTarget?.captureFocusIdentity?.() }
+  /** Whether the panel's last key hit a navigation boundary without changing state. */
+  get lastInputIdle(): boolean | undefined { return this.targetValue?.focusTarget?.lastInputIdle }
   /** The muted row the bottom lane paints in place of `hidden` cut rows. */
   renderOverflow(hidden: number): string {
     return this.colors.textMuted(renderOverflowRow(hidden, this.translate))

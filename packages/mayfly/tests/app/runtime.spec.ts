@@ -177,7 +177,7 @@ vi.mock('../../src/app/configuration-composition.ts', () => ({
 }))
 
 vi.mock('../../src/app/operations-composition.ts', () => ({
-  mountRemoteOperationsComposition: vi.fn(() => ({ commands: [], dispose: mocks.panelDispose })),
+  mountRemoteOperationsComposition: vi.fn(() => ({ commands: [], swarm: () => undefined, subscribeSwarm: () => () => {}, dispose: mocks.panelDispose })),
 }))
 
 vi.mock('../../src/app/editor-composition.ts', () => ({

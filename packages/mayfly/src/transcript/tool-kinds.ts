@@ -12,7 +12,7 @@ import type { MayflyTranslate } from '../frontend/locale.ts'
 import type { ProcessActivity } from '../frontend/models.ts'
 
 /** The bottom view that owns what a call starts or changes, so the stream need not repeat it. */
-export type ToolOwner = 'agents' | 'jobs' | 'workflow' | 'todo' | 'goal'
+export type ToolOwner = 'agents' | 'swarm' | 'jobs' | 'workflow' | 'todo' | 'goal'
 
 /**
  * Where a call is drawn: `full` is a record with a body; `line` is one line, its detail its view's; `quiet` is drawn only at
@@ -68,6 +68,10 @@ const OVERRIDES: Readonly<Record<ProcessActivity, Partial<ToolKind>>> = {
   webFetch: { headed: true, title: 'WebFetch', unit: ['{count} page', '{count} pages'], running: 'Visiting web pages', preparing: 'Preparing to visit web pages' },
   skill: { headed: true, title: 'Skill', unit: ['{count} skill', '{count} skills'], running: 'Loading skills', preparing: 'Loading skills' },
   subagents: { owner: 'agents', placement: 'line', title: 'Subagent', unit: ['{count} subagent', '{count} subagents'], running: 'Coordinating subagents', preparing: 'Preparing to coordinate subagents' },
+  swarm: { owner: 'agents', placement: 'line', mergeable: false, title: 'Swarm', unit: ['{count} swarm action', '{count} swarm actions'], running: 'Coordinating swarm', preparing: 'Preparing swarm action' },
+  swarmBoard: { owner: 'swarm', placement: 'line', mergeable: false, title: 'Board', unit: ['{count} board post', '{count} board posts'], running: 'Posting to board', preparing: 'Preparing board post' },
+  swarmRead: { owner: 'swarm', placement: 'quiet', mergeable: true, title: 'Board read', unit: ['{count} board read', '{count} board reads'], running: 'Reading board', preparing: 'Preparing to read board' },
+  swarmWait: { owner: 'swarm', placement: 'line', mergeable: false, title: 'Board wait', unit: ['{count} board wait', '{count} board waits'], running: 'Waiting for board', preparing: 'Preparing to wait for board' },
   workflow: { owner: 'workflow', placement: 'line', mergeable: false, title: 'Workflow', running: 'Running a workflow', preparing: 'Preparing a workflow' },
   jobs: { owner: 'jobs', placement: 'quiet', mergeable: false, title: 'Jobs', running: 'Checking jobs', preparing: 'Checking jobs' },
   todo: { ...PLAN_KIND, owner: 'todo' },

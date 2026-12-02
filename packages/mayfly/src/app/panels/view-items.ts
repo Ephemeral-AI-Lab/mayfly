@@ -35,7 +35,13 @@ function groupHeadingCount(items: readonly MayflyListItem[]): number {
 }
 
 /** Build the shared selectable list view with stable padding and hidden actions; header rows take from the list's rows. */
-export function remoteViewList(id: string, items: readonly MayflyListItem[], actions: MayflyUiNode, header: readonly MayflyUiNode[] = []): MayflyUiNode {
+export function remoteViewList(
+  id: string,
+  items: readonly MayflyListItem[],
+  actions: MayflyUiNode,
+  header: readonly MayflyUiNode[] = [],
+  acceptVerb: 'open' | 'choose' | 'expand' | 'edit' | 'restore' | 'none' = 'open',
+): MayflyUiNode {
   const maxRows = REMOTE_VIEW_PANEL_ROWS - header.length
   const occupied = items.length + groupHeadingCount(items)
   const padding = Array.from({ length: Math.max(0, maxRows - occupied) }, (_, index): MayflyListItem => ({
@@ -45,7 +51,7 @@ export function remoteViewList(id: string, items: readonly MayflyListItem[], act
   }))
   return ui.stack.column([
     ...header,
-    ui.list({ id, role: 'browse', items: [...items, ...padding], maxRows, acceptVerb: 'open', autofocus: true }),
+    ui.list({ id, role: 'browse', items: [...items, ...padding], maxRows, acceptVerb, autofocus: true }),
     actions,
   ])
 }

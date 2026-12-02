@@ -40,6 +40,7 @@ import { RemoteMessageFeedbackController } from './interactions/message-feedback
 import { RemotePlainPanels } from './interactions/plain-panels.ts'
 import { mountRemoteOperationsComposition, type RemoteOperationsCompositionHandle } from './operations-composition.ts'
 import { RemotePanelController } from './panels.ts'
+import { formatSwarmWorkspace } from './panels/swarm.ts'
 import { RemoteSideViews } from './side-views.ts'
 import { RemoteStartupController } from './startup.ts'
 import { mountRemoteStatus, type RemoteStatusHandle } from './status.ts'
@@ -323,14 +324,39 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       const navigation = sideViews?.navigation()
       const t = interactionTranslator(ctx)
       const keyHint = (id: string) => ctx.mayflyKeymap.getKeys(id).map(displayKey).join('/')
+      const swarm = operations?.swarm()
+      const swarmCurrent = swarm?.enabled === true ? swarm.current : undefined
+      const conversationKind = sideViews?.kind()
+      const identity = swarmCurrent !== undefined ? {
+        label: `@${swarmCurrent.name}`,
+        ...(swarmCurrent.role === 'worker' ? { role: t(swarmCurrent.addedBy !== null && swarmCurrent.addedBy !== 'coordinator' ? 'helper' : 'worker') } : {}),
+      } : conversationKind === undefined ? undefined : {
+        label: t(conversationKind === 'primary' ? 'main' : conversationKind),
+      }
+      const swarmTitle = swarmCurrent === undefined ? undefined
+        : swarmCurrent.role === 'coordinator'
+          ? (swarm!.title ?? undefined)
+          : (formatSwarmWorkspace(swarmCurrent, swarm!.backend) ?? swarm!.title ?? undefined)
+      const counterpartLabel = navigation === undefined ? undefined
+        : swarm?.enabled === true
+          ? (navigation.counterpart === 'primary'
+              ? 'coordinator'
+              : swarm.members.find(member => member.sessionId === navigation.counterpartSessionId)?.name ?? t(navigation.counterpart))
+          : t(navigation.counterpart === 'primary' ? 'main' : navigation.counterpart)
+      const view = side === undefined
+        ? { kind: 'primary' as const, access: 'interactive' as const }
+        : swarmCurrent?.role === 'worker'
+          ? { ...side.facts, label: swarmCurrent.name }
+          : side.facts
       return {
-        view: side === undefined ? { kind: 'primary', access: 'interactive' } : side.facts,
-        title: side !== undefined && side.facts.access !== 'interactive' ? side.facts.label ?? facts.title : facts.title,
+        view,
+        title: swarmTitle ?? (side !== undefined && side.facts.access !== 'interactive' ? side.facts.label ?? facts.title : facts.title),
+        identity,
         running: facts.active,
         quietHints: settings.quietHints,
         hostKey: facts.ref?.host,
         sessionId: facts.ref?.sessionId,
-        toggle: navigation === undefined ? undefined : `${keyHint('mayfly.interaction.toggle-agent-view')} ${t(navigation.counterpart === 'primary' ? 'main' : navigation.counterpart)} · ${keyHint('mayfly.interaction.close-agent-view')} ${t(navigation.close === 'subagent' ? 'detach' : 'close')}`,
+        toggle: navigation === undefined ? undefined : `${keyHint('mayfly.interaction.toggle-agent-view')} ${counterpartLabel!} · ${keyHint('mayfly.interaction.close-agent-view')} ${t(navigation.close === 'subagent' ? 'detach' : 'close')}`,
         slashHint: editorComposition?.controller.slashHint(),
       }
     })
@@ -501,6 +527,11 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       closePresent: ref => { sideViews!.close(ref) },
       copy: (text) => editorComposition!.controller.copyText(text),
     })
+    ctx.effect(() => operations!.subscribeSwarm(() => {
+      if (lifetime.signal.aborted) return
+      editor?.refresh()
+      screen.requestRender()
+    }))
     commandSource = mergeRemoteFeatureCommandSources(
       features.commands,
       configuration.commands,
@@ -528,7 +559,6 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     status = mountRemoteStatus(ctx, () => ({
       presentation: displayedFacts(),
       values: (sideViews!.sessionFacts() ?? conversation!.sessionFacts()).values,
-      conversation: sideViews!.kind(),
       access: sideViews!.selected()?.facts.access,
     }), {
       home: () => app?.activeClient?.remote.$host.home ?? '',

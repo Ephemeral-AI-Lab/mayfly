@@ -26,6 +26,7 @@ import { ellipsize } from './present.ts'
 import { deletesFiles } from './request-facts.ts'
 import { kindOf, unitPhrase } from './tool-kinds.ts'
 import { mcpArguments, mcpNameOf, mcpResultRows } from './tool-calls-mcp.ts'
+import { swarmToolPresentation } from './tool-calls-swarm.ts'
 
 /** Rows a verbose block's body shows. */
 export const VERBOSE_BODY_ROWS = 6
@@ -618,6 +619,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const web = entry.web
   const text = entry.result?.text ?? ''
   const mcp = entry.activity === 'mcp' ? { ...mcpNameOf(entry.name), ...mcpArguments(entry.arguments) } : undefined
+  const swarm = swarmToolPresentation(entry.activity, entry.arguments, entry.result?.text, state === 'ok', t)
   const images = entry.images ?? []
   // A call whose arguments still stream names the target as far as they have gone.
   const fields = entry.preparing === undefined ? undefined : partialStrings(entry.arguments).fields
@@ -629,7 +631,8 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const salient = ownedTarget(entry) ?? ellipsize(sanitizePluginText(fields === undefined ? entry.detail : argumentDetail(fields)), TARGET_MAX_CHARS)
   const further = command === undefined ? NO_ROWS : allLines(command)
   // The arguments the model gave: a command, a query, an address, else the salient one (not the tool's own name).
-  const target = mcp !== undefined ? mcp.target
+  const target = swarm !== undefined ? swarm.target
+    : mcp !== undefined ? mcp.target
     : command !== undefined ? ellipsize(`${linesOf(command).find(line => line.trim() !== '') ?? command}${further.total > 1 ? ' …' : ''}`, COMMAND_MAX_CHARS)
     : web?.kind === 'fetch' ? web.url
     : entry.activity === 'webSearch' && salient !== '' ? `"${salient}"`
@@ -638,6 +641,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   if (entry.result !== undefined) {
     if (interruption !== undefined) outcome.push(interruptionText(interruption, t))
     else if (state === 'error') outcome.push(exit ?? reason(text, cwd))
+    else if (swarm !== undefined) outcome.push(...swarm.outcome)
     else if (background) outcome.push(t('background'))
     else if (mcp !== undefined) outcome.push(...mcpOutcome(images, text, t))
     else if (web?.kind === 'fetch') {
@@ -652,7 +656,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const plan = entry.name === 'exit_plan_mode' && (state === 'ok' || (state === 'error' && interruption === undefined))
   const revision = plan && state === 'error' ? /their feedback: ([\s\S]+)$/u.exec(entry.result?.text ?? '')?.[1] : undefined
   const sentBack = revision !== undefined && revision.trim() !== ''
-  const name = plan ? t(state === 'ok' ? 'Plan approved' : sentBack ? 'Plan sent back' : 'Plan rejected') : mcp?.tool ?? nameOf(entry.name)
+  const name = plan ? t(state === 'ok' ? 'Plan approved' : sentBack ? 'Plan sent back' : 'Plan rejected') : swarm?.name ?? mcp?.tool ?? nameOf(entry.name)
   const planText = plan ? partialStrings(entry.arguments).fields['plan'] : undefined
   // A question the user answered reads as what happened; Verbose lists each question with its answer.
   const answered = entry.activity === 'questions' && state === 'ok' && interruption === undefined ? answeredQuestions(entry, t) : undefined

@@ -25,6 +25,7 @@ import type {
   MayflySandboxImportPreview,
   MayflySandboxStatus,
   MayflySandboxWorkspaceConfig,
+  MayflySwarmStatus,
 } from '../types.ts'
 import type {
   E2bDriverConfig,
@@ -1447,6 +1448,28 @@ export class MayflySandboxService extends Service {
         entry.approvalLeases.delete(key)
         lease.release()
       }
+    }
+  }
+
+  /** Purely passive readonly Swarm snapshot anchored to the owning root Session, or `null` when Swarm is inactive. */
+  getSwarmStatus(sessionId: string): MayflySwarmStatus | null {
+    if (this.disposed) return null
+    return this.swarm.getSnapshot(sessionId)
+  }
+
+  /** Terminate one Swarm worker cleanly (activation, waiters, and isolated workspace). */
+  async killSwarmWorker(sessionId: string, workerName: string, signal: AbortSignal): Promise<MayflySwarmStatus | null> {
+    if (this.disposed) {
+      throw new RemoteError('mayflyHost/sandbox-unavailable', 'Swarm service has been disposed', { sessionId: sessionId as never })
+    }
+    const combinedSignal = AbortSignal.any([this.lifetime.signal, signal])
+    combinedSignal.throwIfAborted()
+    try {
+      return await this.swarm.killWorkerByName(sessionId, workerName, combinedSignal)
+    } catch (error) {
+      if (error instanceof RemoteError) throw error
+      const rawMessage = error instanceof Error ? error.message : String(error)
+      throw new RemoteError('mayflyHost/swarm-action-failed', redactSecrets(rawMessage), { sessionId: sessionId as never, workerName })
     }
   }
 
