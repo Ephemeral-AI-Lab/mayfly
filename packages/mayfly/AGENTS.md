@@ -656,8 +656,10 @@ epoch of the surface (`MayflyUiSurfaceRuntime.epoch`). The rules a painter lives
   starts at, and a horizontal stack that remembers composited rows.
 - Pages switched in place keep one height, the tallest page's at the current
   width and viewport: `holdHeight` (`core/ui-stacks.ts`) pads the page on show
-  for tab pages (`PageHold`) and for the views lane. Components never pin page
-  heights of their own to the same end.
+  for tab pages (`PageHold`), while the views lane pads to the current tallest
+  sibling view (capped at `VIEWS_MAX_ROWS`) without latching transient
+  expanded heights across collapse or exit. Components never pin page heights
+  of their own to the same end.
 
 Every spec outside `tests/perf/` runs with `MAYFLY_UI_VERIFY_MEMO=1` (the vitest
 `suite` project): every memo hit paints again and throws when the rows differ. A

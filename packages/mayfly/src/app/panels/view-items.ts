@@ -5,7 +5,7 @@
 
 import { ui, type MayflyInlineSpan, type MayflyListItem, type MayflyStatusNode, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 
-/** Fixed row count of an expanded status view. */
+/** Maximum visible rows of an expanded status view before its list windows. */
 const REMOTE_VIEW_PANEL_ROWS = 7
 
 /** Build one compact mark/label/progress summary. */
@@ -22,19 +22,7 @@ function remoteSummary(mark: MayflyInlineSpan, label: string, progress: string):
   return ui.richText([mark, { text: ' ' }, { text: `${label} `, tone: 'muted' }, { text: progress }])
 }
 
-function groupHeadingCount(items: readonly MayflyListItem[]): number {
-  let count = 0
-  let current: string | undefined
-  for (const item of items) {
-    if (item.group !== undefined && item.group !== current) {
-      count += 1
-      current = item.group
-    }
-  }
-  return count
-}
-
-/** Build the shared selectable list view with stable padding and hidden actions; header rows take from the list's rows. */
+/** Build the shared selectable list view with hidden actions; header rows take from the list's visible row window. */
 export function remoteViewList(
   id: string,
   items: readonly MayflyListItem[],
@@ -42,16 +30,10 @@ export function remoteViewList(
   header: readonly MayflyUiNode[] = [],
   acceptVerb: 'open' | 'choose' | 'expand' | 'edit' | 'restore' | 'none' = 'open',
 ): MayflyUiNode {
-  const maxRows = REMOTE_VIEW_PANEL_ROWS - header.length
-  const occupied = items.length + groupHeadingCount(items)
-  const padding = Array.from({ length: Math.max(0, maxRows - occupied) }, (_, index): MayflyListItem => ({
-    id: `${id}-pad-${String(index)}`,
-    label: '',
-    gap: true,
-  }))
+  const maxRows = Math.max(1, REMOTE_VIEW_PANEL_ROWS - header.length)
   return ui.stack.column([
     ...header,
-    ui.list({ id, role: 'browse', items: [...items, ...padding], maxRows, acceptVerb, autofocus: true }),
+    ui.list({ id, role: 'browse', items, maxRows, acceptVerb, autofocus: true }),
     actions,
   ])
 }

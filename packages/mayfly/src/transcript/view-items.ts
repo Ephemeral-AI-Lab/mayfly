@@ -1,6 +1,6 @@
 import { ui, type MayflyInlineSpan, type MayflyStatusNode, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 
-/** The rows of every expanded panel; a longer panel scrolls and counts the rows below. */
+/** Maximum rows of an expanded view scroll; shorter panels fit their content and longer panels scroll. */
 const VIEW_PANEL_ROWS = 7
 
 /**
@@ -30,7 +30,7 @@ function summaryNode(mark: MayflyInlineSpan, label: string, progress: string): M
  * @returns the panel node.
  */
 export function viewPanel(id: string, rows: readonly MayflyUiNode[], actions?: MayflyUiNode): MayflyUiNode {
-  const scroll = ui.scroll(ui.stack.column(rows), { id, height: VIEW_PANEL_ROWS, expandable: false, more: true, scrollbar: rows.length > VIEW_PANEL_ROWS })
+  const scroll = ui.scroll(ui.stack.column(rows), { id, height: VIEW_PANEL_ROWS, fit: true, expandable: false, more: true, scrollbar: rows.length > VIEW_PANEL_ROWS })
   return actions === undefined ? scroll : ui.stack.column([scroll, actions])
 }
 

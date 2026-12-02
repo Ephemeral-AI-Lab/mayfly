@@ -1,6 +1,6 @@
 /**
  * Lifecycle owner for the Swarm shared-board status view (`mayfly.view.swarm`):
- * tracks unread sequence watermark per root Session, keeps the 7-row board panel
+ * tracks unread sequence watermark per root Session, keeps the compact board panel
  * synchronized with `RemoteSwarmSource`, and wires `g` (open author) and `c` (copy).
  * @module @ephemeral-ai/mayfly/app/operations/swarm-view
  */
@@ -41,6 +41,8 @@ const zh: Readonly<Record<string, string>> = {
   'copy': '复制',
   'Copied board message #{seq}': '已复制白板消息 #{seq}',
   'Clipboard copy is unavailable': '剪贴板复制不可用',
+  '… +{count} more line · c copy': '… 另有 {count} 行 · 按 c 复制',
+  '… +{count} more lines · c copy': '… 另有 {count} 行 · 按 c 复制',
 }
 
 /** External operations invoked by the Swarm shared-board view. */

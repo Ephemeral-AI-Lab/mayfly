@@ -259,10 +259,13 @@ describe('ViewsLane painting', () => {
     expect(plain(lane.panel(60)).filter(row => row !== '')).toEqual(['one', 'two'])
   })
 
-  it('shows the lane at most a third of the terminal, at least four rows, and names the rows it cuts', () => {
+  it('shows the lane at most a third of the terminal (capped at 12 rows), at least four rows, and names the rows it cuts', () => {
     const { lane, size } = harness()
     view(lane, 'a', { rows: Array.from({ length: 20 }, (_, index) => `row ${String(index)}`) })
     lane.enter()
+    size.rows = 60
+    expect(lane.panel(40)).toHaveLength(12)
+    expect(lane.viewport()).toEqual({ columns: 40, rows: 12 })
     size.rows = 30
     const rows = lane.panel(40)!
     expect(rows).toHaveLength(10)
@@ -273,6 +276,40 @@ describe('ViewsLane painting', () => {
     expect(lane.viewport().rows).toBe(4)
     size.rows = 3
     expect(lane.viewport().rows).toBe(4)
+  })
+
+  it('shrinks immediately when an expanded panel collapses and clears cached sibling heights on leave or invalidate', () => {
+    const { lane, size } = harness()
+    size.rows = 48
+    let swarmRows = ['header', 'msg 1', 'hint']
+    let agentRows = ['coordinator', 'worker-1']
+    const agentsReg = lane.register({ id: 'agents', priority: 1, summary: summary('agents') })
+    const agentsTarget = { focused: false, render: () => [...agentRows], invalidate: vi.fn(), handleInput: vi.fn() }
+    agentsReg.setPanel(agentsTarget, agentsTarget)
+    const swarmReg = lane.register({ id: 'swarm', priority: 2, summary: summary('swarm') })
+    const swarmTarget = { focused: false, render: () => [...swarmRows], invalidate: vi.fn(), handleInput: vi.fn() }
+    swarmReg.setPanel(swarmTarget, swarmTarget)
+
+    lane.enter('swarm')
+    expect(plain(lane.panel(60))).toEqual(['header', 'msg 1', 'hint'])
+
+    // Expanding a board post grows the panel with no trailing blanks.
+    swarmRows = ['header', 'msg 1', 'line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'hint']
+    expect(plain(lane.panel(60))).toHaveLength(8)
+    expect(plain(lane.panel(60)).every(row => row !== '')).toBe(true)
+
+    // Collapsing immediately restores compact height instead of latching the expanded peak.
+    swarmRows = ['header', 'msg 1', 'hint']
+    expect(plain(lane.panel(60))).toEqual(['header', 'msg 1', 'hint'])
+
+    // Leaving and re-entering re-measures siblings cleanly when a sibling shrank.
+    agentRows = ['coordinator', 'worker-1', 'worker-2', 'worker-3', 'worker-4']
+    lane.invalidate()
+    expect(plain(lane.panel(60))).toHaveLength(6)
+    lane.leave()
+    agentRows = ['coordinator']
+    lane.enter('swarm')
+    expect(plain(lane.panel(60))).toEqual(['header', 'msg 1', 'hint'])
   })
 
   it('clamps rows wider than the width', () => {

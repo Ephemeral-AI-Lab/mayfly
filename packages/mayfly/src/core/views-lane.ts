@@ -27,8 +27,7 @@ import { matchesKeyAction } from './key-matching.ts'
 import { normalizePointerHit, type MayflyPointerEvent, type MayflyPointerHit, type MayflyPointerTarget } from './mouse.ts'
 import type { MayflyGlyphMode } from './glyphs.ts'
 import { renderHintRow, renderOverflowRow, type HintPart } from './ui-patterns.ts'
-import { concatRows, mapRows, sliceRows } from './ui-rows.ts'
-import { holdHeight, type PagePeaks } from './ui-stacks.ts'
+import { blankRows, concatRows, mapRows, sliceRows } from './ui-rows.ts'
 import type { MayflyComponent, MayflyFocusable, MayflyKeymap, MayflySemanticColors } from './types.ts'
 import { sliceByColumn, visibleWidth } from './width.ts'
 
@@ -36,6 +35,8 @@ import { sliceByColumn, visibleWidth } from './width.ts'
 export const VIEWS_FOCUS_ID = '@views'
 /** The smallest the entered lane gets: four panel rows. */
 const VIEWS_MIN_ROWS = 4
+/** Upper cap on the entered lane height so tall terminals never open an oversized bottom drawer. */
+const VIEWS_MAX_ROWS = 12
 
 /** What a view puts in the status row: a motion-free status node. */
 interface ViewSummary {
@@ -95,7 +96,7 @@ export interface ViewsLaneHost {
   /** Hand focus back to what held it before the lane was entered. */
   release(): void
   requestRender(): void
-  /** The terminal's size; the entered lane takes at most a third of its rows. */
+  /** The terminal's size; the entered lane takes at most a third of its rows, capped at {@link VIEWS_MAX_ROWS}. */
   viewport(): { readonly columns: number, readonly rows: number }
 }
 
@@ -161,9 +162,6 @@ export class ViewsLane implements MayflyViewsSource {
   /** Where the active view sorted, so a vanished view hands over to the one now at its place. */
   private activeAt: { readonly priority: number, readonly id: string } | undefined
   private statusMemo: { readonly revision: number, readonly entries: readonly MayflyStatusEntry[] } | undefined
-  /** The tallest the views' panels have been, by size, while the same views are enterable. */
-  private readonly peaks: PagePeaks = new Map()
-  private peaksFor = ''
   /** The other views' heights at one size and lane revision, measured once. */
   private heights: { readonly key: string, readonly rows: Map<string, number> } | undefined
 
@@ -303,6 +301,7 @@ export class ViewsLane implements MayflyViewsSource {
     if (!this.entered) return
     this.entered = false
     this.zone = 'panel'
+    this.heights = undefined
     this.changed()
     // Announced first: what takes the focus back says so itself, and has the last word.
     this.announceEntered()
@@ -392,6 +391,7 @@ export class ViewsLane implements MayflyViewsSource {
     if (!this.entered) return
     this.entered = false
     this.zone = 'panel'
+    this.heights = undefined
     this.changed()
     this.announceEntered()
   }
@@ -413,6 +413,7 @@ export class ViewsLane implements MayflyViewsSource {
 
   /** Drop what the panels cached; the next paint rebuilds from scratch. */
   invalidate(): void {
+    this.heights = undefined
     for (const view of this.views.values()) view.panel?.invalidate()
   }
 
@@ -432,7 +433,7 @@ export class ViewsLane implements MayflyViewsSource {
     return [{ id: 'views', keys: `${displayKey(left)}/${displayKey(right)}`, label: 'items' }]
   }
 
-  /** The panel's viewport while entered: the terminal's width and a third of its rows. */
+  /** The panel's viewport while entered: the terminal's width and up to a third of its rows (capped at {@link VIEWS_MAX_ROWS}). */
   viewport(): { readonly columns: number, readonly rows: number } {
     const size = this.host?.viewport() ?? { columns: 1, rows: 1 }
     return { columns: Math.max(1, size.columns), rows: Math.max(1, this.laneRows(size.rows)) }
@@ -457,12 +458,13 @@ export class ViewsLane implements MayflyViewsSource {
     const available = Math.max(1, Math.floor(width))
     const viewportRows = host.viewport().rows
     const budget = Math.max(1, this.laneRows(viewportRows))
-    // Every view keeps the height of the tallest one (component-development-spec §1 rule 13), so `←/→` never moves the rows.
+    // Pad to the tallest current sibling view so `←/→` never jumps, without latching stale peaks across collapse or exit.
     const key = `${String(available)}|${String(viewportRows)}`
     const base = mapRows(active.panel!.render(available), row => fit(row, available))
     const stripHint = this.zone === 'tabs' ? this.stripHintRow(available) : undefined
     const combined = stripHint === undefined ? base : concatRows(base, [fit(stripHint, available)])
-    const rows = holdHeight(combined, this.heldPeaks(), key, this.othersHeight(active, available, key))
+    const others = this.othersHeight(active, available, key)
+    const rows = combined.length >= others ? combined : concatRows(combined, blankRows(others - combined.length))
     const body = rows.length <= budget || budget <= 1
       ? sliceRows(rows, 0, budget)
       : concatRows(sliceRows(rows, 0, budget - 1), [fit(host.colors.muted(renderOverflowRow(rows.length - budget + 1, host.translate ?? interpolateLocaleMessage)), available)])
@@ -493,13 +495,6 @@ export class ViewsLane implements MayflyViewsSource {
     if (visibleWidth(labeled) <= width) return labeled
     const compact = renderHintRow(parts.map(part => ({ keys: part.keys })), host.colors)
     return visibleWidth(compact) <= width ? compact : undefined
-  }
-
-  /** The remembered heights, forgotten when the set of enterable views changes (a view that left no longer counts). */
-  private heldPeaks(): PagePeaks {
-    const views = this.tabs().map(view => view.id).join('\0')
-    if (views !== this.peaksFor) { this.peaksFor = views; this.peaks.clear() }
-    return this.peaks
   }
 
   /** The tallest of the other enterable views at this size, each measured once per size and lane revision. */
@@ -575,7 +570,7 @@ export class ViewsLane implements MayflyViewsSource {
   }
 
   private laneRows(terminalRows: number): number {
-    return Math.max(VIEWS_MIN_ROWS, Math.floor(terminalRows / 3))
+    return Math.min(VIEWS_MAX_ROWS, Math.max(VIEWS_MIN_ROWS, Math.floor(terminalRows / 3)))
   }
 
   private inRow(): ViewState[] {
@@ -610,6 +605,7 @@ export class ViewsLane implements MayflyViewsSource {
       if (next === undefined) {
         this.entered = false
         this.zone = 'panel'
+        this.heights = undefined
         this.changed()
         this.host?.release()
         this.announceEntered()

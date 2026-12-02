@@ -544,4 +544,53 @@ describe('views lane through the direct pane renderer', () => {
       expect(f.runtime.focused()).toBe(f.runtime.editor)
     } finally { await f.dispose() }
   })
+
+  it('shrinks cleanly back to compact height after collapsing an expanded list body on a tall terminal', async () => {
+    const f = await fixture(createRuntime('alternate', 100, 54), components, { translate: key => key, revision: () => 0 })
+    try {
+      f.register({
+        id: 'agents', placement: 'views', title: 'Agents', priority: 1, summary: item('Agents'),
+        render: () => ui.list({ id: 'agents-list', role: 'browse', items: [{ id: 'a1', label: 'coordinator' }, { id: 'a2', label: 'worker-1' }], maxRows: 7, autofocus: true }),
+      })
+      f.register({
+        id: 'swarm', placement: 'views', title: 'Swarm', priority: 2, summary: item('Swarm'),
+        render: () => ui.stack.column([
+          ui.text('Swarm · local · 1 working'),
+          ui.list({
+            id: 'swarm-board', role: 'browse', maxRows: 6, acceptVerb: 'expand', autofocus: true,
+            items: [
+              { id: '2', label: '#2 worker-1', body: ['line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'line 6', '… +4 more lines · c copy'].join('\n') },
+              { id: '1', label: '#1 coordinator', body: 'Brief' },
+            ],
+          }),
+        ]),
+      })
+      f.register({
+        id: 'todo', placement: 'views', title: 'Todo', priority: 3, summary: item('Todo'),
+        render: () => ui.scroll(ui.stack.column([ui.text('  ● Step 1'), ui.text('  ○ Step 2')]), { id: 'todo-panel', height: 7, fit: true, expandable: false, more: true, scrollbar: false }),
+      })
+      await flush(8)
+      const lane = f.runtime.surfaces.views
+      expect(lane.viewport().rows).toBe(12)
+      f.root.mayflyScreen.enterViews('swarm')
+
+      // Collapsed swarm renders compactly (1 header + 2 items + 1 hint = 4 rows) with zero trailing blanks.
+      const collapsed = plain(lanePanel(lane, 80))
+      expect(collapsed).toHaveLength(4)
+      expect(collapsed.every(row => row.trim() !== '')).toBe(true)
+
+      // Expanding a 7-line body grows smoothly to 11 rows (<= 12 cap) with zero blank padding rows.
+      press(f, '\r')
+      const expanded = plain(lanePanel(lane, 80))
+      expect(expanded).toHaveLength(11)
+      expect(expanded.every(row => row.trim() !== '')).toBe(true)
+      expect(expanded.join('\n')).toContain('… +4 more lines · c copy')
+
+      // Collapsing returns immediately to 4 rows with no latched blank tail.
+      press(f, '\r')
+      const restored = plain(lanePanel(lane, 80))
+      expect(restored).toHaveLength(4)
+      expect(restored.every(row => row.trim() !== '')).toBe(true)
+    } finally { await f.dispose() }
+  })
 })

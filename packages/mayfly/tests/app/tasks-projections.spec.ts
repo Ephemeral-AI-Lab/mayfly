@@ -116,6 +116,7 @@ describe('native Todo projection owner', () => {
     const node = todoPanel(state, translate)
     for (const width of [1, 8, 20, 40, 80, 120]) expect(f.render(node, width).every(row => visibleWidth(row) <= width)).toBe(true)
     expect(f.render(node).join('\n')).toContain('Done')
+    expect(f.render(todoPanel({ history: false, todos: [{ content: 'Step 1', status: 'in_progress' }, { content: 'Step 2', status: 'pending' }], interrupted: false }, translate), 80)).toHaveLength(2)
     expect(todoSummary(state, translate)).not.toBeNull()
     expect(todoSummary({ ...state, done: { total: 3 } }, translate)).not.toBeNull()
     expect(todoPanel({ todos: [], interrupted: false, history: false }, translate)).toBeNull()

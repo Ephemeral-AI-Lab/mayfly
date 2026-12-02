@@ -140,23 +140,39 @@ describe('Swarm panel and workspace formatters', () => {
     const empty = swarmPanel(swarmStatus({ title: null, backend: 'cloud', headSeq: 0, messages: [], members: [member({ role: 'coordinator', state: 'waiting', workspace: 'inherit', branch: 'main' }), member({ name: 'w1', state: 'working', workspace: 'share', branch: 'sub-1' })] }), t)
     expect(JSON.stringify(empty)).toContain('No board messages yet')
     expect(JSON.stringify(empty)).toContain('1 branch')
+    expect(JSON.stringify(empty)).not.toContain('"gap":true')
     fitAllWidths(empty, 'swarmPanel/empty')
 
     const populated = swarmPanel(swarmStatus({
       messages: [
-        message({ seq: 1, author: 'coordinator', text: 'Plain update with no mentions', mentions: [], createdAt: 0 }),
+        message({ seq: 1, author: 'coordinator', text: 'Plain update with no mentions\n\n', mentions: [], createdAt: 0 }),
         message({ seq: 2, author: 'ghost', text: '@all Multi-line\nsecond line', mentions: ['all'] }),
         message({ seq: 3, author: 'auth-impl', text: '   ', mentions: ['coordinator'] }),
+        message({ seq: 4, author: 'auth-impl', text: ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7'].join('\n'), mentions: [] }),
+        message({ seq: 5, author: 'coordinator', text: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9', 'a10'].join('\n'), mentions: ['all'] }),
       ],
     }), t)
     const serialized = JSON.stringify(populated)
+    expect(serialized).not.toContain('"gap":true')
+    expect(serialized.indexOf('"id":"5"')).toBeLessThan(serialized.indexOf('"id":"4"'))
+    expect(serialized.indexOf('"id":"4"')).toBeLessThan(serialized.indexOf('"id":"3"'))
     expect(serialized.indexOf('"id":"3"')).toBeLessThan(serialized.indexOf('"id":"2"'))
     expect(serialized.indexOf('"id":"2"')).toBeLessThan(serialized.indexOf('"id":"1"'))
     expect(serialized).toContain('Auth refactor')
     expect(serialized).toContain('2 worktrees')
     expect(serialized).toContain('Author session is unavailable')
     expect(serialized).toContain('"acceptVerb":"expand"')
+    expect(serialized).toContain('… +1 more line · c copy')
+    expect(serialized).toContain('… +4 more lines · c copy')
+    expect(serialized).not.toContain('a7')
     fitAllWidths(populated, 'swarmPanel/populated')
+
+    // Trailing blank lines are trimmed without truncating messages of 6 lines or fewer.
+    const sixLines = swarmPanel(swarmStatus({
+      messages: [message({ seq: 1, author: 'coordinator', text: '1\n2\n3\n4\n5\n6\n\n', mentions: [] })],
+    }), t)
+    expect(JSON.stringify(sixLines)).toContain('"body":"1\\n2\\n3\\n4\\n5\\n6"')
+    expect(JSON.stringify(sixLines)).not.toContain('more line')
 
     // Singular worktree & cloud plural branches
     const singleWt = swarmPanel(swarmStatus({
@@ -479,7 +495,12 @@ describe('mountSwarmView and unified mountAgentsView in Swarm mode', () => {
     // Author missing fails gracefully
     await expect(f.dispatch(selectEvent(SWARM_VIEW_OPEN_AUTHOR_ID, '4'))).resolves.toEqual({ kind: 'failed', message: 'Author session is unavailable' })
 
-    // Action c copies message text and shows notice
+    // Action c copies full original message text even when the inline body preview is capped
+    const longText = ['line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'line 6', 'line 7', 'line 8'].join('\n')
+    swarm.emit(swarmStatus({ headSeq: 5, messages: [...swarmStatus().messages, message({ seq: 3, author: 'auth-impl', text: 'Latest' }), message({ seq: 4, author: 'ghost', text: 'Ghost post' }), message({ seq: 5, author: 'auth-impl', text: longText })] }))
+    expect(JSON.stringify(f.pane(SWARM_VIEW_ID)?.node)).toContain('… +2 more lines · c copy')
+    await expect(f.dispatch(selectEvent(SWARM_VIEW_COPY_ID, '5'))).resolves.toMatchObject({ kind: 'completed' })
+    expect(copy).toHaveBeenCalledWith(`[#5 auth-impl]\n${longText}`)
     await expect(f.dispatch(selectEvent(SWARM_VIEW_COPY_ID, '2'))).resolves.toMatchObject({ kind: 'completed' })
     expect(copy).toHaveBeenCalledWith('[#2 auth-impl]\n@coordinator @all Done with JWT refresh\nAll tests pass')
     expect(f.options.notice.set).toHaveBeenCalledWith('Copied board message #2', 'success')

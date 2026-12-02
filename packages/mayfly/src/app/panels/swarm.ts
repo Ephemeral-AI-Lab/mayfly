@@ -21,6 +21,8 @@ export const SWARM_VIEW_LIST_ID = 'swarm-board'
 export const SWARM_VIEW_OPEN_AUTHOR_ID = 'swarm-open-author'
 /** Hidden action that copies the focused board message text. */
 export const SWARM_VIEW_COPY_ID = 'swarm-copy'
+/** Maximum body lines shown inline inside the bottom Swarm view before offering copy. */
+const SWARM_BODY_MAX_LINES = 6
 
 /** Format a Swarm member's workspace isolation tag (`wt:<branch>`, `clone:<branch>`, cloud branch, or `inherit`). */
 export function formatSwarmWorkspace(
@@ -91,6 +93,15 @@ function previewLine(text: string): string {
   return first.replace(/\s+/gu, ' ')
 }
 
+function formatMessageBody(text: string, t: MayflyTranslate): string {
+  const trimmed = text.replace(/(?:\r?\n)+$/u, '')
+  const lines = trimmed.split(/\r?\n/u)
+  if (lines.length <= SWARM_BODY_MAX_LINES) return trimmed
+  const hidden = lines.length - SWARM_BODY_MAX_LINES
+  const overflow = t(hidden === 1 ? '… +{count} more line · c copy' : '… +{count} more lines · c copy', { count: hidden })
+  return [...lines.slice(0, SWARM_BODY_MAX_LINES), overflow].join('\n')
+}
+
 function headerNode(swarm: MayflySwarmStatus, t: MayflyTranslate): MayflyUiNode {
   const active = swarm.members.filter(member => member.state !== 'killed')
   const working = active.filter(member => member.state === 'working').length
@@ -135,13 +146,13 @@ function messageRow(message: MayflySwarmBoardMessage, authorExists: boolean, t: 
       },
     ],
     right: clock === '' ? [] : [{ text: clock, tone: 'muted' }],
-    body: message.text,
+    body: formatMessageBody(message.text, t),
     ...(authorExists ? {} : { unavailableActions: { [SWARM_VIEW_OPEN_AUTHOR_ID]: t('Author session is unavailable') } }),
   }
 }
 
 /**
- * The expanded 7-row Swarm shared-board view: 1-line Swarm metadata header + 6-row newest-first
+ * The expanded Swarm shared-board view: 1-line Swarm metadata header + up to 6-row newest-first
  * expandable message board list with `Enter` inline expand, `g` open author, and `c` copy.
  */
 export function swarmPanel(swarm: MayflySwarmStatus | undefined, t: MayflyTranslate): MayflyUiNode | null {
