@@ -30,7 +30,7 @@ describe('the files of a patch', () => {
       { kind: 'A', path: 'src/reorder.ts', added: 2, removed: 0, hiddenLines: 0, hunks: [{ before: '', after: 'export function move() {\n}' }] },
       { kind: 'D', path: 'src/legacy.ts', added: 0, removed: 0, hiddenLines: 0, hunks: [] },
       { kind: 'R', path: 'src/menu.ts', from: 'src/menu-old.ts', added: 2, removed: 2, hiddenLines: 0, hunks: [
-        { before: "keep\nimport './menu-old.css'", after: "keep\nimport './menu.css'" },
+        { header: 'top', before: "keep\nimport './menu-old.css'", after: "keep\nimport './menu.css'" },
         { before: 'a', after: 'b' },
       ] },
       { kind: 'M', path: 'src/list.ts', added: 1, removed: 1, hiddenLines: 0, hunks: [{ before: 'one', after: 'two' }] },
@@ -47,10 +47,26 @@ describe('the files of a patch', () => {
     expect(patchFiles('*** Update File: a\n\n@@\n x\n\n-y').at(0)?.hunks).toEqual([{ before: '\ny', after: '' }])
   })
 
-  it('counts a long hunk whole and cuts what it carries', () => {
+  it('preserves long hunks completely without destructive truncation and trims @@ context headers', () => {
     const long = Array.from({ length: 70 }, (_, index) => `+${String(index)}`).join('\n')
-    const [file] = patchFiles(`*** Add File: big\n${long}`)
-    expect(file).toMatchObject({ added: 70, hiddenLines: 10 })
-    expect(file!.hunks[0]!.after.split('\n')).toHaveLength(60)
+    const [added] = patchFiles(`*** Add File: big\n${long}`)
+    expect(added).toMatchObject({ added: 70, hiddenLines: 0 })
+    expect(added!.hunks[0]!.after.split('\n')).toHaveLength(70)
+
+    const longEdit = [
+      '*** Update File: src/large.ts',
+      '@@   export function compute()   ',
+      ...Array.from({ length: 75 }, (_, i) => `-old_${String(i)}`),
+      ...Array.from({ length: 75 }, (_, i) => `+new_${String(i)}`),
+      '@@   ',
+      '-tail',
+      '+next',
+    ].join('\n')
+    const [edited] = patchFiles(longEdit)
+    expect(edited).toMatchObject({ added: 76, removed: 76, hiddenLines: 0 })
+    expect(edited!.hunks[0]!.header).toBe('export function compute()')
+    expect(edited!.hunks[0]!.before.split('\n')).toHaveLength(75)
+    expect(edited!.hunks[0]!.after.split('\n')).toHaveLength(75)
+    expect(edited!.hunks[1]).toEqual({ before: 'tail', after: 'next' })
   })
 })

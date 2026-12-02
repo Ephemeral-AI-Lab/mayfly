@@ -16,7 +16,9 @@ import {
   type ParameterSchemaSpec,
   type PreToolDecision,
   type ToolExecution,
+  type ToolResult,
 } from '@deepseek-ai/dsh-tools'
+import type { GenericCallView, GenericResultView } from '@deepseek-ai/dsh-tools/presentation'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
   SandboxAgentBinding,
@@ -753,6 +755,200 @@ function assertApprovedConflictsUnchanged(
   )
 }
 
+const MAX_PRESENT_TRANSFER_FILES = 12
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function readTrimmedString(record: Record<string, unknown> | undefined, key: string): string | undefined {
+  const value = record?.[key]
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+function readNumber(record: Record<string, unknown> | undefined, key: string): number {
+  const value = record?.[key]
+  return typeof value === 'number' ? value : 0
+}
+
+function readStringArray(record: Record<string, unknown> | undefined, key: string): readonly string[] {
+  const value = record?.[key]
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map(item => item.trim())
+}
+
+function parseJsonResult(result: ToolResult): Record<string, unknown> | undefined {
+  if (result.isError) return undefined
+  const textBlock = result.content.find(block => block.type === 'text')
+  if (textBlock === undefined || textBlock.type !== 'text') return undefined
+  try {
+    return asRecord(JSON.parse(textBlock.text) as unknown)
+  } catch {
+    return undefined
+  }
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${String(count)} ${count === 1 ? one : many}`
+}
+
+function summarizeTransferScope(paths: readonly string[], fallback: string): string {
+  if (paths.length === 0) return fallback
+  if (paths.length <= 2) return paths.join(', ')
+  return `${paths[0]}, ${paths[1]} +${String(paths.length - 2)} more`
+}
+
+function presentTransferCall(
+  direction: 'import' | 'export',
+  args: { readonly branch?: string, readonly paths?: readonly string[], readonly targetDir?: string, readonly dryRun?: boolean },
+): GenericCallView {
+  const branch = normalizeBranch(args.branch)
+  const targetDir = normalizeTargetDir(args.targetDir)
+  const dryRun = args.dryRun === true
+  const paths = (args.paths ?? []).map(item => item.trim()).filter(item => item !== '')
+  const scope = summarizeTransferScope(
+    paths,
+    direction === 'import' ? 'workspace' : 'branch delta',
+  )
+  const verb = direction === 'import' ? 'Import Host -> Sandbox' : 'Export Sandbox -> Host'
+  const branchPart = branch === undefined ? '' : ` (${branch})`
+  const destPart = targetDir === undefined ? '' : ` -> ${targetDir}`
+  const dryPart = dryRun ? ' [dry run]' : ''
+  return {
+    card: 'generic',
+    title: `${verb}${branchPart}: ${scope}${destPart}${dryPart}`,
+    kind: dryRun ? 'read' : 'move',
+  }
+}
+
+function formatTransferFileLines(entries: readonly string[], totalCount: number, truncated: boolean): readonly string[] {
+  const shown = entries.slice(0, MAX_PRESENT_TRANSFER_FILES)
+  const lines = shown.map(entry => `  ${entry}`)
+  const remaining = Math.max(0, totalCount - shown.length)
+  if (remaining > 0) lines.push(`  … +${String(remaining)} more`)
+  else if (truncated) lines.push('  … (truncated)')
+  return lines
+}
+
+function presentImportResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const branch = readTrimmedString(data, 'branch')
+  if (branch === undefined || typeof data?.['fileCount'] !== 'number') return undefined
+  const dryRun = data['dryRun'] === true
+  const mode = readTrimmedString(data, 'mode') ?? 'workspace'
+  const targetDir = readTrimmedString(data, 'targetDir')
+  const fileCount = data['fileCount']
+  const archiveBytes = readNumber(data, 'archiveBytes')
+  const unchangedCount = readNumber(data, 'unchangedCount')
+  const conflictCount = readNumber(data, 'conflictCount')
+  const excludedSecretsCount = readNumber(data, 'excludedSecretsCount')
+  const conflicts = readStringArray(data, 'conflicts')
+  const skipped = readStringArray(data, 'skipped')
+  const commitId = readTrimmedString(data, 'commitId')
+  const notes = [
+    ...(unchangedCount > 0 ? [`${String(unchangedCount)} unchanged`] : []),
+    ...(conflictCount > 0 ? [plural(conflictCount, 'conflict', 'conflicts')] : []),
+    ...(excludedSecretsCount > 0 ? [`${plural(excludedSecretsCount, 'secret', 'secrets')} excluded`] : []),
+    ...(skipped.length > 0 ? [`${String(skipped.length)} skipped`] : []),
+    ...(commitId === undefined ? [] : [`commit ${commitId}`]),
+  ]
+  const lines: string[] = [
+    `Import Host -> Sandbox (${mode}${dryRun ? ', dry run' : ''}): branch "${branch}"${targetDir === undefined ? '' : ` (${targetDir})`}`,
+    `${plural(fileCount, 'file', 'files')}, ${formatArchiveSize(archiveBytes)}${notes.length === 0 ? '' : ` (${notes.join('; ')})`}`,
+  ]
+  if (conflicts.length > 0) lines.push(`Conflicts (${String(conflictCount)}): ${conflicts.join(', ')}`)
+  if (skipped.length > 0) lines.push(`Skipped (${String(skipped.length)}): ${skipped.join(', ')}`)
+  const rawFiles = Array.isArray(data['files']) ? data['files'] : []
+  const fileEntries: string[] = []
+  for (const item of rawFiles) {
+    if (typeof item === 'string') {
+      fileEntries.push(item)
+      continue
+    }
+    const obj = asRecord(item)
+    const filePath = readTrimmedString(obj, 'path')
+    if (filePath === undefined) continue
+    const status = readTrimmedString(obj, 'status')
+    const symbol = status === 'added' ? '+' : status === 'deleted' ? '-' : '~'
+    const disposition = readTrimmedString(obj, 'disposition')
+    fileEntries.push(`${symbol} ${filePath}${disposition === 'conflict' ? ' (conflict)' : ''}`)
+  }
+  if (fileEntries.length > 0) {
+    lines.push(...formatTransferFileLines(fileEntries, Math.max(fileCount, fileEntries.length), data['truncated'] === true))
+  }
+  const patch = readTrimmedString(data, 'patch')
+  if (patch !== undefined) lines.push('', patch)
+  return {
+    card: 'generic',
+    ...(conflictCount > 0 ? { title: `Import Host -> Sandbox (${branch}): ${plural(conflictCount, 'conflict', 'conflicts')}` } : {}),
+    content: formatTextBlock(lines.join('\n')),
+  }
+}
+
+function presentExportResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const branch = readTrimmedString(data, 'branch')
+  if (branch === undefined || typeof data?.['fileCount'] !== 'number') return undefined
+  const dryRun = data['dryRun'] === true
+  const mode = readTrimmedString(data, 'mode') ?? 'branch'
+  const targetDir = readTrimmedString(data, 'targetDir')
+  const fileCount = data['fileCount']
+  const counts = asRecord(data['counts'])
+  const added = readNumber(counts, 'added')
+  const modified = readNumber(counts, 'modified')
+  const deletedCount = readNumber(counts, 'deleted')
+  const overwriteCount = readNumber(data, 'overwriteCount')
+  const unchangedCount = readNumber(data, 'unchangedCount')
+  const conflictCount = readNumber(data, 'conflictCount')
+  const conflicts = readStringArray(data, 'conflicts')
+  const applied = readStringArray(data, 'applied')
+  const deleted = readStringArray(data, 'deleted')
+  const skipped = readStringArray(data, 'skipped')
+  const notes = [
+    ...(overwriteCount > 0 ? [`${String(overwriteCount)} overwritten`] : []),
+    ...(unchangedCount > 0 ? [`${String(unchangedCount)} unchanged`] : []),
+    ...(conflictCount > 0 ? [plural(conflictCount, 'conflict', 'conflicts')] : []),
+    ...(skipped.length > 0 ? [`${String(skipped.length)} skipped`] : []),
+    ...(data['localDirty'] === true ? ['local git dirty'] : []),
+  ]
+  const lines: string[] = [
+    `Export Sandbox -> Host (${mode}${dryRun ? ', dry run' : ''}): branch "${branch}"${targetDir === undefined ? '' : ` -> ${targetDir}`}`,
+    `${plural(fileCount, 'file', 'files')} (+${String(added)} / ~${String(modified)} / -${String(deletedCount)})${notes.length === 0 ? '' : ` (${notes.join('; ')})`}`,
+  ]
+  if (conflicts.length > 0) lines.push(`Conflicts (${String(conflictCount)}): ${conflicts.join(', ')}`)
+  if (skipped.length > 0) lines.push(`Skipped (${String(skipped.length)}): ${skipped.join(', ')}`)
+  const fileEntries: string[] = []
+  if (dryRun) {
+    const rawFiles = Array.isArray(data['files']) ? data['files'] : []
+    for (const item of rawFiles) {
+      const obj = asRecord(item)
+      const filePath = readTrimmedString(obj, 'path')
+      if (filePath === undefined) continue
+      const status = readTrimmedString(obj, 'status')
+      const symbol = status === 'added' ? '+' : status === 'deleted' ? '-' : '~'
+      const disposition = readTrimmedString(obj, 'disposition')
+      fileEntries.push(`${symbol} ${filePath}${disposition === 'conflict' ? ' (conflict)' : ''}`)
+    }
+  } else {
+    for (const path of applied) fileEntries.push(`~ ${path}`)
+    for (const path of deleted) fileEntries.push(`- ${path}`)
+  }
+  if (fileEntries.length > 0) {
+    lines.push(...formatTransferFileLines(fileEntries, Math.max(fileCount, fileEntries.length), data['truncated'] === true))
+  }
+  const patch = readTrimmedString(data, 'patch')
+  if (patch !== undefined) lines.push('', patch)
+  return {
+    card: 'generic',
+    ...(conflictCount > 0 ? { title: `Export Sandbox -> Host (${branch}): ${plural(conflictCount, 'conflict', 'conflicts')}` } : {}),
+    content: formatTextBlock(lines.join('\n')),
+  }
+}
+
 /**
  * Register the Main-Agent-only `sandbox_import` and `sandbox_export` tools on
  * `ctx.tools` together with their prepended `tools/pre-execute` approval gate.
@@ -806,6 +1002,8 @@ export function registerSandboxTransferTools(
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: args => args.dryRun === true,
+    presentCall: args => presentTransferCall('import', args),
+    presentResult: (_args, result) => presentImportResult(result),
     execute: async (args, exec) => {
       const pending = takePendingTransfer(exec.callId)
       try {
@@ -854,6 +1052,8 @@ export function registerSandboxTransferTools(
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: args => args.dryRun === true,
+    presentCall: args => presentTransferCall('export', args),
+    presentResult: (_args, result) => presentExportResult(result),
     execute: async (args, exec) => {
       const pending = takePendingTransfer(exec.callId)
       try {

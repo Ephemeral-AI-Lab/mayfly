@@ -65,9 +65,24 @@ describe('partialStrings', () => {
     expect(partialStrings(text)).toEqual({ fields: { f: 'kept' } })
   })
 
-  it('does not split a skipped value at a comma or bracket inside its strings', () => {
+  it('extracts closed and streaming top-level string arrays without splitting brackets inside strings', () => {
     const text = '{"a": ["x,]", "y\\"}"], "b": "after"}'
-    expect(partialStrings(text)).toEqual({ fields: { b: 'after' } })
+    expect(partialStrings(text)).toEqual({ fields: { b: 'after' }, arrays: { a: ['x,]', 'y"}'] } })
+    expect(partialStrings('{"queries": ["pi-tui", "ansi w')).toEqual({
+      fields: {},
+      arrays: { queries: ['pi-tui', 'ansi w'] },
+      open: 'queries',
+    })
+    expect(partialStrings('{"queries": ["pi-tui"] , "note": "streaming')).toEqual({
+      fields: { note: 'streaming' },
+      arrays: { queries: ['pi-tui'] },
+      open: 'note',
+    })
+    expect(partialStrings('{"queries": []}')).toEqual({ fields: {}, arrays: { queries: [] } })
+    expect(partialStrings('{"queries": [')).toEqual({ fields: {}, arrays: { queries: [] }, open: 'queries' })
+    expect(partialStrings('{"queries": ["one"   ')).toEqual({ fields: {}, arrays: { queries: ['one'] }, open: 'queries' })
+    expect(partialStrings('{"queries": ["one",   ')).toEqual({ fields: {}, arrays: { queries: ['one'] }, open: 'queries' })
+    expect(partialStrings('{"bad": ["a" "b"], "ok": "yes"}')).toEqual({ fields: { ok: 'yes' } })
   })
 
   it('skips a value that is cut before it ends', () => {
@@ -75,8 +90,8 @@ describe('partialStrings', () => {
     expect(partialStrings('{"s": "ok", "n": [1, {"k": "v"')).toEqual({ fields: { s: 'ok' } })
   })
 
-  it('skips a value whose nested string is cut', () => {
-    expect(partialStrings('{"s": "ok", "n": ["abc')).toEqual({ fields: { s: 'ok' } })
+  it('extracts a streaming string array when its nested string is cut', () => {
+    expect(partialStrings('{"s": "ok", "n": ["abc')).toEqual({ fields: { s: 'ok' }, arrays: { n: ['abc'] }, open: 'n' })
   })
 
   it('stops a skipped scalar at the closing brace of the object', () => {

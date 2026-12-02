@@ -186,27 +186,95 @@ describe('paintDiffRows', () => {
     expect(plain(paintDiffRows(aligned, 80, helpers, palette, { maxRows: 4 })).map(row => row.trimEnd())).toEqual(['@@ -1,30 +1,30 @@', '  ⋯', '   5 │   l4', '   6 │ − l5', '   6 │ + l5!', '   7 │   l6', '  ⋯', '  … +8 rows · Ctrl+O'])
   })
 
-  it('ends a long line in … and pads real SGR bands to exactly the width', () => {
+  it('wraps long changed and context lines aligned under the code column while keeping SGR bands exact', () => {
     const red = (text: string): string => `\x1b[38;2;1;2;3m${text}\x1b[39m`
     const band = (text: string): string => `\x1b[48;2;4;5;6m${text}\x1b[49m`
     const real = { text: red, muted: red, diffAdded: red, diffRemoved: red, diffAddedBg: band, diffRemovedBg: band, diffMeta: red }
     const rows = paintDiffRows(alignDiffLines('', 'x\n\ty\nlong line that does not fit\n'), 24, helpers, real)
-    // A tint stops DIFF_INSET_COLUMNS short of the edge, so a changed row is that much narrower than the width.
-    expect(rows.map(row => visibleWidth(row))).toEqual([20, 20, 20])
+    // A tint stops DIFF_INSET_COLUMNS short of the edge, so every wrapped row of a changed line keeps width 20.
+    expect(rows.map(row => visibleWidth(row))).toEqual([20, 20, 20, 20, 20])
     expect(rows[1]).not.toContain('\t')
     expect(rows[1]).toContain('   y')
-    expect(plainText(rows[2]!)).toBe('  3 │ + long line t…')
-    // The band stays open through the ellipsis and the fill.
-    expect(rows[2]!.slice(rows[2]!.indexOf('\x1b[48;2;4;5;6m'), -'\x1b[49m'.length)).not.toContain('\x1b[0m')
-    expect(paintDiffRows(alignDiffLines('a long context line', 'a long context line\nb'), 16, helpers)[0]).toBe('  1 │   a long …')
+    expect(rows.slice(2).map(row => plainText(row).trimEnd())).toEqual([
+      '  3 │ + long line',
+      '        that does',
+      '        not fit',
+    ])
+    // Every wrapped band row stays open through the text and fill without emitting `\x1b[0m`.
+    for (const row of rows.slice(2)) {
+      expect(row.slice(row.indexOf('\x1b[48;2;4;5;6m'), -'\x1b[49m'.length)).not.toContain('\x1b[0m')
+    }
+    // Context lines wrap aligned under the code column too (no ellipsis truncation).
+    const ctxRows = paintDiffRows(alignDiffLines('a long context line', 'a long context line\nb'), 16, helpers)
+    expect(ctxRows.slice(0, 3)).toEqual([
+      '  1 │   a long ',
+      '        context ',
+      '        line',
+    ])
+    // Unnumbered (`numbered: false`) diffs omit line numbers and keep wrapped continuations aligned.
+    const unnumbered = paintDiffRows(alignDiffLines('', 'alpha beta gamma delta'), 20, helpers, real, { numbered: false })
+    expect(unnumbered.map(row => plainText(row).trimEnd())).toEqual([
+      '  + alpha beta',
+      '    gamma delta',
+    ])
+    for (const row of unnumbered) expect(visibleWidth(row)).toBe(16)
   })
 
-  it('never paints past a degenerate width', () => {
-    const aligned = alignDiffLines('ab', 'cd')
-    for (const width of [0, 1, 2, 3, 6, 12, 13]) {
+  it('emphasizes changed words on paired del/add lines and preserves syntax SGR across wraps', () => {
+    const fg = (r: number) => (text: string): string => `\x1b[38;2;${String(r)};20;30m${text}\x1b[39m`
+    const band = (b: number) => (text: string): string => `\x1b[48;2;10;20;${String(b)}m${text}\x1b[49m`
+    const real = { text: fg(200), muted: fg(120), diffAdded: fg(80), diffRemoved: fg(220), diffAddedBg: band(40), diffRemovedBg: band(50), diffMeta: fg(140) }
+
+    // 1-to-1 paired edit: shared context stays normal, changed words get bold+underline.
+    const paired = paintDiffRows(alignDiffLines('const frame = moon', 'const frame = glyphFor(state)'), 60, helpers, real)
+    expect(paired).toHaveLength(2)
+    expect(paired[0]).toContain('\x1b[1;4mmoon')
+    expect(paired[0]).toContain('\x1b[22;24m')
+    expect(paired[1]).toContain('\x1b[1;4mglyphFor(state)')
+    expect(paired[1]).toContain('\x1b[22;24m')
+    // Full-line rewrite with no shared non-whitespace token skips intra-line emphasis.
+    const fullRewrite = paintDiffRows(alignDiffLines('  foo', '  bar'), 40, helpers, real)
+    expect(fullRewrite.join('\n')).not.toContain('\x1b[1;4m')
+    // Large block (>8 lines) and oversized lines (>512 chars) skip intra-line diffing cleanly.
+    const bigBefore = Array.from({ length: 10 }, (_, i) => `same old${String(i)}`).join('\n')
+    const bigAfter = Array.from({ length: 10 }, (_, i) => `same new${String(i)}`).join('\n')
+    expect(paintDiffRows(alignDiffLines(bigBefore, bigAfter), 40, helpers, real).join('\n')).not.toContain('\x1b[1;4m')
+    const huge = `prefix ${'a'.repeat(520)}`
+    expect(paintDiffRows(alignDiffLines(huge, `${huge}x`), 80, helpers, real).join('\n')).not.toContain('\x1b[1;4m')
+
+    // Syntax-highlighted `lit` + intra-line emphasis + wrapping preserves SGR across continuation rows without `\x1b[0m`.
+    const seg = diffModel(alignDiffLines('const value = alphaLongIdentifier', 'const value = omegaLongIdentifier')).segments[0]!
+    const litBefore = ['\x1b[38;5;12mconst\x1b[39m \x1b[3mvalue\x1b[23m = \x1b[32m\x1b[9malphaLongIdentifier\x1b[29m\x1b[39m']
+    const litAfter = ['\x1b[38;2;1;2;3mconst\x1b[39m \x1b[2mvalue\x1b[22m = \x1b[38;2;4;5;6momegaLongIdentifier\x1b[39m']
+    const wrapped = paintDiffSegment(seg, 1, 26, helpers, real, { numbered: true, start: 1, beforeStart: 1, lit: { before: litBefore, after: litAfter } })
+    expect(wrapped.length).toBeGreaterThan(2)
+    for (const row of wrapped) {
+      expect(visibleWidth(row)).toBe(22)
+      expect(row.slice(row.indexOf('\x1b[48;2;'), -'\x1b[49m'.length)).not.toContain('\x1b[0m')
+    }
+    expect(wrapped[1]).toContain('\x1b[24m')
+    expect(wrapped[2]).toContain('\x1b[4m')
+    // Explicit SGR reset (`\x1b[0m` / `\x1b[m`) inside lit clears tracked wrap SGR state cleanly.
+    const resetSeg = diffModel(alignDiffLines('', 'firstPart secondLongToken')).segments[0]!
+    const resetRows = paintDiffSegment(resetSeg, 1, 22, helpers, real, { numbered: true, start: 1, beforeStart: 1, lit: { before: [], after: ['\x1b[32mfirstPart\x1b[0m \x1b[33msecondLongToken\x1b[m'] } })
+    expect(resetRows.length).toBeGreaterThan(1)
+    for (const row of resetRows) expect(visibleWidth(row)).toBe(18)
+  })
+
+  it('survives degenerate narrow widths and wide CJK graphemes without overflowing', () => {
+    const aligned = alignDiffLines('keep\nab', 'keep\ncd')
+    for (const width of [0, 1, 2, 3, 6, 7, 8, 9, 10, 12, 13]) {
       for (const row of paintDiffRows(aligned, width, helpers)) expect(visibleWidth(row)).toBeLessThanOrEqual(Math.max(1, width))
     }
-    expect(paintDiffRows(aligned, 12, helpers)).toEqual(['  1 │ − ab', '  1 │ + cd'])
+    expect(paintDiffRows(alignDiffLines('ab', 'cd'), 12, helpers)).toEqual(['  1 │ − ab', '  1 │ + cd'])
+    // Narrow context line (`codeWidth <= 0`) and wide CJK character at 1-column code width never overflow.
+    const narrowCtx = paintDiffRows(alignDiffLines('longctx\na', 'longctx\nb'), 7, helpers)
+    for (const row of narrowCtx) expect(visibleWidth(row)).toBeLessThanOrEqual(7)
+    const cjkNarrow = paintDiffRows(alignDiffLines('', '中文测试'), 9, helpers)
+    for (const row of cjkNarrow) expect(visibleWidth(row)).toBeLessThanOrEqual(9)
+    // Unbroken long token breaks at grapheme boundaries cleanly.
+    const tokenWrap = paintDiffRows(alignDiffLines('', 'abcdefghijklmnop'), 14, helpers)
+    expect(tokenWrap).toEqual(['  1 │ + abcdef', '        ghijkl', '        mnop'])
   })
 
   it('paints every row of a segment to nothing when no column is left', () => {

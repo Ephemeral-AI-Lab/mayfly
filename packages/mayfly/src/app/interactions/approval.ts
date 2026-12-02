@@ -40,10 +40,19 @@ interface ApprovalEntry {
   settled: boolean
 }
 
-const FILE_CHANGES = /^(?:edit|write|multi_?edit|apply_patch|notebook_?edit)$/u
+const FILE_CHANGES = /^(?:edit|write|multi_?edit|apply_patch|notebook_?edit|str_replace_editor)$/u
+const CODE_TOOLS = /^run_code$/u
+const SHELL_TOOLS = /^(?:bash|sh|shell|terminal|exec|execute|run_command|command)$/u
+
+function externalOpenLabels(toolName: string, t: MayflyTranslate): { readonly label: string; readonly hintLabel: string } {
+  if (FILE_CHANGES.test(toolName)) return { label: t('Open diff'), hintLabel: t('open diff') }
+  if (CODE_TOOLS.test(toolName)) return { label: t('Open code'), hintLabel: t('open code') }
+  if (SHELL_TOOLS.test(toolName)) return { label: t('Open command'), hintLabel: t('open command') }
+  return { label: t('Open details'), hintLabel: t('open details') }
+}
 
 function card(request: ApprovalRequest, queue: string | undefined, t: MayflyTranslate) {
-  const change = FILE_CHANGES.test(request.toolName)
+  const open = externalOpenLabels(request.toolName, t)
   return DecisionCard({
     title: t('Decide'),
     ...queue === undefined ? {} : { queue },
@@ -53,24 +62,34 @@ function card(request: ApprovalRequest, queue: string | undefined, t: MayflyTran
       { id: 'reject', label: t('Reject') },
     ],
     note: { label: t('Feedback'), placeholder: t('type to explain…') },
-    keys: [{ id: 'open', semantic: 'external', label: change ? t('Open diff') : t('Open command'), hintLabel: change ? t('open diff') : t('open command') }],
+    keys: [{ id: 'open', semantic: 'external', label: open.label, hintLabel: open.hintLabel }],
   })
 }
 
-/** Read the exact native call's command or file change without retaining another event history. */
-function documentOf(entry: ApprovalEntry): string {
-  const call = entry.request.callId === undefined ? undefined : entry.binding.eventSource.getSnapshot().entries.findLast(item => item.type === 'event' && item.event.type === 'tool/call' && item.event.data.callId === entry.request.callId)
-  const raw = call?.type === 'event' && call.event.type === 'tool/call' ? call.event.data.arguments : undefined
-  if (raw === undefined) return entry.request.reason ?? entry.request.toolName
+function callDocumentBody(raw: string, toolName: string): string {
   let args: unknown
   try { args = JSON.parse(raw) as unknown } catch { return raw }
   if (typeof args !== 'object' || args === null || Array.isArray(args)) return raw
   const values = args as Readonly<Record<string, unknown>>
   const text = (key: string): string | undefined => typeof values[key] === 'string' ? values[key] : undefined
   const path = text('file_path') ?? text('path')
+  if (toolName === 'apply_patch' && text('input') !== undefined) return text('input')!
   if (text('old_string') !== undefined || text('new_string') !== undefined) return `${path ?? ''}\n\n--- old\n${text('old_string') ?? ''}\n\n+++ new\n${text('new_string') ?? ''}\n`
+  if (text('old_str') !== undefined || text('new_str') !== undefined) return `${path ?? ''}\n\n--- old\n${text('old_str') ?? ''}\n\n+++ new\n${text('new_str') ?? ''}\n`
+  if (text('file_text') !== undefined) return `${path ?? ''}\n\n${text('file_text')}\n`
   if (text('content') !== undefined) return `${path ?? ''}\n\n${text('content')}\n`
+  if (text('code') !== undefined) return text('code')!
   return text('command') ?? JSON.stringify(args, null, 2)
+}
+
+/** Read the exact native call's command, code, patch, or file change without retaining another event history. */
+function documentOf(entry: ApprovalEntry): string {
+  const call = entry.request.callId === undefined ? undefined : entry.binding.eventSource.getSnapshot().entries.findLast(item => item.type === 'event' && item.event.type === 'tool/call' && item.event.data.callId === entry.request.callId)
+  const raw = call?.type === 'event' && call.event.type === 'tool/call' ? call.event.data.arguments : undefined
+  if (raw === undefined) return entry.request.reason ?? entry.request.toolName
+  const body = callDocumentBody(raw, entry.request.toolName)
+  const reason = entry.request.reason?.trim()
+  return reason !== undefined && reason.includes('\n') ? `${reason}\n\n---\n\n${body}` : body
 }
 
 function answer(event: Parameters<typeof readDecision>[0]): ApprovalAnswer | undefined {
