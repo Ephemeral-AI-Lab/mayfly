@@ -162,7 +162,7 @@ export class DangerFullAccessToolCoordinator {
       if (visited.has(id)) break
       visited.add(id)
       if (this.isDirectSessionDangerFullAccess(current)) return true
-      const parentId = (current.header as SessionHeaderWithParent | undefined)?.parentSession
+      const parentId: string | undefined = (current.header as SessionHeaderWithParent | undefined)?.parentSession
       if (typeof parentId !== 'string' || parentId === '') break
       current = sessions?.get?.(SessionId(parentId))
     }
@@ -216,7 +216,7 @@ export class DangerFullAccessToolCoordinator {
       const id = String(current.id)
       if (visited.has(id)) return false
       visited.add(id)
-      const parentId = (current.header as SessionHeaderWithParent | undefined)?.parentSession
+      const parentId: string | undefined = (current.header as SessionHeaderWithParent | undefined)?.parentSession
       if (typeof parentId !== 'string' || parentId === '') return false
       if (parentId === ancestorId) return true
       current = sessions?.get?.(SessionId(parentId))
