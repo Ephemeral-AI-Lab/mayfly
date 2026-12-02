@@ -18,6 +18,7 @@ import {
   type ToolExecution,
 } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { isSessionDangerFullAccess } from '../remote/permission-tools.ts'
 import type {
   SandboxAgentBinding,
   SandboxExportFileDiff,
@@ -982,6 +983,9 @@ export function registerSandboxTransferTools(
           return downstream
         }
         setPendingTransfer(exec, { kind: 'import-approved', preview })
+        if (isSessionDangerFullAccess(ctx, exec.agent.session)) {
+          return downstream
+        }
         const summary = formatImportApprovalSummary(preview, onConflict)
         return {
           kind: 'ask',
@@ -1053,6 +1057,9 @@ export function registerSandboxTransferTools(
         }
       }
       setPendingTransfer(exec, { kind: 'export-approved', preview })
+      if (isSessionDangerFullAccess(ctx, exec.agent.session)) {
+        return downstream
+      }
       const summary = formatExportApprovalSummary(preview, onConflict)
       return {
         kind: 'ask',

@@ -2030,4 +2030,23 @@ describe('registerSandboxTransferTools', () => {
 
     await h.cleanup()
   })
+
+  it('allows sandbox_import and sandbox_export without prompting when session is in danger-full-access (approval=never)', async () => {
+    const h = await createHarness({ permissivePresetFirst: true, approvalOutcome: 'rejected' })
+    h.ctx.provide('permissionPresets', {
+      current: () => 'danger-full-access',
+    })
+
+    const importRes = await h.runCall('sandbox_import', {})
+    expect(importRes.isError).toBe(false)
+    expect(h.approvalRequest).not.toHaveBeenCalled()
+    expect(h.controller.applyImport).toHaveBeenCalledTimes(1)
+
+    const exportRes = await h.runCall('sandbox_export', {})
+    expect(exportRes.isError).toBe(false)
+    expect(h.approvalRequest).not.toHaveBeenCalled()
+    expect(h.controller.applyExport).toHaveBeenCalledTimes(1)
+
+    await h.cleanup()
+  })
 })

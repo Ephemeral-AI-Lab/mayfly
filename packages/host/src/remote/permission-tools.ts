@@ -60,6 +60,48 @@ interface SessionsServiceLike {
   get?(id: SessionId): Session | undefined
 }
 
+/** Whether `session` (or an ancestor Session in its lineage) is in `danger-full-access`. */
+export function isSessionDangerFullAccess(ctx: Context, session: Session | undefined): boolean {
+  if (session === undefined) return false
+  const sessions = ctx.get('sessions') as SessionsServiceLike | undefined
+  const visited = new Set<string>()
+  let current: Session | undefined = session
+  while (current !== undefined) {
+    const id = String(current.id)
+    if (visited.has(id)) break
+    visited.add(id)
+    if (isDirectSessionDangerFullAccess(ctx, current)) return true
+    const parentId: string | undefined = (current.header as SessionHeaderWithParent | undefined)?.parentSession
+    if (typeof parentId !== 'string' || parentId === '') break
+    current = sessions?.get?.(SessionId(parentId))
+  }
+  return false
+}
+
+function isDirectSessionDangerFullAccess(ctx: Context, session: Session): boolean {
+  const presets = ctx.get('permissionPresets') as {
+    current?: (target: Session) => string
+    resolve?: (name: string) => { readonly sandbox: string, readonly approval: string }
+  } | undefined
+  if (typeof presets?.current !== 'function') return false
+  let currentPreset: string
+  try {
+    currentPreset = presets.current(session)
+  } catch {
+    return false
+  }
+  if (currentPreset === DANGER_FULL_ACCESS_PRESET) return true
+  if (currentPreset === 'custom' || currentPreset === 'auto' || typeof presets.resolve !== 'function') {
+    return false
+  }
+  try {
+    const spec = presets.resolve(currentPreset)
+    return spec.sandbox === DANGER_FULL_ACCESS_PRESET && spec.approval === 'never'
+  } catch {
+    return false
+  }
+}
+
 /**
  * Fiber-owned coordinator restricting `ask_user_question` for Sessions running
  * under `danger-full-access` (including their delegated child subagents).
@@ -153,44 +195,7 @@ export class DangerFullAccessToolCoordinator {
 
   /** Whether `session` (or an ancestor Session in its lineage) is in `danger-full-access`. */
   isDangerFullAccessSession(session: Session | undefined): boolean {
-    if (session === undefined) return false
-    const sessions = this.ctx.get('sessions') as SessionsServiceLike | undefined
-    const visited = new Set<string>()
-    let current: Session | undefined = session
-    while (current !== undefined) {
-      const id = String(current.id)
-      if (visited.has(id)) break
-      visited.add(id)
-      if (this.isDirectSessionDangerFullAccess(current)) return true
-      const parentId: string | undefined = (current.header as SessionHeaderWithParent | undefined)?.parentSession
-      if (typeof parentId !== 'string' || parentId === '') break
-      current = sessions?.get?.(SessionId(parentId))
-    }
-    return false
-  }
-
-  private isDirectSessionDangerFullAccess(session: Session): boolean {
-    const presets = this.ctx.get('permissionPresets') as {
-      current?: (target: Session) => string
-      resolve?: (name: string) => { readonly sandbox: string, readonly approval: string }
-    } | undefined
-    if (typeof presets?.current !== 'function') return false
-    let currentPreset: string
-    try {
-      currentPreset = presets.current(session)
-    } catch {
-      return false
-    }
-    if (currentPreset === DANGER_FULL_ACCESS_PRESET) return true
-    if (currentPreset === 'custom' || currentPreset === 'auto' || typeof presets.resolve !== 'function') {
-      return false
-    }
-    try {
-      const spec = presets.resolve(currentPreset)
-      return spec.sandbox === DANGER_FULL_ACCESS_PRESET && spec.approval === 'never'
-    } catch {
-      return false
-    }
+    return isSessionDangerFullAccess(this.ctx, session)
   }
 
   private syncSessionTree(changedSessionId: string): void {
