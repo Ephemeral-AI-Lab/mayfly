@@ -10,21 +10,41 @@
  * @module
  */
 
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentActivation, SubagentActivationSpec, SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { ToolContextUnavailableError, type ToolDefinition, type ToolGuard, type ToolRegistrationOptions, type ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  LOCAL_SWARM_PROMPT_CONTEXT_NAME,
+  LOCAL_SWARM_PROMPT_SECTION_NAME,
   SANDBOX_SWARM_TOOL_NAMES,
   SWARM_HIDDEN_DELEGATION_TOOLS,
   SandboxSwarmCoordinator,
   SwarmError,
+  checkSwarmPresetSupport,
+  checkSwarmSessionSupport,
   parseBoardMentions,
+  registerLocalSwarmPromptContributions,
   registerSandboxSwarmTools,
+  resolveSwarmSessionPreset,
   validateSwarmWorkerName,
 } from '../../src/sandbox/swarm.ts'
+
+const trackedTempDirs: string[] = []
+
+afterEach(async () => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()!
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+})
 
 interface FakeAgent extends Agent {
   status: 'idle' | 'running'
@@ -773,9 +793,13 @@ describe('SandboxSwarmCoordinator', () => {
       h.coordinator.executeSwarm(w1Agent, { action: 'add', name: 'f-root', brief: 'x', fork: 'coordinator' }, sig),
     ).rejects.toThrow('Coordinator agent is not currently resident')
 
-    // Unbound session returns undefined actor
+    // Unbound session resolves as local Swarm backend; switching preset to minimal returns undefined actor
     h.boundSessions.clear()
+    expect(h.coordinator.resolveActor(w1Agent)?.backend).toBe('local')
+    h.hostCtx.provide('agentPresets')
+    h.hostCtx.set('agentPresets', { defaultId: 'minimal' } as never)
     expect(h.coordinator.resolveActor(w1Agent)).toBeUndefined()
+    expect(h.coordinator.isSwarmEnabled('root-1')).toBe(false)
 
     // Providerless agent + missing llm / subagents services branches
     const bareCtx = new Context()
@@ -898,5 +922,262 @@ describe('registerSandboxSwarmTools', () => {
     expect(registered.size).toBe(0)
     expect(guards).toHaveLength(0)
     dispose() // idempotent
+  })
+
+  it('supports local standard Swarm (inherit/share/branch), strictly protects minimal preset, and wires local prompts + /swarm command', async () => {
+    const gitRepo = await mkdtemp(path.join(os.tmpdir(), 'mayfly-swarm-std-git-'))
+    trackedTempDirs.push(gitRepo)
+    execFileSync('git', ['init', '-b', 'main'], { cwd: gitRepo })
+    await writeFile(path.join(gitRepo, 'index.ts'), 'export const x = 1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: gitRepo })
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Bot', '-c', 'user.email=bot@example.com', 'commit', '-m', 'init'],
+      { cwd: gitRepo },
+    )
+
+    const plainDir = await mkdtemp(path.join(os.tmpdir(), 'mayfly-swarm-std-plain-'))
+    trackedTempDirs.push(plainDir)
+    await writeFile(path.join(plainDir, 'notes.txt'), 'plain\n', 'utf8')
+
+    const hostCtx = new Context()
+    const liveAgents = new Map<string, FakeAgent>()
+    const sessions = new Map<string, { header?: { cwd?: string, agentPreset?: string, origin?: string, parentSession?: string } }>()
+    const sessionPresets = new Map<string, string | null>()
+    const projectedDirs = new Map<string, string>()
+
+    hostCtx.provide('agents')
+    hostCtx.set('agents', { get: (id: string) => liveAgents.get(String(id)) } as never)
+    hostCtx.provide('sessions')
+    hostCtx.set('sessions', { get: (id: string) => sessions.get(String(id)) } as never)
+    hostCtx.provide('sessionProjections')
+    hostCtx.set('sessionProjections', {
+      snapshot: (session: { id?: string }) => ({
+        values: {
+          workingDirectory: session.id === undefined ? undefined : projectedDirs.get(session.id),
+        },
+      }),
+    } as never)
+    hostCtx.provide('agentPresets')
+    hostCtx.set('agentPresets', {
+      defaultId: 'standard',
+      composedPreset: (agentCtx: Context) => (agentCtx as unknown as { __presetId?: string }).__presetId,
+      presetForSession: (session: { id?: string }) => (session.id === undefined ? null : (sessionPresets.get(session.id) ?? null)),
+      inspectCompositions: () => [
+        { id: 'standard', modules: [{ moduleName: '@deepseek-ai/dsh-tool-subagent' }] },
+        { id: 'minimal', modules: [{ moduleName: '@deepseek-ai/dsh-tool-bash-persistent' }] },
+        { id: 'custom-no-subagent', modules: [{ moduleName: '@deepseek-ai/dsh-tool-fs' }] },
+      ],
+    } as never)
+
+    const startActivation = vi.fn(async (spec: SubagentActivationSpec): Promise<SubagentActivation> => {
+      const childId = String(spec.childId ?? 'local-child')
+      const deferred = Promise.withResolvers<SubagentResult>()
+      const childAgent = makeFakeAgent(childId, {
+        status: 'running',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+      })
+      ;(childAgent as unknown as { session: unknown }).session = {
+        id: childId,
+        header: {
+          cwd: spec.cwd ?? gitRepo,
+          agentPreset: 'standard',
+          origin: 'subagent',
+          parentSession: String(spec.parent.id),
+        },
+      }
+      liveAgents.set(childId, childAgent)
+      sessions.set(childId, (childAgent as unknown as { session: { header: Record<string, string> } }).session)
+      coordinator.consumePendingSpawn(childId)
+      coordinator.onAgentCreated(childAgent)
+      return {
+        childId: childId as SessionId,
+        name: spec.name ?? childId,
+        result: deferred.promise,
+        dispose: vi.fn(async () => {
+          liveAgents.delete(childId)
+          deferred.resolve({ output: [], stopReason: 'aborted' })
+        }),
+      }
+    })
+    const sendMessage = vi.fn(async (_sender: Agent, targetId: SessionId) => {
+      const agent = liveAgents.get(String(targetId))
+      if (agent !== undefined) agent.status = 'running'
+      return 'msg-local'
+    })
+    hostCtx.provide('subagents')
+    hostCtx.set('subagents', {
+      startActivation,
+      sendMessage,
+      interrupt: vi.fn(),
+    } as never)
+
+    const coordinator = new SandboxSwarmCoordinator({
+      hostCtx,
+      isCloudSessionBound: () => false,
+      resolveRootSessionId: () => undefined,
+      resolveBranchForSession: () => null,
+      resolveSessionHostRoot: id => sessions.get(id)?.header?.cwd,
+    })
+
+    // 1. Preset support checks strictly reject `minimal` and custom delegation-free presets
+    expect(checkSwarmPresetSupport(hostCtx, 'standard')).toEqual({ supported: true, presetId: 'standard' })
+    expect(checkSwarmPresetSupport(hostCtx, 'minimal')).toMatchObject({ supported: false, presetId: 'minimal' })
+    expect(checkSwarmPresetSupport(hostCtx, 'custom-no-subagent')).toMatchObject({
+      supported: false,
+      presetId: 'custom-no-subagent',
+    })
+
+    const minimalAgent = makeFakeAgent('min-1', { availableLegacyTools: [] })
+    ;(minimalAgent.ctx as unknown as { __presetId: string }).__presetId = 'minimal'
+    ;(minimalAgent as unknown as { session: unknown }).session = {
+      id: 'min-1',
+      header: { cwd: gitRepo, agentPreset: 'minimal' },
+    }
+    liveAgents.set('min-1', minimalAgent)
+    sessions.set('min-1', { header: { cwd: gitRepo, agentPreset: 'minimal' } })
+
+    expect(resolveSwarmSessionPreset(hostCtx, 'min-1', minimalAgent)).toBe('minimal')
+    expect(checkSwarmSessionSupport(hostCtx, 'min-1', minimalAgent).supported).toBe(false)
+    expect(() => coordinator.configureSession('min-1', { enabled: true })).toThrow(SwarmError)
+    expect(coordinator.isSwarmAgent(minimalAgent)).toBe(false)
+
+    // Projected preset check via presetForSession
+    sessions.set('proj-min', { id: 'proj-min', header: { cwd: gitRepo } } as never)
+    sessionPresets.set('proj-min', 'minimal')
+    expect(resolveSwarmSessionPreset(hostCtx, 'proj-min')).toBe('minimal')
+    expect(() => coordinator.configureSession('proj-min', { enabled: true })).toThrow('preset "minimal"')
+
+    // 2. Local `standard` session: default workspace is "inherit", "share" uses Git worktree, "branch" clones
+    const stdRoot = makeFakeAgent('std-1', { status: 'running', provider: 'deepseek', model: 'deepseek-flash' })
+    ;(stdRoot as unknown as { session: unknown }).session = {
+      id: 'std-1',
+      header: { cwd: '/unused-header-cwd', agentPreset: 'standard' },
+    }
+    projectedDirs.set('std-1', gitRepo)
+    liveAgents.set('std-1', stdRoot)
+    sessions.set('std-1', { header: { cwd: gitRepo, agentPreset: 'standard' } })
+
+    // Register local Swarm prompt contributions
+    const sections = new Map<string, (ctx: { agent?: Agent }) => string>()
+    const contexts = new Map<string, (ctx: { agent?: Agent }) => string>()
+    const promptCtx = new Context()
+    ;(promptCtx as unknown as { systemPrompt: unknown }).systemPrompt = {
+      section: (spec: { name: string, text: (ctx: { agent?: Agent }) => string }) => {
+        sections.set(spec.name, spec.text)
+        return () => { sections.delete(spec.name) }
+      },
+      context: (spec: { name: string, text: (ctx: { agent?: Agent }) => string }) => {
+        contexts.set(spec.name, spec.text)
+        return () => { contexts.delete(spec.name) }
+      },
+      getSectionOrder: () => 50,
+      getContextOrder: () => 50,
+    }
+    const disposePrompts = registerLocalSwarmPromptContributions(promptCtx, coordinator)
+
+    // Before enabling: zero prompt emissions on both standard and minimal; describeSessionSummary reports disabled
+    expect(sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({ agent: stdRoot })).toBe('')
+    expect(contexts.get(LOCAL_SWARM_PROMPT_CONTEXT_NAME)!({ agent: stdRoot })).toBe('')
+    expect(sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({ agent: minimalAgent })).toBe('')
+    expect(contexts.get(LOCAL_SWARM_PROMPT_CONTEXT_NAME)!({ agent: minimalAgent })).toBe('')
+    expect(sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({})).toBe('')
+    expect(coordinator.describeSessionSummary('std-1')).toBe('Swarm Mode disabled (local)')
+
+    coordinator.configureSession('std-1', { enabled: true, title: 'Std Swarm' })
+    expect(coordinator.describeSessionSummary('std-1')).toContain('Swarm Mode enabled (local) · title="Std Swarm"')
+
+    // Coordinator prompt (0 workers)
+    expect(sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({ agent: stdRoot })).toContain('defaults to `workspace: "inherit"`')
+    expect(contexts.get(LOCAL_SWARM_PROMPT_CONTEXT_NAME)!({ agent: stdRoot })).toContain('0 workers spawned yet')
+
+    const sig = new AbortController().signal
+
+    // Spawn worker with default workspace -> "inherit" (no cwd override)
+    const addInherit = await coordinator.executeSwarm(
+      stdRoot,
+      { action: 'add', name: 'reader', brief: 'Inspect module' },
+      sig,
+    )
+    const readerAdded = (addInherit['added'] as Array<Record<string, unknown>>)[0]!
+    expect(readerAdded['workspace']).toBe('inherit')
+    expect(readerAdded['branch']).toBeNull()
+    expect(startActivation).toHaveBeenLastCalledWith(expect.not.objectContaining({ cwd: expect.anything() }))
+    const readerAgent = liveAgents.get(String(readerAdded['sessionId']))!
+    expect(sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({ agent: readerAgent })).toContain('Workspace mode "inherit"')
+    expect(contexts.get(LOCAL_SWARM_PROMPT_CONTEXT_NAME)!({ agent: readerAgent })).toContain('workspace="inherit"')
+
+    // Spawn worker with workspace: "share" -> isolated Git worktree (resolved from workingDirectory projection)
+    const addShare = await coordinator.executeSwarm(
+      stdRoot,
+      { action: 'add', name: 'writer', brief: 'Edit index.ts', workspace: 'share' },
+      sig,
+    )
+    const writerAdded = (addShare['added'] as Array<Record<string, unknown>>)[0]!
+    expect(writerAdded['workspace']).toBe('share')
+    expect(String(writerAdded['branch'])).toMatch(/^swarm\/writer-/u)
+    const writerCwd = String(writerAdded['cwd'])
+    expect(existsSync(writerCwd)).toBe(true)
+    const writerAgent = liveAgents.get(String(writerAdded['sessionId']))!
+    expect(sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({ agent: writerAgent })).toContain('isolated Git worktree')
+    expect(contexts.get(LOCAL_SWARM_PROMPT_CONTEXT_NAME)!({ agent: stdRoot })).toContain(String(writerAdded['branch']))
+    expect(coordinator.describeSessionSummary('std-1')).toContain('share:swarm/writer-')
+
+    // Spawn worker with workspace: "branch" -> isolated Git clone
+    const addBranch = await coordinator.executeSwarm(
+      stdRoot,
+      { action: 'add', name: 'cloner', brief: 'Experiment in clone', workspace: 'branch' },
+      sig,
+    )
+    const clonerAdded = (addBranch['added'] as Array<Record<string, unknown>>)[0]!
+    expect(clonerAdded['workspace']).toBe('branch')
+    const clonerCwd = String(clonerAdded['cwd'])
+    expect(existsSync(clonerCwd)).toBe(true)
+    const clonerAgent = liveAgents.get(String(clonerAdded['sessionId']))!
+    expect(sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({ agent: clonerAgent })).toContain('Workspace mode "branch"')
+
+    // Idle coordinator wakeup and worker wakeup on local backend emit local git-merge guidance
+    stdRoot.status = 'idle'
+    readerAgent.status = 'idle'
+    coordinator.onAgentTurnEnd(String(readerAgent.id))
+    await coordinator.postMessage(writerAgent, '@all Ready for review!', sig)
+    expect(String((stdRoot.followupMessages[0] as { content: Array<{ text: string }> }).content[0]!.text)).toContain('git merge')
+    expect(sendMessage).toHaveBeenCalled()
+
+    // startActivation failure cleans up allocated local worktree
+    startActivation.mockRejectedValueOnce(new Error('spawn boom'))
+    await expect(
+      coordinator.executeSwarm(stdRoot, { action: 'add', name: 'failed-wt', brief: 'boom', workspace: 'share' }, sig),
+    ).rejects.toThrow('spawn boom')
+
+    // Killing "share" and "branch" workers deletes their isolated checkouts
+    await coordinator.executeSwarm(stdRoot, { action: 'kill', name: 'writer' }, sig)
+    expect(existsSync(writerCwd)).toBe(false)
+    await coordinator.executeSwarm(stdRoot, { action: 'kill', name: 'cloner' }, sig)
+    expect(existsSync(clonerCwd)).toBe(false)
+
+    // Non-Git directory rejects workspace: "share" without appending phantom board messages
+    const plainRoot = makeFakeAgent('plain-1', { status: 'running', provider: 'deepseek', model: 'deepseek-flash' })
+    ;(plainRoot as unknown as { session: unknown }).session = {
+      id: 'plain-1',
+      header: { cwd: plainDir, agentPreset: 'standard' },
+    }
+    liveAgents.set('plain-1', plainRoot)
+    sessions.set('plain-1', { header: { cwd: plainDir, agentPreset: 'standard' } })
+    coordinator.configureSession('plain-1', { enabled: true })
+    await expect(
+      coordinator.executeSwarm(plainRoot, { action: 'add', name: 'w-share', brief: 'fail', workspace: 'share' }, sig),
+    ).rejects.toThrow('requires a local Git repository')
+    expect(coordinator.readBoard(plainRoot, {})).toMatchObject({ headSeq: 0, count: 0 })
+
+    // Disabling Swarm Mode clears restrictions and leaves minimal untouched
+    coordinator.configureSession('std-1', { enabled: false })
+    expect(coordinator.isSwarmAgent(stdRoot)).toBe(false)
+    expect(minimalAgent.restrictedTools).toEqual([])
+
+    disposePrompts()
+    disposePrompts()
+    coordinator.dispose()
   })
 })

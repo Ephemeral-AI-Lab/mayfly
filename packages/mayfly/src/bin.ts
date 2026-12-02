@@ -22,7 +22,7 @@ Options:
   --permission-mode <preset>    Apply a native permission preset before prompting in headless mode
   --auto-approve                Automatically approve tool approval requests in headless mode
   --team                        Enable Agent Teams multi-agent mode for the headless session
-  --swarm                       Enable Cloud Swarm shared-board multi-agent mode for the headless session
+  --swarm                       Enable Swarm shared-board multi-agent mode for the headless session
   --questions <mode>            Handle ask_user_question in headless mode: recommended or fail (default: fail)
   --timeout <ms>                Positive integer turn timeout in milliseconds (default: 300000)
   -V, --version                 Print the Mayfly version

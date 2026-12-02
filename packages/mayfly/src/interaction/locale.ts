@@ -512,6 +512,7 @@ const zh: Readonly<Record<string, string>> = {
   'Jobs': '任务',
   'Browse background jobs': '浏览后台任务',
   'Configure or control the cloud sandbox (config, status, wake, pause, import/export [path...] [--branch <name>], rebuild, destroy)': '配置或控制云沙箱（config、status、wake、pause、import/export [path...] [--branch <name>]、rebuild、destroy）',
+  'Enable, disable, or inspect Swarm shared-board multi-agent mode': '启用、关闭或查看 Swarm 共享看板多代理协作模式',
   'Job registry unavailable': '任务服务暂不可用',
   'Read output': '读取输出',
   'Status at read': '读取时状态',

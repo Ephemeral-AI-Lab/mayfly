@@ -106,7 +106,11 @@ import {
 } from './storage-mount.ts'
 import {
   SandboxSwarmCoordinator,
+  checkSwarmPresetSupport,
+  checkSwarmSessionSupport,
+  registerLocalSwarmPromptContributions,
   registerSandboxSwarmTools,
+  resolveSwarmSessionPreset,
 } from './swarm.ts'
 import {
   BranchPermissionError,
@@ -764,6 +768,7 @@ export class MayflySandboxService extends Service {
       isCloudSessionBound: sessionId => this.isSessionBound(sessionId),
       resolveRootSessionId: sessionId => this.resolveRootSessionId(sessionId),
       resolveBranchForSession: sessionId => this.resolveBranchForSession(sessionId),
+      resolveSessionHostRoot: sessionId => this.resolveSessionHostRoot(sessionId),
       checkpointWorkerWorkspace: async (childSessionId, signal) => {
         const entry = this.resolveManagedSession(childSessionId)
         if (entry === undefined || entry.leaseManager.snapshot().state !== 'running') return
@@ -800,6 +805,7 @@ export class MayflySandboxService extends Service {
 
     ctx.inject(['systemPrompt'], promptCtx => {
       promptCtx.effect(() => registerSandboxPromptContributions(promptCtx, this.createBranchController()))
+      promptCtx.effect(() => registerLocalSwarmPromptContributions(promptCtx, this.swarm))
     })
     void new DangerFullAccessToolCoordinator(ctx)
 
@@ -832,6 +838,11 @@ export class MayflySandboxService extends Service {
         cleanups.push(onEvent.call(ctx, 'session/event', (session: unknown, event: unknown) => {
           if (isRecord(session) && typeof session['id'] === 'string' && isRecord(event)) {
             this.handleSessionEvent(session['id'], event as { readonly type?: string, readonly id?: string, readonly requestId?: string })
+          }
+        }))
+        cleanups.push(onEvent.call(ctx, 'workspace/session-archived', (payload: unknown) => {
+          if (isRecord(payload) && typeof payload['sessionId'] === 'string') {
+            this.swarm.unbindRootSession(payload['sessionId'])
           }
         }))
       }
@@ -1277,9 +1288,15 @@ export class MayflySandboxService extends Service {
         this.swarm.onAgentCreated(agent)
         return
       }
+      this.swarm.consumePendingSpawn(agent.id)
+      this.swarm.onAgentCreated(agent)
+      return
     }
     const presetId = this.resolveAgentPreset(agent)
-    if (presetId !== MAYFLY_CLOUD_PRESET_ID) return
+    if (presetId !== MAYFLY_CLOUD_PRESET_ID) {
+      this.swarm.onAgentCreated(agent)
+      return
+    }
     const hostRoot = typeof header?.cwd === 'string' && header.cwd.trim() !== ''
       ? header.cwd
       : process.cwd()
@@ -1316,9 +1333,14 @@ export class MayflySandboxService extends Service {
     }
   }
 
-  /** Bind or unbind a blank Session when its Agent preset switches to or away from `mayfly-cloud`. */
+  /** Bind or unbind a blank Session when its Agent preset switches to or away from `mayfly-cloud` (or to an unsupported preset like `minimal`). */
   handlePresetSelected(sessionId: string, presetId: string | null): void {
     if (this.disposed) return
+    if (presetId !== null && !checkSwarmPresetSupport(this.ownerCtx, presetId).supported) {
+      if (this.swarm.isSwarmEnabled(sessionId)) {
+        this.swarm.configureSession(sessionId, { enabled: false })
+      }
+    }
     if (presetId === MAYFLY_CLOUD_PRESET_ID) {
       if (this.isSessionBound(sessionId)) return
       const agents = this.ownerCtx.get('agents') as { get?: (id: string) => Agent | undefined } | undefined
@@ -1431,15 +1453,15 @@ export class MayflySandboxService extends Service {
   /** Purely passive readonly status snapshot; never activates a cold Agent or wakes a sandbox. */
   getStatus(sessionId: string): MayflySandboxStatus {
     const entry = this.resolveManagedSession(sessionId)
+    const swarmEnabled = this.swarm.isSwarmEnabled(sessionId)
     if (entry === undefined) {
       const hostRoot = this.resolveSessionHostRoot(sessionId)
-      if (hostRoot === undefined) return emptySandboxStatus()
-      const normalized = normalizeWorkspaceRoot(hostRoot)
-      const cachedWorkspace = this.workspaces.get(normalized)
-      return emptySandboxStatus(normalized, cachedWorkspace?.workspaceConfig)
+      const baseStatus = hostRoot === undefined
+        ? emptySandboxStatus()
+        : emptySandboxStatus(normalizeWorkspaceRoot(hostRoot), this.workspaces.get(normalizeWorkspaceRoot(hostRoot))?.workspaceConfig)
+      return swarmEnabled ? Object.freeze({ ...baseStatus, swarmEnabled: true }) : baseStatus
     }
     const snap = entry.leaseManager.snapshot()
-    const swarmEnabled = this.swarm.isSwarmEnabled(sessionId)
     return Object.freeze({
       enabled: true,
       state: snap.state,
@@ -3351,27 +3373,75 @@ export class MayflySandboxService extends Service {
         { sessionId: request.sessionId },
       )
     }
-    if (boundEntry === undefined) {
-      const agents = this.ownerCtx.get('agents') as { get?: (id: string) => Agent | undefined } | undefined
-      const liveAgent = agents?.get?.(sessionId)
+    const agents = this.ownerCtx.get('agents') as { get?: (id: string) => Agent | undefined } | undefined
+    const liveAgent = agents?.get?.(sessionId)
+    const sessions = this.ownerCtx.get('sessions') as {
+      get?: (id: string) => { readonly header?: { readonly origin?: string, readonly parentSession?: string } } | undefined
+    } | undefined
+    const sessionHeader = (liveAgent as {
+      readonly session?: { readonly header?: { readonly origin?: string, readonly parentSession?: string } }
+    } | undefined)?.session?.header ?? sessions?.get?.(sessionId)?.header
+    if (this.subagentToParent.has(sessionId) || sessionHeader?.origin === 'subagent' || sessionHeader?.parentSession !== undefined) {
+      throw new RemoteError(
+        'mayflyHost/sandbox-action-failed',
+        'Change Swarm Mode from the root Session',
+        { sessionId: request.sessionId, action: 'configure-swarm' },
+      )
+    }
+
+    const enabled = request.swarmEnabled !== false
+    if (enabled) {
+      const support = checkSwarmSessionSupport(this.ownerCtx, sessionId, liveAgent)
+      if (!support.supported) {
+        throw new RemoteError(
+          'mayflyHost/sandbox-action-failed',
+          support.reason,
+          { sessionId: request.sessionId, action: 'configure-swarm' },
+        )
+      }
+      if (liveAgent !== undefined) {
+        const agentTeams = this.ownerCtx.get('agentTeams') as { isEnabled?: (target: Agent) => boolean } | undefined
+        if (typeof agentTeams?.isEnabled === 'function') {
+          let teamActive = false
+          try {
+            teamActive = agentTeams.isEnabled(liveAgent) === true
+          } catch {
+            teamActive = false
+          }
+          if (teamActive) {
+            throw new RemoteError(
+              'mayflyHost/sandbox-action-failed',
+              'Cannot enable Swarm Mode while Agent Teams is enabled on this session',
+              { sessionId: request.sessionId, action: 'configure-swarm' },
+            )
+          }
+        }
+      }
+    }
+
+    const normalizedRoot = normalizeWorkspaceRoot(rawHostRoot)
+    const presetId = resolveSwarmSessionPreset(this.ownerCtx, sessionId, liveAgent)
+    const isCloudPreset = boundEntry !== undefined || presetId === MAYFLY_CLOUD_PRESET_ID
+    if (enabled && isCloudPreset && boundEntry === undefined) {
       this.bindSession({
         sessionId,
-        hostRoot: normalizeWorkspaceRoot(rawHostRoot),
+        hostRoot: normalizedRoot,
         ...(liveAgent === undefined ? {} : { agent: liveAgent }),
       })
     }
+
     const rootSessionId = this.resolveRootSessionId(sessionId) ?? sessionId
-    const enabled = request.swarmEnabled !== false
     this.swarm.configureSession(rootSessionId, {
       enabled,
       title: request.swarmTitle,
+      hostRoot: normalizedRoot,
     })
     return {
       action: 'configure-swarm',
       status: this.getStatus(sessionId),
       message: enabled
-        ? 'Cloud Swarm Mode enabled for session'
-        : 'Cloud Swarm Mode disabled for session',
+        ? (isCloudPreset ? 'Cloud Swarm Mode enabled for session' : 'Swarm Mode enabled for session')
+        : 'Swarm Mode disabled for session',
     }
   }
 

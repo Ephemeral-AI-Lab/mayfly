@@ -4499,4 +4499,129 @@ describe('MayflySandboxService', () => {
     await service.dispose()
     await ctx.fiber.dispose()
   })
+
+  it('supports standard preset Swarm without binding cloud sandbox, protects minimal preset, and cleans up on session-archived', async () => {
+    const hostRoot = await makeTempDir()
+    const fake = makeFakeDriver()
+    const ctx = new Context()
+    const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
+    const liveAgents = new Map<string, Agent>()
+    const sessions = new Map<string, { header?: { cwd?: string, agentPreset?: string, origin?: string, parentSession?: string } }>([
+      ['sess-std', { header: { cwd: hostRoot, agentPreset: 'standard' } }],
+      ['sess-min', { header: { cwd: hostRoot, agentPreset: 'minimal' } }],
+      ['sess-sub', { header: { cwd: hostRoot, agentPreset: 'standard', origin: 'subagent', parentSession: 'sess-std' } }],
+    ])
+    let teamActive = false
+
+    ;(ctx as unknown as { on: (name: string, fn: (...args: unknown[]) => unknown) => () => void }).on = (name, fn) => {
+      const list = listeners.get(name) ?? []
+      list.push(fn)
+      listeners.set(name, list)
+      return () => {
+        const idx = list.indexOf(fn)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+    }
+    ctx.provide('agents')
+    ctx.set('agents', { get: (id: string) => liveAgents.get(String(id)) } as never)
+    ctx.provide('sessions')
+    ctx.set('sessions', { get: (id: string) => sessions.get(String(id)) } as never)
+    ctx.provide('agentTeams')
+    ctx.set('agentTeams', { isEnabled: () => teamActive } as never)
+
+    const service = new MayflySandboxService(ctx, {
+      driverFactory: () => fake.driver,
+      resolveApiKey: async () => undefined, // Even WITHOUT E2B_API_KEY, standard preset Swarm works!
+    })
+    const sig = new AbortController().signal
+
+    // 1. Minimal preset is strictly rejected by configure-swarm
+    await expect(
+      service.performAction(
+        'sess-min',
+        { sessionId: 'sess-min' as SessionId, action: 'configure-swarm', swarmEnabled: true },
+        sig,
+      ),
+    ).rejects.toThrow('preset "minimal"')
+    expect(service.isSessionBound('sess-min')).toBe(false)
+
+    // 2. Subagent session is rejected by configure-swarm
+    await expect(
+      service.performAction(
+        'sess-sub',
+        { sessionId: 'sess-sub' as SessionId, action: 'configure-swarm', swarmEnabled: true },
+        sig,
+      ),
+    ).rejects.toThrow('root Session')
+
+    // 3. Standard preset enables Swarm WITHOUT binding a cloud sandbox or needing E2B_API_KEY
+    const stdRoot = {
+      id: 'sess-std' as SessionId,
+      status: 'running',
+      ctx: {
+        tools: {
+          get: (name: string) => (name === 'subagent' ? { name } : undefined),
+          restrict: vi.fn(() => () => {}),
+        },
+      },
+      session: { header: { cwd: hostRoot, agentPreset: 'standard' } },
+    } as unknown as Agent
+    liveAgents.set('sess-std', stdRoot)
+
+    teamActive = true
+    await expect(
+      service.performAction(
+        'sess-std',
+        { sessionId: 'sess-std' as SessionId, action: 'configure-swarm', swarmEnabled: true },
+        sig,
+      ),
+    ).rejects.toThrow('Agent Teams is enabled')
+    teamActive = false
+
+    const stdRes = await service.performAction(
+      'sess-std',
+      { sessionId: 'sess-std' as SessionId, action: 'configure-swarm', swarmEnabled: true, swarmTitle: 'Local Std' },
+      sig,
+    )
+    expect(stdRes.message).toBe('Swarm Mode enabled for session')
+    expect(stdRes.status.enabled).toBe(false)
+    expect(stdRes.status.swarmEnabled).toBe(true)
+    expect(service.isSessionBound('sess-std')).toBe(false)
+    expect(fake.createdCount()).toBe(0)
+
+    // handleAgentCreated on local root & local child restricts legacy tools without binding cloud sandbox
+    await service.handleAgentCreated({ agent: stdRoot })
+    const localChild = {
+      id: 'sess-sub' as SessionId,
+      status: 'running',
+      ctx: {
+        tools: {
+          get: (name: string) => (name === 'subagent' ? { name } : undefined),
+          restrict: vi.fn(() => () => {}),
+        },
+      },
+      session: { header: { cwd: hostRoot, agentPreset: 'standard', origin: 'subagent', parentSession: 'sess-std' } },
+    } as unknown as Agent
+    await service.handleAgentCreated({ agent: localChild })
+    expect(service.isSessionBound('sess-sub')).toBe(false)
+
+    // Switching preset to minimal automatically disables Swarm
+    service.handlePresetSelected('sess-std', 'minimal')
+    expect(service.getStatus('sess-std').swarmEnabled).toBeUndefined()
+
+    // Re-enable via configure-swarm and verify workspace/session-archived cleans up Swarm state
+    await service.performAction(
+      'sess-std',
+      { sessionId: 'sess-std' as SessionId, action: 'configure-swarm', swarmEnabled: true },
+      sig,
+    )
+    expect(service.getStatus('sess-std').swarmEnabled).toBe(true)
+    for (const fn of listeners.get('workspace/session-archived') ?? []) {
+      fn({ sessionId: 'sess-std' })
+    }
+    expect(service.getStatus('sess-std').swarmEnabled).toBeUndefined()
+
+    await service.dispose()
+    await ctx.fiber.dispose()
+  })
 })

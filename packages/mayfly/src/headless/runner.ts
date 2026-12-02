@@ -628,7 +628,7 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
     if (options.swarm === true) {
       const sandboxAction = client.remote.mayflyHost?.sandboxAction
       if (typeof sandboxAction !== 'function') {
-        throw new Error('Cloud Swarm Mode is unavailable on this Host')
+        throw new Error('Swarm Mode is unavailable on this Host')
       }
       const swarmRes = await sandboxAction(
         { sessionId, action: 'configure-swarm', swarmEnabled: true },

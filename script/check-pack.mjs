@@ -279,7 +279,7 @@ verifyExternalConsumers(tarballs)
 // The library budget covers ui, host and the TUI (runtime chunks plus declarations).
 // It leaves headroom for planned work while catching accidental entry/chunk growth.
 if (libraryFiles > 340) fail(`library lib output has ${libraryFiles} files; budget is 340`)
-if (libraryBytes > 5_250_000) fail(`library lib output has ${libraryBytes} bytes; budget is 5250000`)
+if (libraryBytes > 5_600_000) fail(`library lib output has ${libraryBytes} bytes; budget is 5600000`)
 
 if (problems.length > 0) {
   console.error(`pack contract failed with ${problems.length} problem(s)`)

@@ -81,8 +81,15 @@ type ParsedSandboxCommand =
   | { readonly kind: 'config' | 'status' | 'wake' | 'pause' | 'rebuild' | 'destroy' }
   | ({ readonly kind: 'import' | 'export' } & SandboxTransferArgs)
 
+type ParsedSwarmCommand =
+  | { readonly kind: 'status' | 'off' }
+  | { readonly kind: 'on', readonly title?: string | undefined }
+
 const SANDBOX_USAGE =
   'usage: /sandbox [config | status | wake | pause | import [path...] [--branch <name>] | export [path...] [--branch <name>] | rebuild | destroy]'
+
+const SWARM_USAGE =
+  'usage: /swarm [on [title] | off | status]'
 
 const MAYFLY_CLOUD_PRESET_ID = 'mayfly-cloud'
 const E2B_API_KEY_REF = 'E2B_API_KEY'
@@ -242,6 +249,18 @@ function parseSandboxCommand(rawInput: string): ParsedSandboxCommand | undefined
     paths.push(token.value)
   }
   return { kind: verb, branch, paths }
+}
+
+function parseSwarmCommand(rawInput: string): ParsedSwarmCommand | undefined {
+  const trimmed = rawInput.trim()
+  if (trimmed === '' || trimmed === 'on') return { kind: 'on' }
+  if (trimmed === 'off') return { kind: 'off' }
+  if (trimmed === 'status') return { kind: 'status' }
+  if (trimmed.startsWith('on ')) {
+    const title = trimmed.slice(3).trim()
+    return title === '' ? { kind: 'on' } : { kind: 'on', title }
+  }
+  return undefined
 }
 
 function buildTransferActionFields(
@@ -488,6 +507,63 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
           {
             sessionId: current.ref.sessionId,
             action: parsed.kind,
+          },
+          operation.signal,
+        ),
+      )
+      if (!operation.valid()) return
+      this.poller.accept(current.ref, result.status)
+      this.options.notice.set(result.message, 'info')
+    } catch (error) {
+      if (operation.valid()) {
+        this.options.notice.set(remoteErrorMessage(error), 'error')
+      }
+    } finally {
+      operation.dispose()
+    }
+  }
+
+  readonly executeSwarm = async (rawInput: string, parent: AbortSignal): Promise<void> => {
+    if (this.stopped || parent.aborted) return
+    const parsed = parseSwarmCommand(rawInput)
+    if (parsed === undefined) {
+      this.options.notice.set(this.t(SWARM_USAGE), 'error')
+      return
+    }
+    const current = this.options.hosts.current()
+    if (current === undefined) {
+      this.options.notice.set(this.t('No session is active'), 'error')
+      return
+    }
+    const operation = this.sessionOperation(current, parent)
+    if (operation === undefined) return
+    try {
+      const capable = await hasMayflyHostFeature(current.client, 'sandbox', operation.signal)
+      if (!operation.valid()) return
+      if (!capable) {
+        this.options.notice.set(unavailableCapability('sandbox'), 'error')
+        return
+      }
+      if (parsed.kind === 'status') {
+        const status = await remoteValue(
+          current.client.remote.mayflyHost.sandboxStatus({ sessionId: current.ref.sessionId }, operation.signal),
+        )
+        if (!operation.valid()) return
+        this.poller.accept(current.ref, status)
+        this.options.notice.set(
+          this.t(status.swarmEnabled === true ? 'Swarm Mode: enabled' : 'Swarm Mode: disabled'),
+          'info',
+        )
+        return
+      }
+      operation.assertWritable()
+      const result = await remoteValue(
+        current.client.remote.mayflyHost.sandboxAction(
+          {
+            sessionId: current.ref.sessionId,
+            action: 'configure-swarm',
+            swarmEnabled: parsed.kind === 'on',
+            ...(parsed.kind === 'on' && parsed.title !== undefined ? { swarmTitle: parsed.title } : {}),
           },
           operation.signal,
         ),
@@ -1545,18 +1621,25 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
   }
 }
 
-/** Mount passive Host sandbox status polling and the `/sandbox` command. */
+/** Mount passive Host sandbox status polling and the `/sandbox` and `/swarm` commands. */
 export function mountSandboxFeature(options: RemoteFeatureContext): () => void {
   const controller = new RemoteSandboxController(options)
-  const unregister = options.commands.register({
+  const unregisterSandbox = options.commands.register({
     name: 'sandbox',
     scope: 'sessionless',
     description: 'Configure or control the cloud sandbox (config, status, wake, pause, import/export [path...] [--branch <name>], rebuild, destroy)',
     input: { hint: '[config|status|wake|pause|import [path...] [--branch <name>]|export [path...] [--branch <name>]|rebuild|destroy]' },
     execute: controller.execute,
   })
+  const unregisterSwarm = options.commands.register({
+    name: 'swarm',
+    description: 'Enable, disable, or inspect Swarm shared-board multi-agent mode',
+    input: { hint: '[on [title]|off|status]' },
+    execute: controller.executeSwarm,
+  })
   return () => {
-    unregister()
+    unregisterSwarm()
+    unregisterSandbox()
     controller.dispose()
   }
 }

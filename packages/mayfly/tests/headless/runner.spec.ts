@@ -1518,7 +1518,7 @@ describe('headless runner', () => {
     expect(swarmRes.subagents).toHaveLength(1)
 
     const hNoSwarmRpc = createMockHarness({ hasSandboxAction: false })
-    await expect(runWith(hNoSwarmRpc, { swarm: true }).promise).rejects.toThrow('Cloud Swarm Mode is unavailable on this Host')
+    await expect(runWith(hNoSwarmRpc, { swarm: true }).promise).rejects.toThrow('Swarm Mode is unavailable on this Host')
 
     const hSwarmErr = createMockHarness({ sandboxActionOk: false })
     await expect(runWith(hSwarmErr, { swarm: true }).promise).rejects.toThrow('swarm configure failed')

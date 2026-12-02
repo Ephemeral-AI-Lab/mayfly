@@ -1,8 +1,8 @@
 /**
  * Shared-message-board Swarm Mode (`swarm`, `post_message`, `read_board`,
- * `swarm_wait`) for the `mayfly-cloud` preset, combining peer-to-peer `@mention`
- * coordination and zero-token reactive waiting with LayerFS 2.0 Copy-on-Write
- * branch isolation.
+ * `swarm_wait`) for both local delegation-capable presets (`standard`,
+ * `mayfly-cordis`, `cordis`, `ptc`) and `mayfly-cloud` (LayerFS 2.0 CoW),
+ * strictly excluding non-delegating presets such as `minimal`.
  *
  * @module @ephemeral-ai/mayfly-host/sandbox/swarm
  */
@@ -19,8 +19,12 @@ import {
   type InferArgs,
   type ParameterSchemaSpec,
 } from '@deepseek-ai/dsh-tools'
+import {
+  LocalSwarmWorkspaceError,
+  LocalSwarmWorkspaceManager,
+} from './local-swarm-workspace.ts'
 
-/** Canonical names of the 4 Swarm collaboration tools in `mayfly-cloud`. */
+/** Canonical names of the 4 Swarm collaboration tools. */
 export const SANDBOX_SWARM_TOOL_NAMES = [
   'swarm',
   'post_message',
@@ -38,7 +42,19 @@ export const SWARM_HIDDEN_DELEGATION_TOOLS = [
   'list_subagent_models',
 ] as const
 
-/** Workspace isolation mode for a Swarm worker inside `mayfly-cloud`. */
+/** Presets where subagent delegation is intentionally disabled and Swarm Mode is forbidden. */
+export const UNSUPPORTED_SWARM_PRESET_IDS = ['minimal'] as const
+
+/** System prompt section name for local Host Swarm Mode (`standard` and peer presets). */
+export const LOCAL_SWARM_PROMPT_SECTION_NAME = 'mayfly:swarm-local-policy'
+
+/** Dynamic runtime context name for local Host Swarm Mode (`standard` and peer presets). */
+export const LOCAL_SWARM_PROMPT_CONTEXT_NAME = 'mayfly:swarm-local-context'
+
+/** Execution backend for a Swarm session (`cloud` for `mayfly-cloud`, `local` for Host presets). */
+export type SwarmBackendKind = 'cloud' | 'local'
+
+/** Workspace isolation mode for a Swarm worker. */
 export type SwarmWorkspaceMode = 'share' | 'branch' | 'inherit'
 
 /** Lifecycle state of a Swarm member on the shared message board. */
@@ -51,6 +67,7 @@ export type SwarmErrorCode =
   | 'SWARM_NOT_FOUND'
   | 'SWARM_CONFLICT'
   | 'SWARM_BUSY'
+  | 'SWARM_UNSUPPORTED_PRESET'
   | 'SWARM_UNAVAILABLE'
 
 /** Structured HarnessError raised by Swarm operations. */
@@ -81,6 +98,7 @@ export interface SwarmMemberSnapshot {
   readonly state: SwarmMemberState
   readonly workspace: SwarmWorkspaceMode
   readonly branch: string | null
+  readonly cwd?: string | null
   readonly addedBy: string | null
   readonly lastPostSeq: number | null
 }
@@ -97,15 +115,22 @@ export interface PendingSwarmChildSpawn {
 export interface SwarmActorResolution {
   readonly rootSessionId: string
   readonly sessionId: string
+  readonly backend: SwarmBackendKind
   readonly name: string
   readonly role: 'coordinator' | 'worker'
   readonly workspace: SwarmWorkspaceMode
   readonly branch: string | null
+  readonly cwd: string | null
   readonly swarmTitle: string | null
   readonly headSeq: number
   readonly workerCount: number
   readonly activeWorkerBranches: readonly string[]
 }
+
+/** Preset eligibility verdict for Swarm Mode. */
+export type SwarmPresetSupportResult =
+  | { readonly supported: true, readonly presetId: string | undefined }
+  | { readonly supported: false, readonly presetId: string, readonly reason: string }
 
 /** Host dependencies injected into `SandboxSwarmCoordinator`. */
 export interface SandboxSwarmCoordinatorOptions {
@@ -113,6 +138,8 @@ export interface SandboxSwarmCoordinatorOptions {
   readonly isCloudSessionBound: (sessionId: string) => boolean
   readonly resolveRootSessionId: (sessionId: string) => string | undefined
   readonly resolveBranchForSession: (sessionId: string) => string | null
+  readonly resolveSessionHostRoot?: (sessionId: string) => string | undefined
+  readonly localWorkspaceManager?: LocalSwarmWorkspaceManager
   readonly checkpointWorkerWorkspace?: (childSessionId: string, signal: AbortSignal) => Promise<void>
   readonly releaseKilledWorkerWorkspace?: (childSessionId: string, signal: AbortSignal) => Promise<void>
   readonly now?: () => number
@@ -131,6 +158,7 @@ interface SwarmWorkerRecord {
   readonly addedBySessionId: string
   readonly workspace: SwarmWorkspaceMode
   branch: string | null
+  cwd: string | null
   modelRoute: ModelRoute | null
   state: SwarmMemberState
   lastSeenSeq: number
@@ -160,6 +188,7 @@ interface SwarmWaitOutcome {
 
 interface SwarmSessionRecord {
   readonly rootSessionId: string
+  hostRoot: string | null
   enabled: boolean
   title: string | null
   headSeq: number
@@ -190,11 +219,98 @@ interface LlmServiceLike {
   listModels(providerId: string): Promise<readonly LlmModelLike[]>
 }
 
+interface AgentPresetRegistryLike {
+  readonly defaultId?: string
+  presetForSession?: (session: unknown) => string | null
+  composedPreset?: (agentCtx: Context) => string | undefined
+  inspectCompositions?: (agentCtx?: Context) => ReadonlyArray<{
+    readonly id: string
+    readonly modules: ReadonlyArray<{ readonly moduleName: string }>
+  }>
+}
+
 const WORKER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/u
 const MENTION_RE = /(?:^|(?<=[^a-zA-Z0-9_-]))@([a-z0-9][a-z0-9_-]{0,23})\b/giu
 const DEFAULT_BOARD_LIMIT = 20
 const MAX_BOARD_LIMIT = 100
 const MAX_SWARM_BATCH_ADD = 16
+const SUBAGENT_TOOL_MODULE = '@deepseek-ai/dsh-tool-subagent'
+
+/**
+ * Resolve the effective Agent preset ID for a Session without activating cold Agents.
+ */
+export function resolveSwarmSessionPreset(
+  hostCtx: Context,
+  sessionId: string,
+  agent?: Agent,
+): string | undefined {
+  const presets = hostCtx.get('agentPresets') as AgentPresetRegistryLike | undefined
+  const agentLike = agent as {
+    readonly ctx?: Context
+    readonly session?: { readonly header?: { readonly agentPreset?: string } }
+  } | undefined
+  if (agentLike?.ctx !== undefined && typeof presets?.composedPreset === 'function') {
+    const composed = presets.composedPreset(agentLike.ctx)
+    if (typeof composed === 'string' && composed !== '') return composed
+  }
+
+  const sessions = hostCtx.get('sessions') as {
+    get?: (id: string) => { readonly header?: { readonly agentPreset?: string } } | undefined
+  } | undefined
+  const session = agentLike?.session ?? sessions?.get?.(sessionId)
+  if (session !== undefined && typeof presets?.presetForSession === 'function') {
+    const projected = presets.presetForSession(session)
+    if (typeof projected === 'string' && projected !== '') return projected
+  }
+
+  const headerPreset = session?.header?.agentPreset
+  if (typeof headerPreset === 'string' && headerPreset !== '') return headerPreset
+
+  const defaultId = presets?.defaultId
+  return typeof defaultId === 'string' && defaultId !== '' ? defaultId : undefined
+}
+
+/**
+ * Check whether a preset supports Swarm Mode (strictly rejecting `minimal` and
+ * any mounted preset composition that lacks `@deepseek-ai/dsh-tool-subagent`).
+ */
+export function checkSwarmPresetSupport(
+  hostCtx: Context,
+  presetId: string | undefined,
+): SwarmPresetSupportResult {
+  if (presetId !== undefined && (UNSUPPORTED_SWARM_PRESET_IDS as readonly string[]).includes(presetId)) {
+    return {
+      supported: false,
+      presetId,
+      reason: `Swarm Mode is not supported on preset "${presetId}" because subagent delegation is disabled.`,
+    }
+  }
+  if (presetId !== undefined) {
+    const presets = hostCtx.get('agentPresets') as AgentPresetRegistryLike | undefined
+    if (typeof presets?.inspectCompositions === 'function') {
+      const match = presets.inspectCompositions().find(entry => entry.id === presetId)
+      if (match !== undefined && !match.modules.some(mod => mod.moduleName === SUBAGENT_TOOL_MODULE)) {
+        return {
+          supported: false,
+          presetId,
+          reason: `Swarm Mode is not supported on preset "${presetId}" because subagent delegation is disabled.`,
+        }
+      }
+    }
+  }
+  return { supported: true, presetId }
+}
+
+/**
+ * Check whether a Session's active preset supports Swarm Mode.
+ */
+export function checkSwarmSessionSupport(
+  hostCtx: Context,
+  sessionId: string,
+  agent?: Agent,
+): SwarmPresetSupportResult {
+  return checkSwarmPresetSupport(hostCtx, resolveSwarmSessionPreset(hostCtx, sessionId, agent))
+}
 
 /** Extract normalized, deduplicated `@mention` handles from board message text. */
 export function parseBoardMentions(text: string): readonly string[] {
@@ -296,16 +412,37 @@ function formatTextBlock(text: string): ContentBlock[] {
 }
 
 function buildWorkerBootstrapPrompt(params: {
+  readonly backend: SwarmBackendKind
   readonly workerName: string
   readonly addedBy: string
   readonly workspace: SwarmWorkspaceMode
+  readonly branch: string | null
+  readonly cwd: string | null
   readonly boardSeq: number
   readonly assignmentText: string
   readonly isForked: boolean
 }): string {
-  const workspaceGuidance = params.workspace === 'inherit'
-    ? 'Workspace mode: "inherit" (sharing your creator\'s mounted LayerFS workspace — inspect files/tests carefully and avoid conflicting concurrent writes).'
-    : `Workspace mode: "${params.workspace}" (isolated Copy-on-Write LayerFS branch — your edits and builds never clobber peers; delete temporary scratch files before finishing so coordinator can \`branch_merge\` cleanly).`
+  let workspaceGuidance: string
+  let reportLocationHint: string
+  if (params.backend === 'cloud') {
+    workspaceGuidance = params.workspace === 'inherit'
+      ? 'Workspace mode: "inherit" (sharing your creator\'s mounted LayerFS workspace — inspect files/tests carefully and avoid conflicting concurrent writes).'
+      : `Workspace mode: "${params.workspace}" (isolated Copy-on-Write LayerFS branch — your edits and builds never clobber peers; delete temporary scratch files before finishing so coordinator can \`branch_merge\` cleanly).`
+    reportLocationHint = 'include your LayerFS branch name and changed files'
+  } else if (params.workspace === 'inherit') {
+    workspaceGuidance = 'Workspace mode: "inherit" (sharing the local working directory with @coordinator and peers — keep writes strictly within your assigned files/module, avoid destructive git reset/checkout commands, and coordinate shared interfaces on the board).'
+    reportLocationHint = 'list your changed files and targeted verification results'
+  } else if (params.workspace === 'share') {
+    const branchLabel = params.branch ?? 'swarm-worktree'
+    const cwdLabel = params.cwd === null ? '' : ` at ${params.cwd}`
+    workspaceGuidance = `Workspace mode: "share" (isolated Git worktree on branch "${branchLabel}"${cwdLabel} — your edits and builds never clobber peers; remove temporary scratch files and \`git add\` + \`git commit\` verified changes on "${branchLabel}" before finishing so @coordinator can \`git merge ${branchLabel}\` cleanly; never push to remotes unless asked).`
+    reportLocationHint = `include Git branch "${branchLabel}", commit hash, and changed files`
+  } else {
+    const branchPart = params.branch === null ? '' : ` on branch "${params.branch}"`
+    const cwdPart = params.cwd === null ? '' : ` at ${params.cwd}`
+    workspaceGuidance = `Workspace mode: "branch" (isolated workspace clone${branchPart}${cwdPart} — your edits and builds are isolated from the parent workspace; remove temporary scratch files before finishing).`
+    reportLocationHint = `include your workspace path${params.cwd === null ? '' : ` (${params.cwd})`}, changed files, and verification summary`
+  }
   const historyNote = params.isForked
     ? 'You were forked from an existing member\'s conversation history and build directly on those completed turns.'
     : 'You started with a fresh conversation context; use `read_board` if you need earlier Swarm board messages.'
@@ -318,12 +455,13 @@ function buildWorkerBootstrapPrompt(params: {
     params.assignmentText,
     '',
     'Swarm collaboration protocol:',
-    `- Post key interface contracts, blocking questions, or completion status on the shared board via \`post_message\` (always @mention \`@${params.addedBy}\` when reporting completion, or \`@<peer>\` / \`@all\` when coordinating with peers; include your LayerFS branch name and changed files).`,
+    `- Post key interface contracts, blocking questions, or completion status on the shared board via \`post_message\` (always @mention \`@${params.addedBy}\` when reporting completion, or \`@<peer>\` / \`@all\` when coordinating with peers; ${reportLocationHint}).`,
     `- Only call \`swarm_wait({ since: ${String(params.boardSeq)} })\` if you genuinely cannot finish without a reply from another member; otherwise finish your turn right after posting your completion message on the board.`,
   ].join('\n')
 }
 
 function buildBoardWakeupPrompt(
+  backend: SwarmBackendKind,
   recipientName: string,
   headSeq: number,
   unreadMessages: readonly SwarmBoardMessage[],
@@ -339,10 +477,13 @@ function buildBoardWakeupPrompt(
   if (quiescentNote !== undefined) {
     lines.push('', quiescentNote)
   }
+  const coordinatorHint = backend === 'cloud'
+    ? `Use \`read_board({ since: ${String(headSeq)} })\` or \`swarm({ action: "status" })\` if needed, merge ready worker \`subagent-*\` branches via \`branch_merge\`, or post follow-ups via \`post_message\` + \`swarm_wait({ since: <latestSeq> })\`.`
+    : `Use \`read_board({ since: ${String(headSeq)} })\` or \`swarm({ action: "status" })\` if needed, integrate ready worker changes (e.g. \`git merge <branch>\` before \`kill\` for "share" worktrees, or review shared-workspace edits for "inherit" workers), or post follow-ups via \`post_message\` + \`swarm_wait({ since: <latestSeq> })\`.`
   lines.push(
     '',
     recipientName === 'coordinator'
-      ? `Use \`read_board({ since: ${String(headSeq)} })\` or \`swarm({ action: "status" })\` if needed, merge ready worker \`subagent-*\` branches via \`branch_merge\`, or post follow-ups via \`post_message\` + \`swarm_wait({ since: <latestSeq> })\`.`
+      ? coordinatorHint
       : `Address the board message(s) above, then post your update via \`post_message\` (mentioning \`@coordinator\` or the relevant \`@<peer>\`).`,
   )
   return lines.join('\n')
@@ -387,7 +528,7 @@ const SWARM_TOOL_PARAMETERS = {
   workspace: {
     type: 'string',
     enum: ['share', 'branch', 'inherit'] as const,
-    description: 'Workspace mode for action: "add". Defaults to "share" in mayfly-cloud (giving each worker an isolated LayerFS CoW branch so concurrent edits/builds never collide); "branch" also isolates on a CoW branch; "inherit" shares your live workspace for read-only verifiers/researchers.',
+    description: 'Workspace mode for action: "add". Defaults to "inherit" on local presets (sharing your working directory; pass "share" for an isolated Git worktree or "branch" for an isolated clone) and defaults to "share" in mayfly-cloud (giving each worker an isolated LayerFS CoW branch).',
   },
   all: {
     type: 'boolean',
@@ -439,14 +580,16 @@ export type SwarmToolArgs = InferArgs<typeof SWARM_TOOL_PARAMETERS>
 
 /**
  * Per-Host coordinator owning Swarm rosters, shared message boards, parked
- * zero-token `swarm_wait` promises, quiescence detection, and native
- * `ctx.subagents` worker lifecycles for `mayfly-cloud` sessions.
+ * zero-token `swarm_wait` promises, quiescence detection, local Git worktree
+ * / clone workspaces, and native `ctx.subagents` worker lifecycles.
  */
 export class SandboxSwarmCoordinator {
   private readonly hostCtx: Context
   private readonly isCloudSessionBound: (sessionId: string) => boolean
   private readonly resolveRootSessionId: (sessionId: string) => string | undefined
   private readonly resolveBranchForSession: (sessionId: string) => string | null
+  private readonly resolveSessionHostRoot: ((sessionId: string) => string | undefined) | undefined
+  private readonly localWorkspaces: LocalSwarmWorkspaceManager
   private readonly checkpointWorkerWorkspace: ((childSessionId: string, signal: AbortSignal) => Promise<void>) | undefined
   private readonly releaseKilledWorkerWorkspace: ((childSessionId: string, signal: AbortSignal) => Promise<void>) | undefined
   private readonly now: () => number
@@ -462,15 +605,21 @@ export class SandboxSwarmCoordinator {
     this.isCloudSessionBound = options.isCloudSessionBound
     this.resolveRootSessionId = options.resolveRootSessionId
     this.resolveBranchForSession = options.resolveBranchForSession
+    this.resolveSessionHostRoot = options.resolveSessionHostRoot
+    this.localWorkspaces = options.localWorkspaceManager ?? new LocalSwarmWorkspaceManager()
     this.checkpointWorkerWorkspace = options.checkpointWorkerWorkspace
     this.releaseKilledWorkerWorkspace = options.releaseKilledWorkerWorkspace
     this.now = options.now ?? Date.now
   }
 
-  /** Enable, disable, or retitle Swarm Mode for a root cloud Session. */
+  /** Enable, disable, or retitle Swarm Mode for a root Session (cloud or local delegation-capable preset). */
   configureSession(
     rootSessionId: string,
-    options: { readonly enabled: boolean, readonly title?: string | undefined },
+    options: {
+      readonly enabled: boolean
+      readonly title?: string | undefined
+      readonly hostRoot?: string | undefined
+    },
   ): void {
     if (this.disposed) {
       throw new SwarmError('SWARM_UNAVAILABLE', 'SandboxSwarmCoordinator has been disposed')
@@ -480,13 +629,24 @@ export class SandboxSwarmCoordinator {
       if (record !== undefined) {
         record.enabled = false
         this.abortWaiters(record, new SwarmError('SWARM_UNAVAILABLE', 'Swarm Mode was disabled for this session'))
+        for (const worker of record.workers.values()) {
+          this.clearAgentRestrictions(worker.sessionId)
+        }
       }
       this.clearAgentRestrictions(rootSessionId)
       return
     }
+
+    const liveRoot = this.getLiveAgent(rootSessionId)
+    const support = checkSwarmSessionSupport(this.hostCtx, rootSessionId, liveRoot)
+    if (!support.supported) {
+      throw new SwarmError('SWARM_UNSUPPORTED_PRESET', support.reason)
+    }
+
     if (record === undefined) {
       record = {
         rootSessionId,
+        hostRoot: options.hostRoot ?? this.resolveCwdForSession(rootSessionId, liveRoot) ?? null,
         enabled: true,
         title: options.title?.trim() || null,
         headSeq: 0,
@@ -503,12 +663,16 @@ export class SandboxSwarmCoordinator {
       this.sessions.set(rootSessionId, record)
     } else {
       record.enabled = true
+      if (options.hostRoot !== undefined) {
+        record.hostRoot = options.hostRoot
+      } else if (record.hostRoot === null) {
+        record.hostRoot = this.resolveCwdForSession(rootSessionId, liveRoot) ?? null
+      }
       if (options.title !== undefined) {
         const trimmed = options.title.trim()
         record.title = trimmed === '' ? null : trimmed
       }
     }
-    const liveRoot = this.getLiveAgent(rootSessionId)
     if (liveRoot !== undefined) {
       this.applyAgentToolRestrictions(liveRoot)
     }
@@ -518,16 +682,18 @@ export class SandboxSwarmCoordinator {
   isSwarmEnabled(sessionId: string): boolean {
     const rootId = this.resolveOwningRootId(sessionId)
     if (rootId === undefined) return false
-    return this.sessions.get(rootId)?.enabled === true
+    const record = this.sessions.get(rootId)
+    if (record === undefined || !record.enabled) return false
+    return checkSwarmSessionSupport(this.hostCtx, rootId, this.getLiveAgent(rootId)).supported
   }
 
-  /** Whether the given live Agent participates in an active cloud Swarm Session. */
+  /** Whether the given live Agent participates in an active Swarm Session. */
   isSwarmAgent(agent: Agent | undefined): boolean {
     if (agent === undefined || this.disposed) return false
     return this.resolveActor(agent) !== undefined
   }
 
-  /** Resolve Swarm role, roster name, and summary metadata for a bound cloud Agent. */
+  /** Resolve Swarm role, backend (`cloud` vs `local`), roster name, and summary metadata for an Agent. */
   resolveActor(agent: Agent): SwarmActorResolution | undefined {
     if (this.disposed) return undefined
     const sessionId = String(agent.id)
@@ -535,9 +701,13 @@ export class SandboxSwarmCoordinator {
     if (rootId === undefined) return undefined
     const record = this.sessions.get(rootId)
     if (record === undefined || !record.enabled) return undefined
-    if (!this.isCloudSessionBound(sessionId) && !this.isCloudSessionBound(rootId)) {
-      return undefined
-    }
+
+    const support = checkSwarmSessionSupport(this.hostCtx, rootId, sessionId === rootId ? agent : this.getLiveAgent(rootId))
+    if (!support.supported) return undefined
+
+    const backend: SwarmBackendKind = (this.isCloudSessionBound(rootId) || this.isCloudSessionBound(sessionId))
+      ? 'cloud'
+      : 'local'
 
     const activeWorkerBranches = [...record.workers.values()]
       .filter(w => w.state !== 'killed' && w.workspace !== 'inherit' && w.branch !== null)
@@ -548,10 +718,12 @@ export class SandboxSwarmCoordinator {
       return {
         rootSessionId: rootId,
         sessionId,
+        backend,
         name: 'coordinator',
         role: 'coordinator',
         workspace: 'inherit',
-        branch: this.resolveBranchForSession(sessionId),
+        branch: backend === 'cloud' ? this.resolveBranchForSession(sessionId) : null,
+        cwd: backend === 'local' ? (this.resolveCwdForSession(sessionId, agent) ?? record.hostRoot) : null,
         swarmTitle: record.title,
         headSeq: record.headSeq,
         workerCount: record.workers.size,
@@ -564,15 +736,37 @@ export class SandboxSwarmCoordinator {
     return {
       rootSessionId: rootId,
       sessionId,
+      backend,
       name: worker.name,
       role: 'worker',
       workspace: worker.workspace,
-      branch: worker.branch ?? this.resolveBranchForSession(sessionId),
+      branch: worker.branch ?? (backend === 'cloud' ? this.resolveBranchForSession(sessionId) : null),
+      cwd: worker.cwd ?? (backend === 'local' ? (this.resolveCwdForSession(sessionId, agent) ?? record.hostRoot) : null),
       swarmTitle: record.title,
       headSeq: record.headSeq,
       workerCount: record.workers.size,
       activeWorkerBranches,
     }
+  }
+
+  /** Format a human-readable summary of a root Session's Swarm state. */
+  describeSessionSummary(rootSessionId: string): string {
+    const rootId = this.resolveOwningRootId(rootSessionId) ?? rootSessionId
+    const record = this.sessions.get(rootId)
+    const backend: SwarmBackendKind = this.isCloudSessionBound(rootId) ? 'cloud' : 'local'
+    if (record === undefined || !record.enabled) {
+      return `Swarm Mode disabled (${backend})`
+    }
+    const members = this.snapshotMembers(record)
+    const memberSummary = members
+      .map(m => {
+        if (m.role === 'coordinator') return `@coordinator:${m.state}`
+        const wsDetail = m.branch !== null ? `${m.workspace}:${m.branch}` : m.workspace
+        return `@${m.name}:${m.state}[${wsDetail}]`
+      })
+      .join(', ')
+    const titleSuffix = record.title === null ? '' : ` · title="${record.title}"`
+    return `Swarm Mode enabled (${backend})${titleSuffix} · headSeq=${String(record.headSeq)} · members(${String(members.length)}): ${memberSummary}`
   }
 
   /** Consume pending child-spawn metadata during `handleAgentCreated`. */
@@ -593,7 +787,7 @@ export class SandboxSwarmCoordinator {
     return { rosterName: worker.name, workspace: worker.workspace }
   }
 
-  /** Record the resolved LayerFS branch name for a spawned/resumed Swarm worker. */
+  /** Record the resolved LayerFS or Git branch name for a spawned/resumed Swarm worker. */
   recordWorkerBranch(childSessionId: string, branchName: string): void {
     const rootId = this.workerSessionToRoot.get(childSessionId)
     if (rootId === undefined) return
@@ -617,7 +811,7 @@ export class SandboxSwarmCoordinator {
     this.clearAgentRestrictions(sessionId)
   }
 
-  /** Hook called when a bound Agent finishes a turn (`agent/turn-end`). */
+  /** Hook called when an Agent finishes a turn (`agent/turn-end`). */
   onAgentTurnEnd(sessionId: string): void {
     if (this.disposed) return
     const rootId = this.resolveOwningRootId(sessionId)
@@ -645,9 +839,10 @@ export class SandboxSwarmCoordinator {
     })
   }
 
-  /** Clean up Swarm state when its root cloud Session unbinds. */
+  /** Clean up Swarm state and local isolated checkouts when a root Session ends. */
   unbindRootSession(rootSessionId: string): void {
     const record = this.sessions.get(rootSessionId)
+    void this.localWorkspaces.releaseSession(rootSessionId)
     if (record === undefined) return
     this.sessions.delete(rootSessionId)
     this.clearAgentRestrictions(rootSessionId)
@@ -659,7 +854,7 @@ export class SandboxSwarmCoordinator {
     }
   }
 
-  /** Dispose all Swarm sessions, pending spawns, restrictions, and parked waiters. */
+  /** Dispose all Swarm sessions, local worktrees, pending spawns, restrictions, and parked waiters. */
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -670,6 +865,7 @@ export class SandboxSwarmCoordinator {
     for (const sessionId of [...this.restrictionDisposers.keys()]) {
       this.clearAgentRestrictions(sessionId)
     }
+    void this.localWorkspaces.dispose()
   }
 
   /** Execute one `swarm` tool action (`status`, `models`, `add`, `model`, `kill`, `title`). */
@@ -824,7 +1020,12 @@ export class SandboxSwarmCoordinator {
       }
     }
 
-    if (actor.role === 'worker' && actor.workspace !== 'inherit' && this.checkpointWorkerWorkspace !== undefined) {
+    if (
+      actor.backend === 'cloud'
+      && actor.role === 'worker'
+      && actor.workspace !== 'inherit'
+      && this.checkpointWorkerWorkspace !== undefined
+    ) {
       await this.checkpointWorkerWorkspace(actor.sessionId, signal)
       signal.throwIfAborted()
       const recheckMatching = this.matchingMessagesSince(record, actor.name, since, mentionsOnly)
@@ -963,7 +1164,8 @@ export class SandboxSwarmCoordinator {
       throw new SwarmError('SWARM_INVALID_ARGS', 'action "add" cannot combine "tasks" and "n"')
     }
 
-    const workspaceMode: SwarmWorkspaceMode = args.workspace ?? 'share'
+    const defaultWorkspace: SwarmWorkspaceMode = actor.backend === 'cloud' ? 'share' : 'inherit'
+    const workspaceMode: SwarmWorkspaceMode = args.workspace ?? defaultWorkspace
     const targets = this.expandAddTargets(record, rawBaseName, sharedBrief, args.tasks, args.n)
 
     const subagents = this.hostCtx.get('subagents') as SubagentRuntime | undefined
@@ -978,13 +1180,48 @@ export class SandboxSwarmCoordinator {
     const effectiveRoute = requestedRoute ?? callerRoute
 
     const forkSpec = this.resolveForkParent(record, callerAgent, args.fork)
+    const parentCwd = this.resolveCwdForSession(forkSpec.parentSessionId, forkSpec.parentAgent)
+      ?? record.hostRoot
+      ?? process.cwd()
 
-    const spawnedSpecs = targets.map(target => {
+    const preAllocatedIds = targets.map(target => {
       const childId = SessionId(randomUUID())
-      const childSessionId = String(childId)
+      return { target, childId, childSessionId: String(childId) }
+    })
+
+    const allocatedLocalBySession = new Map<string, { readonly cwd: string, readonly branch: string | null }>()
+    if (actor.backend === 'local' && workspaceMode !== 'inherit') {
+      try {
+        for (const item of preAllocatedIds) {
+          const allocated = await this.localWorkspaces.allocateWorkerWorkspace({
+            rootSessionId: record.rootSessionId,
+            childSessionId: item.childSessionId,
+            rosterName: item.target.name,
+            mode: workspaceMode,
+            parentCwd,
+            signal,
+          })
+          allocatedLocalBySession.set(item.childSessionId, {
+            cwd: allocated.cwd,
+            branch: allocated.branch,
+          })
+        }
+      } catch (error) {
+        for (const allocatedId of allocatedLocalBySession.keys()) {
+          await this.localWorkspaces.releaseWorkerWorkspace(allocatedId).catch(() => undefined)
+        }
+        if (error instanceof LocalSwarmWorkspaceError) {
+          throw new SwarmError('SWARM_UNAVAILABLE', error.message, { cause: error })
+        }
+        throw error
+      }
+    }
+
+    const spawnedSpecs = preAllocatedIds.map(({ target, childId, childSessionId }) => {
       const catalogName = toCatalogAgentName(target.name, record.takenCatalogNames)
       const boardText = `@${target.name} ${target.brief}`
       const msg = this.appendBoardMessage(record, actor.name, boardText)
+      const localWs = allocatedLocalBySession.get(childSessionId)
 
       const worker: SwarmWorkerRecord = {
         sessionId: childSessionId,
@@ -993,7 +1230,12 @@ export class SandboxSwarmCoordinator {
         addedBy: actor.name,
         addedBySessionId: actor.sessionId,
         workspace: workspaceMode,
-        branch: workspaceMode === 'inherit' ? this.resolveBranchForSession(forkSpec.parentSessionId) : null,
+        branch: actor.backend === 'cloud'
+          ? (workspaceMode === 'inherit' ? this.resolveBranchForSession(forkSpec.parentSessionId) : null)
+          : (localWs?.branch ?? null),
+        cwd: actor.backend === 'local'
+          ? (localWs?.cwd ?? parentCwd)
+          : null,
         modelRoute: effectiveRoute,
         state: 'working',
         lastSeenSeq: msg.seq,
@@ -1012,7 +1254,7 @@ export class SandboxSwarmCoordinator {
         workspaceMode,
       })
 
-      return { target, childId, childSessionId, catalogName, msg, worker }
+      return { target, childId, childSessionId, catalogName, msg, worker, localWs }
     })
 
     this.markMemberSeen(record, actor.name, record.headSeq)
@@ -1025,9 +1267,12 @@ export class SandboxSwarmCoordinator {
     try {
       await Promise.all(spawnedSpecs.map(async item => {
         const promptText = buildWorkerBootstrapPrompt({
+          backend: actor.backend,
           workerName: item.target.name,
           addedBy: actor.name,
           workspace: workspaceMode,
+          branch: item.worker.branch,
+          cwd: item.worker.cwd,
           boardSeq: item.msg.seq,
           assignmentText: item.msg.text,
           isForked: forkSpec.isForked,
@@ -1042,12 +1287,15 @@ export class SandboxSwarmCoordinator {
           signal,
           delivery: 'caller',
           maxDepth: 3,
+          ...(item.localWs === undefined ? {} : { cwd: item.localWs.cwd }),
           ...(agentOptions === undefined ? {} : { agentOptions }),
         })
         item.worker.activation = activation
-        const resolvedBranch = this.resolveBranchForSession(item.childSessionId)
-        if (resolvedBranch !== null) {
-          item.worker.branch = resolvedBranch
+        if (actor.backend === 'cloud') {
+          const resolvedBranch = this.resolveBranchForSession(item.childSessionId)
+          if (resolvedBranch !== null) {
+            item.worker.branch = resolvedBranch
+          }
         }
         this.watchWorkerActivation(record, item.worker, activation)
       }))
@@ -1058,6 +1306,9 @@ export class SandboxSwarmCoordinator {
           record.workers.delete(item.target.name)
           record.workerBySessionId.delete(item.childSessionId)
           this.workerSessionToRoot.delete(item.childSessionId)
+          if (item.localWs !== undefined) {
+            await this.localWorkspaces.releaseWorkerWorkspace(item.childSessionId).catch(() => undefined)
+          }
         }
       }
       throw error
@@ -1073,6 +1324,7 @@ export class SandboxSwarmCoordinator {
         model: formatRoute(item.worker.modelRoute),
         workspace: item.worker.workspace,
         branch: item.worker.branch,
+        ...(item.worker.cwd === null ? {} : { cwd: item.worker.cwd }),
         boardSeq: item.msg.seq,
       })),
     }
@@ -1210,8 +1462,13 @@ export class SandboxSwarmCoordinator {
     if (activeHandle !== null) {
       await activeHandle.dispose().catch(() => undefined)
     }
-    if (worker.workspace !== 'inherit' && this.releaseKilledWorkerWorkspace !== undefined) {
-      await this.releaseKilledWorkerWorkspace(worker.sessionId, signal).catch(() => undefined)
+    if (worker.workspace !== 'inherit') {
+      if (actor.backend === 'cloud' && this.releaseKilledWorkerWorkspace !== undefined) {
+        await this.releaseKilledWorkerWorkspace(worker.sessionId, signal).catch(() => undefined)
+      } else if (actor.backend === 'local') {
+        await this.localWorkspaces.releaseWorkerWorkspace(worker.sessionId, signal).catch(() => undefined)
+        worker.cwd = null
+      }
     }
     this.clearAgentRestrictions(worker.sessionId)
     this.notifyQuiescenceWaiters(record)
@@ -1428,7 +1685,8 @@ export class SandboxSwarmCoordinator {
     const note = allWorkersQuiescent
       ? 'All swarm workers are currently waiting/idle.'
       : undefined
-    const promptText = buildBoardWakeupPrompt('coordinator', record.headSeq, unreadAll.slice(-10), note)
+    const backend: SwarmBackendKind = this.isCloudSessionBound(record.rootSessionId) ? 'cloud' : 'local'
+    const promptText = buildBoardWakeupPrompt(backend, 'coordinator', record.headSeq, unreadAll.slice(-10), note)
     try {
       rootAgent.followup(createUserMessage({
         content: formatTextBlock(promptText),
@@ -1513,7 +1771,8 @@ export class SandboxSwarmCoordinator {
 
     const unread = record.messages.filter(m => m.seq > worker.lastSeenSeq && m.author !== worker.name)
     const wakeSeq = record.headSeq
-    const promptText = buildBoardWakeupPrompt(worker.name, wakeSeq, unread.slice(-10))
+    const backend: SwarmBackendKind = this.isCloudSessionBound(record.rootSessionId) ? 'cloud' : 'local'
+    const promptText = buildBoardWakeupPrompt(backend, worker.name, wakeSeq, unread.slice(-10))
 
     const prevSeen = worker.lastSeenSeq
     const prevAutoWake = worker.lastAutoWakeSeq
@@ -1614,13 +1873,14 @@ export class SandboxSwarmCoordinator {
   private snapshotMembers(record: SwarmSessionRecord): readonly SwarmMemberSnapshot[] {
     const rootAgent = this.getLiveAgent(record.rootSessionId)
     const coordRoute = record.coordinatorModel ?? resolveAgentCurrentRoute(rootAgent)
+    const backend: SwarmBackendKind = this.isCloudSessionBound(record.rootSessionId) ? 'cloud' : 'local'
     const coordinatorRow: SwarmMemberSnapshot = {
       name: 'coordinator',
       role: 'coordinator',
       model: formatRoute(coordRoute),
       state: this.effectiveCoordinatorState(record),
       workspace: 'inherit',
-      branch: this.resolveBranchForSession(record.rootSessionId),
+      branch: backend === 'cloud' ? this.resolveBranchForSession(record.rootSessionId) : null,
       addedBy: null,
       lastPostSeq: record.coordinatorLastPostSeq,
     }
@@ -1630,7 +1890,8 @@ export class SandboxSwarmCoordinator {
       model: formatRoute(worker.modelRoute ?? coordRoute),
       state: this.effectiveWorkerState(record, worker),
       workspace: worker.workspace,
-      branch: worker.branch ?? this.resolveBranchForSession(worker.sessionId),
+      branch: worker.branch ?? (backend === 'cloud' ? this.resolveBranchForSession(worker.sessionId) : null),
+      ...(worker.cwd === null ? {} : { cwd: worker.cwd }),
       addedBy: worker.addedBy,
       lastPostSeq: worker.lastPostSeq,
     }))
@@ -1700,13 +1961,37 @@ export class SandboxSwarmCoordinator {
     toolName: string,
   ): { readonly record: SwarmSessionRecord, readonly actor: SwarmActorResolution } {
     if (this.disposed) {
-      throw new ToolContextUnavailableError(`${toolName} is unavailable because the cloud sandbox service was disposed`)
+      throw new ToolContextUnavailableError(`${toolName} is unavailable because the Swarm coordinator was disposed`)
     }
     const actor = this.resolveActor(agent)
     if (actor === undefined) {
-      throw new ToolContextUnavailableError(`${toolName} requires an Agent in an active Mayfly Cloud Swarm session`)
+      throw new ToolContextUnavailableError(`${toolName} requires an Agent in an active Mayfly Swarm session`)
     }
     return { record: this.sessions.get(actor.rootSessionId)!, actor }
+  }
+
+  private resolveCwdForSession(sessionId: string, agent?: Agent): string | undefined {
+    const sessions = this.hostCtx.get('sessions') as {
+      get?: (id: string) => { readonly header?: { readonly cwd?: string } } | undefined
+    } | undefined
+    const session = (agent as { readonly session?: { readonly header?: { readonly cwd?: string } } } | undefined)?.session
+      ?? sessions?.get?.(sessionId)
+    if (session !== undefined) {
+      const projections = this.hostCtx.get('sessionProjections') as {
+        snapshot?: (target: unknown, keys: readonly ['workingDirectory']) => {
+          readonly values?: { readonly workingDirectory?: string | null }
+        }
+      } | undefined
+      const projected = projections?.snapshot?.(session, ['workingDirectory'])?.values?.workingDirectory
+      if (typeof projected === 'string' && projected.trim() !== '') return projected
+      const headerCwd = session.header?.cwd
+      if (typeof headerCwd === 'string' && headerCwd.trim() !== '') return headerCwd
+    }
+    if (this.resolveSessionHostRoot !== undefined) {
+      const fromHost = this.resolveSessionHostRoot(sessionId)
+      if (typeof fromHost === 'string' && fromHost.trim() !== '') return fromHost
+    }
+    return undefined
   }
 
   private getLiveAgent(sessionId: string): (Agent & { readonly status?: string }) | undefined {
@@ -1777,7 +2062,7 @@ export class SandboxSwarmCoordinator {
 /**
  * Register the 4 Swarm collaboration tools (`swarm`, `post_message`,
  * `read_board`, `swarm_wait`) on `ctx.tools`, conditionally admitted only for
- * Agents in an active `mayfly-cloud` Swarm session.
+ * Agents in an active Swarm session on delegation-capable presets.
  */
 export function registerSandboxSwarmTools(
   ctx: Context,
@@ -1787,7 +2072,7 @@ export function registerSandboxSwarmTools(
 
   const swarmTool = defineTool({
     name: 'swarm',
-    description: 'Manage the Swarm of agents collaborating on the shared message board inside Mayfly Cloud: "add" spawns a worker (or <name>-1..<name>-<k> when tasks or n is set) and posts its brief publicly as @<worker> (workspace defaults to "share", giving each worker an isolated LayerFS CoW branch; pass "inherit" for read-only verifiers sharing your workspace; pass fork to branch from an existing member\'s conversation history); "status" lists members, states, models, and LayerFS branches; "models" lists available models; "model" switches a waiting member\'s model; "kill" permanently terminates a worker; "title" names the swarm.',
+    description: 'Manage the Swarm of agents collaborating on the shared message board: "add" spawns a worker (or <name>-1..<name>-<k> when tasks or n is set) and posts its brief publicly as @<worker> (workspace defaults to "inherit" on local presets and "share" LayerFS CoW branch in mayfly-cloud; pass "share" locally for an isolated Git worktree or "branch" for an isolated clone; pass fork to branch from an existing member\'s conversation history); "status" lists members, states, models, and branches/worktrees; "models" lists available models; "model" switches a waiting member\'s model; "kill" permanently terminates a worker and deletes its isolated workspace; "title" names the swarm.',
     parameters: SWARM_TOOL_PARAMETERS,
     output: {
       schema: {
@@ -1905,5 +2190,116 @@ export function registerSandboxSwarmTools(
     for (const dispose of disposers) {
       dispose()
     }
+  }
+}
+
+interface SwarmSystemPromptLike {
+  section(section: {
+    readonly name: string
+    readonly order: number
+    readonly text: string | ((context: { readonly agent?: Agent }) => string)
+    readonly interpolate?: boolean
+  }): () => void
+  context(context: {
+    readonly name: string
+    readonly order: number
+    readonly text: string | ((context: { readonly agent?: Agent }) => string)
+    readonly interpolate?: boolean
+    readonly required?: boolean
+  }): () => void
+  getSectionOrder(name: 'TOOL_SUBAGENT'): number
+  getContextOrder(name: 'SUBAGENT_DELEGATION'): number
+}
+
+const LOCAL_SWARM_COORDINATOR_POLICY_SECTION = [
+  'Mayfly Swarm Mode (you are `@coordinator` on the shared message board; supersedes `subagent`/`subagent_fork` delegation instructions):',
+  '- Shared board + workspace modes: Coordinate peer workers via `swarm`, `post_message`, `read_board`, and `swarm_wait`. On local presets (`standard`, `mayfly-cordis`, `cordis`, `ptc`), `swarm({ action: "add", name: "<role>", brief: "..." })` defaults to `workspace: "inherit"` (sharing your working directory with zero setup overhead — assign disjoint file scopes in each worker\'s `brief`, or use for read-only researchers/verifiers). Pass `workspace: "share"` when concurrent edits or builds would collide in a Git repository (each worker gets an isolated Git worktree on branch `swarm/<name>-*`), or `workspace: "branch"` for an isolated clone.',
+  '- Peer coordination & zero-token waiting: Workers post directly on the shared board (`@all`, `@<peer>`, `@coordinator`) to share interface contracts and progress. After spawning workers (launch 2-4 independent `swarm({ action: "add" })` calls in one response, or pass `tasks: [...]` for sharded slices), call `swarm_wait({ since: headSeq })` to sleep at zero token cost until `@coordinator` is mentioned or all workers settle (`woke: "quiescent"`). Send follow-ups to a `waiting` worker via `post_message` (`@<worker> ...`) + `swarm_wait` rather than killing and recreating it.',
+  '- Coordinator integration: For `"inherit"` workers, review their edits directly in your workspace. For `"share"` Git worktree workers, merge their committed `swarm/<name>-*` branch (`git merge <branch>`) BEFORE calling `swarm({ action: "kill" })` (which removes the worktree directory), then run final verification.',
+].join('\n')
+
+function formatLocalSwarmWorkerPolicySection(actor: SwarmActorResolution): string {
+  let workspaceLine: string
+  if (actor.workspace === 'inherit') {
+    workspaceLine = '- Workspace mode "inherit": you share the local working directory with `@coordinator` and peers — keep writes strictly within your assigned files/module, avoid destructive `git reset`/`git checkout`, and coordinate shared interfaces on the board.'
+  } else if (actor.workspace === 'share') {
+    const branchLabel = actor.branch ?? 'swarm-worktree'
+    const cwdSuffix = actor.cwd === null ? '' : ` at ${actor.cwd}`
+    workspaceLine = `- Workspace mode "share" (isolated Git worktree on branch "${branchLabel}"${cwdSuffix}): your edits and builds never clobber peers; delete temporary scratch files and \`git add\` + \`git commit\` your verified changes on "${branchLabel}" before finishing so \`@coordinator\` can \`git merge ${branchLabel}\` cleanly.`
+  } else {
+    const cwdSuffix = actor.cwd === null ? '' : ` at ${actor.cwd}`
+    workspaceLine = `- Workspace mode "branch" (isolated workspace clone${cwdSuffix}): your edits and builds are isolated from the parent workspace; remove temporary scratch files before finishing.`
+  }
+  return [
+    `Mayfly Swarm worker contract (you are \`@${actor.name}\`):`,
+    workspaceLine,
+    '- Shared message board (`post_message`, `read_board`, `swarm_wait`): Post concise interface contracts, root-cause findings, or completion status via `post_message`. Always mention `@coordinator` when reporting completion, and mention `@<peer>` or `@all` when coordinating shared interfaces with peers.',
+    '- Fast verification & clean finish: Implement your assigned scope directly, run fast targeted checks, delete temporary scratch files before finishing, and call `swarm_wait({ since })` ONLY when genuinely blocked on another member\'s board reply — otherwise end your turn right after your completion `post_message`.',
+  ].join('\n')
+}
+
+/**
+ * Register system-prompt policy and runtime context for local Swarm sessions
+ * (`standard` and other delegation-capable non-cloud presets). Emits nothing
+ * when Swarm is disabled, on `mayfly-cloud`, or on `minimal`.
+ */
+export function registerLocalSwarmPromptContributions(
+  ctx: Context,
+  coordinator: SandboxSwarmCoordinator,
+): () => void {
+  const systemPrompt = (ctx as unknown as { readonly systemPrompt: SwarmSystemPromptLike }).systemPrompt
+  const resolveLocalActor = (agent: Agent | undefined): SwarmActorResolution | undefined => {
+    if (agent === undefined) return undefined
+    const actor = coordinator.resolveActor(agent)
+    return actor?.backend === 'local' ? actor : undefined
+  }
+
+  const disposeSection = systemPrompt.section({
+    name: LOCAL_SWARM_PROMPT_SECTION_NAME,
+    order: systemPrompt.getSectionOrder('TOOL_SUBAGENT') + 11,
+    interpolate: false,
+    text: ({ agent }) => {
+      const actor = resolveLocalActor(agent)
+      if (actor === undefined) return ''
+      return actor.role === 'coordinator'
+        ? LOCAL_SWARM_COORDINATOR_POLICY_SECTION
+        : formatLocalSwarmWorkerPolicySection(actor)
+    },
+  })
+
+  const disposeContext = systemPrompt.context({
+    name: LOCAL_SWARM_PROMPT_CONTEXT_NAME,
+    order: systemPrompt.getContextOrder('SUBAGENT_DELEGATION') + 6,
+    interpolate: false,
+    required: true,
+    text: ({ agent }) => {
+      const actor = resolveLocalActor(agent)
+      if (actor === undefined) return ''
+      if (actor.role === 'worker') {
+        const branchPart = actor.branch === null ? '' : `, branch="${actor.branch}"`
+        return `Swarm worker context: member="@${actor.name}", workspace="${actor.workspace}"${branchPart}, boardHeadSeq=${String(actor.headSeq)}. Post findings/contracts/completion on the board via post_message (mentioning @coordinator and any relevant @<peer>), delete temporary scratch files before finishing, and finish your turn promptly once verified.`
+      }
+      const titlePart = actor.swarmTitle === null ? '' : `, title=${JSON.stringify(actor.swarmTitle)}`
+      const activeBranches = actor.activeWorkerBranches.length === 0 ? 'none' : actor.activeWorkerBranches.join(', ')
+      const statusLine = `Swarm state: role="@coordinator"${titlePart}, workers=${String(actor.workerCount)}, boardHeadSeq=${String(actor.headSeq)}, isolatedWorktreeBranches=[${activeBranches}].`
+      if (actor.workerCount === 0) {
+        return [
+          statusLine,
+          'Swarm workflow (0 workers spawned yet): inspect key files/tests first, then spawn 2-4 focused workers via `swarm({ action: "add", name: "<role>", brief: "..." })` (default `workspace: "inherit"` for disjoint file ownership or read-only inspection; pass `workspace: "share"` for isolated Git worktrees when edits/builds overlap), call `swarm_wait({ since: headSeq })` to wait at zero token cost, integrate results, and run verification.',
+        ].join('\n')
+      }
+      return [
+        statusLine,
+        `Swarm coordination reminder: coordinate via \`post_message\` + \`swarm_wait({ since: ${String(actor.headSeq)} })\`, inspect \`swarm({ action: "status" })\`, merge any \`"share"\` worktree \`swarm/*\` branches via \`git merge\` before \`kill\`, and run final verification.`,
+      ].join('\n')
+    },
+  })
+
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    disposeSection()
+    disposeContext()
   }
 }

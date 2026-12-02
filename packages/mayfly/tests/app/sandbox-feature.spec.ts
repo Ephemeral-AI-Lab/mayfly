@@ -3017,4 +3017,94 @@ describe('first-time mayfly-cloud preset auto-popup onboarding', () => {
     }))
     expect(await pendingMutateAbort).toEqual({ kind: 'cancelled' })
   })
+
+  it('supports /swarm command (bare, on [title], off, status, usage/capability/preset errors, and cancellation)', async () => {
+    const empty = await fixture({ selected: false })
+    await empty.run('swarm', '')
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('No session is active', 'error')
+
+    const f = await fixture({ selected: true })
+    await f.run('swarm', 'invalid-arg')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('usage: /swarm [on [title] | off | status]', 'error')
+
+    f.capabilities.mockResolvedValueOnce(good({ features: [] }))
+    await f.run('swarm', 'on')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith(expect.stringContaining('sandbox is unavailable'), 'error')
+
+    // Bare /swarm and /swarm on <title> dispatch configure-swarm
+    f.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true }),
+      message: 'Swarm Mode enabled for session',
+    }))
+    await f.run('swarm', '')
+    expect(f.sandboxAction).toHaveBeenLastCalledWith(
+      { sessionId: 'session', action: 'configure-swarm', swarmEnabled: true },
+      expect.any(AbortSignal),
+    )
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('Swarm Mode enabled for session', 'info')
+
+    f.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true }),
+      message: 'Swarm Mode enabled for session',
+    }))
+    await f.run('swarm', 'on   ')
+    expect(f.sandboxAction).toHaveBeenLastCalledWith(
+      { sessionId: 'session', action: 'configure-swarm', swarmEnabled: true },
+      expect.any(AbortSignal),
+    )
+
+    f.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true }),
+      message: 'Swarm Mode enabled for session',
+    }))
+    await f.run('swarm', 'on Alpha Team')
+    expect(f.sandboxAction).toHaveBeenLastCalledWith(
+      { sessionId: 'session', action: 'configure-swarm', swarmEnabled: true, swarmTitle: 'Alpha Team' },
+      expect.any(AbortSignal),
+    )
+
+    // /swarm status reports enabled vs disabled
+    f.sandboxStatus.mockResolvedValueOnce(good(statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true })))
+    await f.run('swarm', 'status')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('Swarm Mode: enabled', 'info')
+
+    f.sandboxStatus.mockResolvedValueOnce(good(statusOf({ enabled: false, state: 'cold', sandboxId: null })))
+    await f.run('swarm', 'status')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('Swarm Mode: disabled', 'info')
+
+    // /swarm off disables Swarm Mode
+    f.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null }),
+      message: 'Swarm Mode disabled for session',
+    }))
+    await f.run('swarm', 'off')
+    expect(f.sandboxAction).toHaveBeenLastCalledWith(
+      { sessionId: 'session', action: 'configure-swarm', swarmEnabled: false },
+      expect.any(AbortSignal),
+    )
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('Swarm Mode disabled for session', 'info')
+
+    // Minimal preset refusal surfaces Host error message
+    f.sandboxAction.mockResolvedValueOnce(
+      bad('Swarm Mode is not supported on preset "minimal" because subagent delegation is disabled.') as unknown as RemoteResult<MayflySandboxActionResult>,
+    )
+    await f.run('swarm', 'on')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith(
+      expect.stringContaining('preset "minimal"'),
+      'error',
+    )
+
+    // Readonly view and pre-aborted signal
+    f.setAccess('readonly')
+    await f.run('swarm', 'on')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('This conversation is read-only', 'error')
+
+    const aborted = new AbortController()
+    aborted.abort()
+    await f.options.commands.execute('swarm', 'on', aborted.signal)
+  })
 })
