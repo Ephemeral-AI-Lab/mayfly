@@ -165,6 +165,15 @@ export const motionRow = ui.richText([
   { text: 'Waiting for authorization', tone: 'muted' },
 ])
 export const shimmerRow = ui.richText([{ text: 'Running commands', motion: 'shimmer' }])
+export const elasticRow = ui.richText([
+  { text: 'src/long/path/file.ts', elastic: 'middle' },
+  { text: 'src/tail/file.ts', elastic: 'start' },
+  { text: 'summary', elastic: 'end' },
+  { text: 'legacy', elastic: true },
+  { text: 'fixed', elastic: false },
+], { overflow: 'truncate' })
+// @ts-expect-error elastic is boolean or 'end' | 'middle' | 'start'
+ui.richText([{ text: 'x', elastic: 'center' }])
 // @ts-expect-error a loader span names one of the four variants
 ui.richText([{ text: '', motion: 'loader', variant: 'braille' }])
 // @ts-expect-error motion is shimmer or loader

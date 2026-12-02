@@ -56,7 +56,9 @@ const approvedPresentation = new Set([
   // A version transition caption in the shared decision strip, not a selection pointer.
   "pointer:packages/mayfly/src/app/operations/update.ts:`v${from} \u2192 v${to}`,",
   "pointer:packages/mayfly/src/transcript/stream-facts.ts:const tokens = mark?.before !== undefined && mark.after !== undefined ? `${approx(mark.before)} \u2192 ${approx(mark.after)} ${t('tokens')}`",
+  "pointer:packages/mayfly/src/transcript/tool-calls.ts:? ellipsize(`${shortUrl(web.requestedUrl)} \u2192 ${shortUrl(web.url)}`, TARGET_MAX_CHARS)",
   "pointer:packages/mayfly/src/transcript/tool-calls.ts:const shownPath = (file: TranscriptPatchFileModel): string => file.from === undefined ? underCwd(file.path, cwd) : `${underCwd(file.from, cwd)} \u2192 ${underCwd(file.path, cwd)}`",
+  "pointer:packages/mayfly/src/transcript/tool-calls.ts:if (phases.length > 0) infoFields.push({ label: 'phases', value: sanitizePluginText(phases.join(' \u2192 ')) })",
 ])
 
 interface Audit {

@@ -9,7 +9,7 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { AssistantStreamRecord } from '@deepseek-ai/dsh-llm'
 import { foldAssistantStreamRecords, initialAssistantStream } from '@ephemeral-ai/mayfly-host/conversation'
-import type { ConversationProjection } from '@ephemeral-ai/mayfly-host/types'
+import type { ConversationProjection, OutputProgress } from '@ephemeral-ai/mayfly-host/types'
 import { transientAssistantProjection, type AssistantStreamDraft } from './transient.ts'
 
 /** Replaceable live overlay; never retained as durable Session truth. */
@@ -18,6 +18,24 @@ export interface RemoteLiveConversation {
   readonly turn: number
   readonly step: number
   readonly projection: ConversationProjection
+}
+
+/** Lightweight readonly live-activity snapshot of the active transient assistant attempt. */
+export interface RemoteLiveActivity {
+  readonly attemptId: string
+  readonly turn: number
+  readonly step: number
+  readonly phase: 'waiting' | 'thinking' | 'composing' | 'preparing'
+  readonly chars: number
+  readonly outputProgress?: OutputProgress
+  /** Local wall-clock time (`Date.now()`) when the latest chunk arrived, for clock-skew-safe staleness checks. */
+  readonly receivedAt: number
+  readonly preparing: readonly {
+    readonly callId: string
+    readonly name: string
+    readonly arguments: string
+    readonly startedAt: number
+  }[]
 }
 
 /**
@@ -30,6 +48,12 @@ export class LiveConversationFold {
   private attemptId: string | undefined
   private state: AssistantStreamDraft = initialAssistantStream()
   private value: RemoteLiveConversation | undefined
+  private activity: RemoteLiveActivity | undefined
+
+  /** Return the active transient attempt's live activity facts, if any. */
+  liveActivity(): RemoteLiveActivity | undefined {
+    return this.activity
+  }
 
   /**
    * Follow one window revision.
@@ -56,6 +80,7 @@ export class LiveConversationFold {
     this.revision = window.revision
     this.state = initialAssistantStream()
     this.value = undefined
+    this.activity = undefined
     const entries = window.entries
     const latest = entries.findLast(isTransient)
     this.attemptId = latest === undefined ? undefined : String(latest.event.data.attemptId)
@@ -69,6 +94,7 @@ export class LiveConversationFold {
     this.attemptId = undefined
     this.state = initialAssistantStream()
     this.value = undefined
+    this.activity = undefined
   }
 
   private fold(chunks: readonly SessionTransientEventEntry[]): void {
@@ -81,6 +107,27 @@ export class LiveConversationFold {
     }
     const latest = chunks.at(-1)!.event
     const { turn, step } = latest.data
+    const preparing = (this.state.preparing ?? []).map(call => ({
+      callId: call.id,
+      name: call.name,
+      arguments: call.arguments,
+      startedAt: call.startedAt,
+    }))
+    const phase: RemoteLiveActivity['phase'] = this.state.phase === 'thinking'
+      ? 'thinking'
+      : this.state.phase === 'composing'
+        ? 'composing'
+        : preparing.length > 0 ? 'preparing' : 'waiting'
+    this.activity = {
+      attemptId: this.attemptId!,
+      turn,
+      step,
+      phase,
+      chars: this.state.chars,
+      ...(this.state.outputProgress === undefined ? {} : { outputProgress: this.state.outputProgress }),
+      receivedAt: Date.now(),
+      preparing,
+    }
     this.value = {
       attemptId: this.attemptId!,
       turn,

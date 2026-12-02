@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest'
 import type { TranscriptEntryModel } from '../../src/frontend/models.ts'
 import { interpolateLocaleMessage } from '../../src/frontend/locale.ts'
-import { callsOf, verboseRow, STANDARD_INPUT_ROWS } from '../../src/transcript/tool-calls.ts'
+import { callsOf, verboseRow, STANDARD_INPUT_ROWS, type CallExpansion } from '../../src/transcript/tool-calls.ts'
 import { kindOf } from '../../src/transcript/tool-kinds.ts'
 import type { StreamRow } from '../../src/components/transcript-view.ts'
 
@@ -26,8 +26,8 @@ const streaming = (name: string, args: string, overrides: Record<string, unknown
 /** The category each streaming tool counts under. */
 const ACTIVITY: Readonly<Record<string, string>> = { bash: 'commands', edit: 'edit', write: 'write' }
 
-const row = (entry: TranscriptEntryModel, open = false, tier: 'verbose' | 'standard' | 'compact' = 'verbose') =>
-  verboseRow(callsOf(entry, t, NOW)[0]!, open, t, tier) as Extract<StreamRow, { kind: 'tool' }>
+const row = (entry: TranscriptEntryModel, expansion: CallExpansion = 'closed', tier: 'verbose' | 'standard' | 'compact' = 'verbose') =>
+  verboseRow(callsOf(entry, t, NOW)[0]!, expansion, t, tier) as Extract<StreamRow, { kind: 'tool' }>
 
 describe('the tool block base', () => {
   it('builds each category from one descriptor: a run head names the tool, a block merges with its neighbours, edits and writes stream and never merge', () => {
@@ -65,11 +65,22 @@ describe('a call whose arguments still stream', () => {
     expect(block.moreBefore).toMatch(/^… \+\d+ earlier/u)
   })
 
+  it('streams a bash description immediately before the command arrives, and transitions smoothly to the command block', () => {
+    const descOnly = row(streaming('bash', '{"description":"Run unit te'), 'closed', 'standard')
+    expect(descOnly).toMatchObject({ kind: 'tool', state: 'pending', name: 'Bash', description: 'Run unit te' })
+    expect(descOnly).not.toHaveProperty('target')
+    expect(descOnly).not.toHaveProperty('command')
+    const shortCmd = row(streaming('bash', '{"description":"Run unit tests","command":"git st'), 'closed', 'standard')
+    expect(shortCmd).toMatchObject({ kind: 'tool', state: 'pending', name: 'Bash', target: 'git st', description: 'Run unit tests' })
+    expect(shortCmd).not.toHaveProperty('command')
+  })
+
   it('shows nothing of its input at Compact, and the input rows at Standard only up to the input budget', () => {
     const command = streaming('bash', '{"command":"echo a\\necho b\\necho c\\necho d\\necho e"}')
-    expect(row(command, false, 'compact')).not.toHaveProperty('body')
-    const standard = row(command, false, 'standard')
-    expect(standard.body?.length ?? 0).toBeLessThanOrEqual(STANDARD_INPUT_ROWS)
+    expect(row(command, 'closed', 'compact')).not.toHaveProperty('command')
+    const standard = row(command, 'closed', 'standard')
+    expect(standard.command?.text.split('\n').length ?? 0).toBeLessThanOrEqual(STANDARD_INPUT_ROWS)
+    expect(standard.command?.more).toBe('… +1 more · Ctrl+O')
   })
 })
 
@@ -81,7 +92,7 @@ describe('a command that runs', () => {
     } as unknown as TranscriptEntryModel
     const call = callsOf(running, t, NOW)[0]!
     expect(call).toMatchObject({ state: 'pending', outcome: ['3s'] })
-    const block = verboseRow(call, false, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
-    expect(block.state).toBe('pending')
+    const block = verboseRow(call, 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(block).toMatchObject({ state: 'pending', command: { text: 'echo a\necho b' } })
   })
 })

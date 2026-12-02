@@ -74,6 +74,10 @@ describe('equalStatusNode', () => {
     expect(equal(rich([span()]), rich([span({ motion: undefined })]))).toBe(false)
     expect(equal(rich([span()]), rich([span({ variant: 'pulse' })]))).toBe(false)
     expect(equal(rich([span()]), rich([span({ elastic: true })]))).toBe(false)
+    expect(equal(rich([span({ elastic: 'middle' })]), rich([span({ elastic: 'middle' })]))).toBe(true)
+    expect(equal(rich([span({ elastic: 'middle' })]), rich([span({ elastic: 'start' })]))).toBe(false)
+    expect(equal(rich([span({ elastic: 'end' })]), rich([span({ elastic: true })]))).toBe(false)
+    expect(equal(rich([span({ elastic: false })]), rich([span()]))).toBe(false)
     // Spans without styles are equal to spans without styles.
     expect(equal(rich([{ text: 'a' }]), rich([{ text: 'a' }]))).toBe(true)
     expect(equal(rich([span()], 'wrap'), rich([span()]))).toBe(false)

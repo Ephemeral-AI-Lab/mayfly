@@ -210,10 +210,10 @@ describe('Enter on a row', () => {
     expect(slot.focusRows.at(-1)).toBe(call)
   })
 
-  it('moves to the view a spawn or a workflow belongs to, and leaves the row as it was', () => {
+  it('moves to the view a spawn or a workflow belongs to while live, and falls back to inline expansion once gone', () => {
     const { controller, slot, screen, accept, ids } = harness()
-    const line = (name: string, activity: string, id: string): TranscriptEntryModel => ({ kind: 'transcript-tool', id, seq: 2, updatedSeq: 2, turn: 1, step: 1, callId: id, name, family: 'other', activity, detail: 'go', arguments: '{}', startedAt: 0, result: { text: 'ok', isError: false, endedAt: 1 } } as TranscriptEntryModel)
-    controller.setView('main', modelOf([user(1, 'go'), line('subagent', 'subagents', 'spawn'), line('workflow', 'workflow', 'flow')]))
+    const line = (name: string, activity: string, id: string, args: string): TranscriptEntryModel => ({ kind: 'transcript-tool', id, seq: 2, updatedSeq: 2, turn: 1, step: 1, callId: id, name, family: 'other', activity, detail: 'go', arguments: args, startedAt: 0, result: { text: 'finished output', isError: false, endedAt: 1 } } as TranscriptEntryModel)
+    controller.setView('main', modelOf([user(1, 'go'), line('subagent', 'subagents', 'spawn', JSON.stringify({ prompt: 'audit api' })), line('workflow', 'workflow', 'flow', JSON.stringify({ meta: { description: 'run checks' } }))]))
     controller.show('main')
     const published = slot.published.length
     expect(ids()).toContain('spawn')
@@ -222,6 +222,13 @@ describe('Enter on a row', () => {
     accept('flow')
     expect(screen.enterViews).toHaveBeenLastCalledWith('mayfly.view.workflow')
     expect(slot.published).toHaveLength(published)
+    // Once the bottom view has lingered away (enterViews returns false), Enter falls back to inline expand/collapse.
+    vi.mocked(screen.enterViews).mockReturnValue(false)
+    const beforeFallback = ids().length
+    accept('spawn')
+    expect(ids().length).toBeGreaterThan(beforeFallback)
+    accept('spawn')
+    expect(ids()).toHaveLength(beforeFallback)
   })
 
   it('does nothing for an Enter that names no row, a row nothing stands behind, or a conversation that is gone', () => {

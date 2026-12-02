@@ -474,6 +474,11 @@ function enter<Value>(value: unknown, path: string, state: ValidationState, visi
   }
 }
 
+function spanElastic(value: unknown, path: string): boolean | 'end' | 'middle' | 'start' {
+  if (typeof value === 'boolean' || value === 'end' || value === 'middle' || value === 'start') return value
+  invalid(`${path} must be a boolean or 'end', 'middle', or 'start'`)
+}
+
 function span(value: unknown, path: string, state: ValidationState, motion = false, clipped = false): MayflyInlineSpan {
   return enter(value, path, state, object => {
     const toneValue = own(object, 'tone', path)
@@ -487,7 +492,7 @@ function span(value: unknown, path: string, state: ValidationState, motion = fal
     const variantValue = own(object, 'variant', path)
     const content = clipped ? label(required(object, 'text', path), `${path}.text`) : text(required(object, 'text', path), `${path}.text`)
     const elasticValue = own(object, 'elastic', path)
-    const elastic = elasticValue === undefined ? undefined : boolean(elasticValue, `${path}.elastic`)
+    const elastic = elasticValue === undefined ? undefined : spanElastic(elasticValue, `${path}.elastic`)
     if (motionValue === undefined && variantValue !== undefined) invalid(`${path}.variant needs a loader motion`)
     if (motionValue !== undefined) {
       if (!motion) invalid(`${path}.motion is only supported in rich text outside status nodes`)

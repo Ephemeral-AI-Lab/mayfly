@@ -9,7 +9,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
+import { defineTool, ToolContextUnavailableError, type ToolResult } from '@deepseek-ai/dsh-tools'
+import type { GenericCallView, GenericResultView } from '@deepseek-ai/dsh-tools/presentation'
 import type {
   LayerFsBranchSummary,
   LayerFsCommitSummary,
@@ -159,6 +160,290 @@ function formatTextBlock(text: string): [{ readonly type: 'text', readonly text:
   return [{ type: 'text', text }]
 }
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function readTrimmedString(record: Record<string, unknown> | undefined, key: string): string | undefined {
+  const value = record?.[key]
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+function readNumber(record: Record<string, unknown> | undefined, key: string): number {
+  const value = record?.[key]
+  return typeof value === 'number' ? value : 0
+}
+
+function parseJsonResult(result: ToolResult): Record<string, unknown> | undefined {
+  if (result.isError) return undefined
+  const textBlock = result.content.find(block => block.type === 'text')
+  if (textBlock === undefined || textBlock.type !== 'text') return undefined
+  try {
+    return asRecord(JSON.parse(textBlock.text) as unknown)
+  } catch {
+    return undefined
+  }
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${String(count)} ${count === 1 ? one : many}`
+}
+
+function trimOptional(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+function presentBranchListCall(args: { readonly includeCommits?: boolean }): GenericCallView {
+  return {
+    card: 'generic',
+    title: args.includeCommits === true ? 'List branches (with commits)' : 'List branches',
+    kind: 'read',
+  }
+}
+
+function presentBranchListResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const branches = Array.isArray(data?.['branches']) ? data['branches'] : undefined
+  if (branches === undefined) return undefined
+  const lines: string[] = []
+  for (const entry of branches) {
+    const row = asRecord(entry)
+    const name = readTrimmedString(row, 'name')
+    if (name === undefined) continue
+    const marker = row?.['isCurrent'] === true ? '*' : ' '
+    const tags: string[] = []
+    const role = readTrimmedString(row, 'role')
+    if (role !== undefined) tags.push(role)
+    if (row?.['aheadOfMain'] === true) tags.push('ahead of main')
+    if (row?.['dirty'] === true) tags.push('dirty')
+    const head = readTrimmedString(row, 'head')
+    if (head !== undefined) tags.push(`head ${head}`)
+    lines.push(`${marker} ${name}${tags.length === 0 ? '' : `  (${tags.join(', ')})`}`)
+  }
+  const commits = asRecord(data?.['commits'])
+  if (commits !== undefined) {
+    for (const [branch, list] of Object.entries(commits)) {
+      if (!Array.isArray(list) || list.length === 0) continue
+      const items: string[] = []
+      for (const raw of list.slice(0, 5)) {
+        const item = asRecord(raw)
+        const id = readTrimmedString(item, 'id')
+        if (id === undefined) continue
+        const msg = readTrimmedString(item, 'message')
+        items.push(msg === undefined ? id : `${id} ${msg}`)
+      }
+      if (items.length > 0) lines.push(`  ${branch} commits: ${items.join(', ')}`)
+    }
+  }
+  return {
+    card: 'generic',
+    title: `Branches (${String(branches.length)})`,
+    content: formatTextBlock(lines.length === 0 ? 'No branches found' : lines.join('\n')),
+  }
+}
+
+function presentBranchDiffCall(args: { readonly from: string, readonly to: string, readonly path?: string }): GenericCallView {
+  const from = trimOptional(args.from)
+  const to = trimOptional(args.to)
+  const path = trimOptional(args.path)
+  const range = from !== undefined && to !== undefined ? `${from}..${to}` : undefined
+  const title = range === undefined
+    ? 'Diff branches'
+    : path === undefined ? `Diff ${range}` : `Diff ${range} (${path})`
+  return { card: 'generic', title, kind: 'read' }
+}
+
+function presentBranchDiffResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const from = readTrimmedString(data, 'from')
+  const to = readTrimmedString(data, 'to')
+  if (from === undefined || to === undefined) return undefined
+  const path = readTrimmedString(data, 'path')
+  const fileCount = readNumber(data, 'fileCount')
+  const counts = asRecord(data?.['counts'])
+  const added = readNumber(counts, 'added')
+  const modified = readNumber(counts, 'modified')
+  const deleted = readNumber(counts, 'deleted')
+  const ignoredCount = readNumber(data, 'ignoredCount')
+  const scope = path === undefined ? `${from}..${to}` : `${from}..${to} (${path})`
+  const ignoredNote = ignoredCount > 0 ? `, ${String(ignoredCount)} ignored` : ''
+  const lines: string[] = [
+    fileCount === 0
+      ? `${scope}: no changed files${ignoredCount > 0 ? ` (${String(ignoredCount)} ignored)` : ''}`
+      : `${scope}: ${plural(fileCount, 'file', 'files')} (+${String(added)} / ~${String(modified)} / -${String(deleted)})${ignoredNote}`,
+  ]
+  const files = Array.isArray(data?.['files']) ? data['files'] : []
+  for (const entry of files) {
+    const file = asRecord(entry)
+    const filePath = readTrimmedString(file, 'path')
+    if (filePath === undefined) continue
+    const symbol = file?.['status'] === 'added' ? '+' : file?.['status'] === 'deleted' ? '-' : '~'
+    lines.push(`  ${symbol} ${filePath}`)
+  }
+  const patch = readTrimmedString(data, 'patch')
+  if (patch !== undefined) lines.push('', patch)
+  const hint = readTrimmedString(data, 'hint')
+  if (hint !== undefined) lines.push('', hint)
+  return {
+    card: 'generic',
+    title: `Diff ${scope} (${plural(fileCount, 'file', 'files')})`,
+    content: formatTextBlock(lines.join('\n')),
+  }
+}
+
+function presentBranchCheckoutCall(args: { readonly branch: string, readonly create?: boolean }): GenericCallView {
+  const branch = trimOptional(args.branch)
+  const title = branch === undefined
+    ? 'Checkout branch'
+    : args.create === true ? `Checkout new branch ${branch}` : `Checkout ${branch}`
+  return { card: 'generic', title, kind: 'move' }
+}
+
+function presentBranchCheckoutResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const branch = readTrimmedString(data, 'branch')
+  if (branch === undefined) return undefined
+  const previous = readTrimmedString(data, 'previousBranch')
+  const head = readTrimmedString(data, 'head')
+  const transition = previous === undefined ? branch : `${previous} -> ${branch}`
+  const details = [
+    ...(data?.['created'] === true ? ['created'] : []),
+    ...(head === undefined ? [] : [`head ${head}`]),
+  ]
+  const text = `Checked out ${transition}${details.length === 0 ? '' : ` (${details.join(', ')})`}`
+  return { card: 'generic', content: formatTextBlock(text) }
+}
+
+function presentBranchMergeCall(args: { readonly source: string, readonly target?: string, readonly into?: string }): GenericCallView {
+  const source = trimOptional(args.source)
+  const target = trimOptional(args.target)
+  const into = trimOptional(args.into)
+  let title = 'Merge branches'
+  if (source !== undefined) {
+    const pair = target === undefined ? source : `${source} -> ${target}`
+    title = into === undefined ? `Merge ${pair}` : `Merge ${pair} into ${into}`
+  }
+  return { card: 'generic', title, kind: 'edit' }
+}
+
+function presentBranchMergeResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const status = readTrimmedString(data, 'status')
+  if (status === 'conflict') {
+    const source = readTrimmedString(data, 'sourceBranch') ?? 'source'
+    const target = readTrimmedString(data, 'targetBranch') ?? 'target'
+    const currentBranch = readTrimmedString(data, 'currentBranch')
+    const message = readTrimmedString(data, 'message') ?? 'Merge conflict'
+    const files = Array.isArray(data?.['files']) ? data['files'] : []
+    const lines: string[] = [`CONFLICT (${source} -> ${target}): ${message}`]
+    if (currentBranch !== undefined) lines.push(`Active branch: ${currentBranch}`)
+    if (files.length > 0) {
+      lines.push(`Conflicted ${plural(files.length, 'file', 'files')}:`)
+      for (const entry of files) {
+        const file = asRecord(entry)
+        const filePath = readTrimmedString(file, 'path')
+        if (filePath === undefined) continue
+        const lineNo = typeof file?.['line'] === 'number' ? `:${String(file['line'])}` : ''
+        const detail = readTrimmedString(file, 'detail')
+        lines.push(`  ! ${filePath}${lineNo}${detail === undefined ? '' : ` — ${detail}`}`)
+      }
+    }
+    const patch = readTrimmedString(data, 'patch')
+    if (patch !== undefined) lines.push('', patch)
+    const hint = readTrimmedString(data, 'resolutionHint')
+    if (hint !== undefined) lines.push('', `Hint: ${hint}`)
+    return {
+      card: 'generic',
+      title: `Merge conflict: ${source} -> ${target}${files.length > 0 ? ` (${plural(files.length, 'file', 'files')})` : ''}`,
+      content: formatTextBlock(lines.join('\n')),
+    }
+  }
+  if (status === 'merged') {
+    const branch = readTrimmedString(data, 'branch') ?? readTrimmedString(data, 'currentBranch')
+    const commitId = readTrimmedString(data, 'commitId')
+    const summary = readTrimmedString(data, 'summary')
+    const details = [
+      ...(commitId === undefined ? [] : [`commit ${commitId}`]),
+      ...(data?.['checkedOut'] === true ? ['checked out'] : []),
+    ]
+    const headline = `Merged${branch === undefined ? '' : ` into ${branch}`}${details.length === 0 ? '' : ` (${details.join(', ')})`}`
+    return {
+      card: 'generic',
+      content: formatTextBlock(summary === undefined ? headline : `${headline}\n${summary}`),
+    }
+  }
+  return undefined
+}
+
+function presentBranchRewindCall(args: { readonly branch: string, readonly toCommit: string }): GenericCallView {
+  const branch = trimOptional(args.branch)
+  const toCommit = trimOptional(args.toCommit)
+  const title = branch !== undefined && toCommit !== undefined
+    ? `Rewind ${branch} to ${toCommit}`
+    : branch !== undefined ? `Rewind ${branch}` : 'Rewind branch'
+  return { card: 'generic', title, kind: 'edit' }
+}
+
+function presentBranchRewindResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const branch = readTrimmedString(data, 'branch')
+  const commitId = readTrimmedString(data, 'commitId')
+  if (branch === undefined || commitId === undefined) return undefined
+  const mainHead = readTrimmedString(data, 'mainHead')
+  return {
+    card: 'generic',
+    content: formatTextBlock(`Rewound ${branch} to ${commitId}${mainHead === undefined ? '' : ` (main ${mainHead})`}`),
+  }
+}
+
+function presentBranchPublishCall(args: { readonly branch: string }): GenericCallView {
+  const branch = trimOptional(args.branch)
+  return {
+    card: 'generic',
+    title: branch === undefined ? 'Publish branch' : `Publish ${branch} -> main`,
+    kind: 'edit',
+  }
+}
+
+function presentBranchPublishResult(result: ToolResult): GenericResultView | undefined {
+  const data = parseJsonResult(result)
+  const status = readTrimmedString(data, 'status')
+  const branch = readTrimmedString(data, 'branch') ?? 'branch'
+  if (status === 'head_moved') {
+    const message = readTrimmedString(data, 'message') ?? 'Branch head moved before publish'
+    const head = readTrimmedString(data, 'head')
+    const mainHead = readTrimmedString(data, 'mainHead')
+    const cursors = [
+      ...(head === undefined ? [] : [`head ${head}`]),
+      ...(mainHead === undefined ? [] : [`main ${mainHead}`]),
+    ]
+    return {
+      card: 'generic',
+      title: `Publish blocked: ${branch} (head moved)`,
+      content: formatTextBlock(`HEAD MOVED (${branch}): ${message}${cursors.length === 0 ? '' : `\nCursors: ${cursors.join(', ')}`}`),
+    }
+  }
+  if (status === 'published') {
+    const layer = readTrimmedString(data, 'layer')
+    const commitId = readTrimmedString(data, 'commitId')
+    const details = [
+      ...(layer === undefined ? [] : [`layer ${layer}`]),
+      ...(commitId === undefined ? [] : [`commit ${commitId}`]),
+    ]
+    return {
+      card: 'generic',
+      content: formatTextBlock(`Published ${branch} -> main${details.length === 0 ? '' : ` (${details.join(', ')})`}`),
+    }
+  }
+  return undefined
+}
+
 /**
  * Register the 6 native LayerFS `branch_*` tools on `ctx.tools` with strict
  * Main Agent vs Subagent isolation. Returns one combined disposer.
@@ -187,6 +472,8 @@ export function registerSandboxBranchTools(
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: () => true,
+    presentCall: args => presentBranchListCall(args),
+    presentResult: (_args, result) => presentBranchListResult(result),
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_list')
       const res = await controller.branchList(binding, args.includeCommits === true, exec.signal)
@@ -239,6 +526,8 @@ export function registerSandboxBranchTools(
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
     isConcurrencySafe: () => true,
+    presentCall: args => presentBranchDiffCall(args),
+    presentResult: (_args, result) => presentBranchDiffResult(result),
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_diff')
       const res = args.includeIgnored === undefined
@@ -327,6 +616,8 @@ export function registerSandboxBranchTools(
       },
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
+    presentCall: args => presentBranchCheckoutCall(args),
+    presentResult: (_args, result) => presentBranchCheckoutResult(result),
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_checkout')
       assertMainAgent(binding, 'branch_checkout')
@@ -368,6 +659,8 @@ export function registerSandboxBranchTools(
       },
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
+    presentCall: args => presentBranchMergeCall(args),
+    presentResult: (_args, result) => presentBranchMergeResult(result),
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_merge')
       assertMainAgent(binding, 'branch_merge')
@@ -439,6 +732,8 @@ export function registerSandboxBranchTools(
       },
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
+    presentCall: args => presentBranchRewindCall(args),
+    presentResult: (_args, result) => presentBranchRewindResult(result),
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_rewind')
       const branch = args.branch.trim()
@@ -484,6 +779,8 @@ export function registerSandboxBranchTools(
       },
       render: (_args, value) => formatTextBlock(JSON.stringify(value)),
     },
+    presentCall: args => presentBranchPublishCall(args),
+    presentResult: (_args, result) => presentBranchPublishResult(result),
     execute: async (args, exec) => {
       const binding = requireBinding(controller, exec.agent, 'branch_publish')
       assertMainAgent(binding, 'branch_publish')

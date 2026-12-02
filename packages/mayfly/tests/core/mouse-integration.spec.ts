@@ -759,7 +759,7 @@ describe('cross-layer mouse integration', () => {
       makeTool('tc1', 1, 'bash', 'cat src/index.ts', 'line1\nline2\nline3\nline4\nline5\nline6'),
       { id: 'assistant:1', kind: 'transcript-assistant', seq: 12, updatedSeq: 12, turn: 1, step: 2, text: longAnswer, streaming: false },
       { id: 'user:2', kind: 'transcript-user', seq: 20, updatedSeq: 20, turn: 2, text: 'Second turn question', attachments: [] },
-      makeTool('tc2', 2, 'bash', 'echo hello', 'verbose-tool-output-2'),
+      makeTool('tc2', 2, 'bash', 'echo hello', 'verbose-tool-output-2\ntail-line-2\ntail-line-3\ntail-line-4\ntail-line-5'),
       { id: 'assistant:2', kind: 'transcript-assistant', seq: 22, updatedSeq: 22, turn: 2, step: 2, text: 'SelectableTailProse final summary.', streaming: false },
     ], false, 1, [
       { turn: 1, startedAt: 1_000, endedAt: 3_000, outcome: 'completed' } as never,
@@ -771,11 +771,14 @@ describe('cross-layer mouse integration', () => {
 
     let grid = await flush()
 
-    // 1. Standard tier: Turn 2 sits below a 120-paragraph lazy Markdown answer. Clicking its `▾`
-    // disclosure glyph expands Turn 2 from standard (`Ctrl+O to expand`, no body) to verbose
-    // (shows `verbose-tool-output-2`), proving live FrameClampedContainer span heights after prepareRows,
-    // and enters Ctrl+X conversation selection on that turn header!
+    // 1. Standard tier: Turn 2 sits below a 120-paragraph lazy Markdown answer. Standard shows
+    // the last 3 lines of settled Bash output (`tail-line-3`..`tail-line-5`) and hides earlier
+    // lines (`verbose-tool-output-2`) until expanded. Clicking Turn 2's `▾` disclosure glyph
+    // expands Turn 2 from standard (`Ctrl+O to expand`) to verbose (shows `verbose-tool-output-2`),
+    // proving live FrameClampedContainer span heights after prepareRows, and enters Ctrl+X
+    // conversation selection on that turn header!
     expect(grid.some(row => row.includes('Ctrl+O to expand'))).toBe(true)
+    expect(grid.some(row => row.includes('tail-line-5'))).toBe(true)
     expect(grid.some(row => row.includes('verbose-tool-output-2'))).toBe(false)
     const expandedGlyph = findText(grid, '▾ ')
     clickAt(vt, expandedGlyph.x, expandedGlyph.y)

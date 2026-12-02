@@ -43,11 +43,16 @@ export function remoteTranscriptChildIds(facts: RemoteSessionFactsSnapshot, cata
 
 function childState(facts: ConversationFacts | undefined, timing: Record<string, unknown> | undefined, running: boolean): Child | undefined {
   if (facts !== undefined) {
-    if (facts.active || facts.runOutcome === undefined) return { state: 'running' }
+    const metrics = {
+      ...(typeof facts.epochToolCount === 'number' && facts.epochToolCount > 0 ? { toolCount: facts.epochToolCount } : {}),
+      ...(typeof facts.epochTokens === 'number' && facts.epochTokens > 0 ? { tokens: facts.epochTokens } : {}),
+    }
+    if (facts.active || facts.runOutcome === undefined) return { state: 'running', ...metrics }
     return {
       state: 'settled', failed: facts.runOutcome === 'failed',
       ...facts.runStopped === true ? { stopped: true } : {},
       ...facts.endedAt === undefined ? {} : { endedAt: facts.endedAt },
+      ...metrics,
     }
   }
   if (timing?.['active'] !== undefined) return { state: 'running' }

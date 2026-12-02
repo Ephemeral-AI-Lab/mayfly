@@ -14,7 +14,7 @@ import { createTranscriptModel } from './transcript-model.ts'
 import type { ToolPresentationSource } from './present.ts'
 import type { MayflyWorkCounters } from '../core/ui-work-counters.ts'
 import type { HostKey, SessionRef } from '../client/types.ts'
-import { LiveConversationFold, type RemoteLiveConversation } from '../conversation/live.ts'
+import { LiveConversationFold, type RemoteLiveActivity, type RemoteLiveConversation } from '../conversation/live.ts'
 import {
   RemoteSessionFactsSource,
   type RemotePresentationSelection,
@@ -121,6 +121,12 @@ export class RemoteConversationModelSource {
     return this.model
   }
 
+  /** Return the active unsettled attempt's live activity facts, if any. */
+  liveActivity(): RemoteLiveActivity | undefined {
+    const live = this.liveFold.liveActivity()
+    return live === undefined || !isLiveCurrent(this.durable, live) ? undefined : live
+  }
+
   /** Defer hidden transcript conversion until the view is displayed again. */
   setVisible(visible: boolean): void {
     if (this.disposed || this.visible === visible) return
@@ -150,9 +156,16 @@ export class RemoteConversationModelSource {
   imageAttachment(attachmentId: string): ConversationImage | undefined {
     for (const projection of [this.live?.projection, this.durable]) {
       for (const entry of projection?.entries ?? []) {
-        if (entry.kind !== 'user') continue
-        const image = entry.attachments.find(candidate => candidate.kind === 'image' && candidate.attachmentId === attachmentId)
-        if (image?.kind === 'image') return image
+        if (entry.kind === 'user') {
+          const image = entry.attachments.find(candidate => candidate.kind === 'image' && candidate.attachmentId === attachmentId)
+          if (image?.kind === 'image') return image
+        } else if (entry.kind === 'tool' && entry.result !== undefined) {
+          for (const block of entry.result.content) {
+            if (!isRecord(block) || !isRecord(block['attachment'])) continue
+            const image = readConversationImage(block['attachment'], attachmentId)
+            if (image !== undefined) return image
+          }
+        }
       }
     }
     return undefined
@@ -377,6 +390,11 @@ export class RemoteConversationModelSource {
   }
 }
 
+function isLiveCurrent(durable: ConversationProjection, live: { readonly turn: number, readonly step: number }): boolean {
+  if (durable.settledSteps.includes(`${String(live.turn)}:${String(live.step)}`)) return false
+  return !durable.turns.some(turn => turn.turn > live.turn || (turn.turn === live.turn && turn.endedAt !== undefined))
+}
+
 function withLiveOverlay(
   durableModel: TranscriptModel,
   durable: ConversationProjection,
@@ -386,9 +404,7 @@ function withLiveOverlay(
   toolsRevision: number,
   counters: MayflyWorkCounters | undefined,
 ): TranscriptModel {
-  if (live === undefined || durable.settledSteps.includes(`${String(live.turn)}:${String(live.step)}`)) return durableModel
-  const staleTurn = durable.turns.some(turn => turn.turn > live.turn || (turn.turn === live.turn && turn.endedAt !== undefined))
-  if (staleTurn) return durableModel
+  if (live === undefined || !isLiveCurrent(durable, live)) return durableModel
   const liveModel = conversationTranscriptModel(
     live.projection,
     tools,
@@ -505,6 +521,31 @@ function readModelRoute(value: unknown): RemoteModelSelection | undefined {
 
 function isScopedTools(tools: ToolPresentationSource): tools is ScopedRemoteToolPresentationSource {
   return 'source' in tools && typeof tools.source === 'function' && 'subscribe' in tools && typeof tools.subscribe === 'function'
+}
+
+const IMAGE_MEDIA_TYPES = new Set<ConversationImage['mediaType']>(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+function readConversationImage(record: Record<string, unknown>, attachmentId: string): ConversationImage | undefined {
+  if (record['attachmentId'] !== attachmentId) return undefined
+  const mediaType = record['mediaType']
+  const bytes = record['bytes']
+  const width = record['width']
+  const height = record['height']
+  if (typeof mediaType !== 'string' || !IMAGE_MEDIA_TYPES.has(mediaType as ConversationImage['mediaType'])) return undefined
+  if (typeof bytes !== 'number' || typeof width !== 'number' || typeof height !== 'number') return undefined
+  const orig = isRecord(record['originalDimensions']) ? record['originalDimensions'] : undefined
+  const originalDimensions = orig !== undefined && typeof orig['width'] === 'number' && typeof orig['height'] === 'number'
+    ? { width: orig['width'], height: orig['height'] }
+    : undefined
+  return {
+    attachmentId,
+    mediaType: mediaType as ConversationImage['mediaType'],
+    bytes,
+    width,
+    height,
+    ...(typeof record['name'] === 'string' ? { name: record['name'] } : {}),
+    ...(originalDimensions === undefined ? {} : { originalDimensions }),
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

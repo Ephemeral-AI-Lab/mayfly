@@ -9,7 +9,7 @@ import { compactElapsedMs } from './agent-presentation.ts'
 import { openTurns, type Disclosure } from './disclosure.ts'
 import { buildDisplay, runningTurnOf, type DisplayItem, type EntryItem, type ProcessTitleItem, type TurnHeaderItem } from './process-groups.ts'
 import { diffStat, elapsedText } from './process-activity.ts'
-import { callsOf, runKey, standardRow, verboseRow, type Call, type CallFacts, type SpawnedChildren } from './tool-calls.ts'
+import { callsOf, reasonBlocks, runKey, standardRow, verboseRow, type Call, type CallExpansion, type CallFacts, type SpawnedChildren } from './tool-calls.ts'
 import { kindOf, ownerViewOf } from './tool-kinds.ts'
 import type { TranscriptPresentationSnapshot } from './presentation-policy.ts'
 import { ellipsize } from './present.ts'
@@ -273,7 +273,20 @@ export class StreamFacts {
 
   private intern(row: StreamRow, kept: Map<string, StreamRow>): StreamRow {
     const previous = this.rows.get(row.id)
-    const result = previous !== undefined && sameRow(previous, row) ? previous : row
+    let result = previous !== undefined && sameRow(previous, row) ? previous : row
+    if (result === row && previous?.kind === 'tool' && row.kind === 'tool'
+      && previous.command !== undefined && row.command !== undefined && sameValue(previous.command, row.command)) {
+      result = { ...row, command: previous.command }
+    } else if (result === row && previous?.kind === 'tools' && row.kind === 'tools') {
+      let reused = false
+      const items = row.items.map((item, index) => {
+        const prior = previous.items[index]
+        if (prior?.command === undefined || item.command === undefined || !sameValue(prior.command, item.command)) return item
+        reused = true
+        return { ...item, command: prior.command }
+      })
+      if (reused) result = { ...row, items }
+    }
     kept.set(row.id, result)
     return result
   }
@@ -301,7 +314,25 @@ export class StreamFacts {
     const reach = new Set(turnNumbers.slice(-policy.expandTurns))
     this.reached = reach
     const runnable = new Set<string>()
-    for (const entry of entries) if (isSemantic(entry) && isToolLike(entry) && !isUnmerged(entry)) runnable.add(entry.id)
+    for (const entry of [...entries, ...liveEntries]) {
+      if (!isSemantic(entry)) continue
+      if (isToolLike(entry) && !isUnmerged(entry)) runnable.add(entry.id)
+      if (inputs.imageRefs !== undefined) {
+        if (entry.kind === 'transcript-read-group') {
+          for (const read of entry.reads) {
+            if (read.image?.attachmentId !== undefined) {
+              inputs.imageRefs.set(read.image.attachmentId, { attachmentId: read.image.attachmentId, mediaType: read.image.mediaType })
+            }
+          }
+        } else if (entry.kind === 'transcript-tool' && entry.images !== undefined) {
+          for (const image of entry.images) {
+            if (image.attachmentId !== undefined) {
+              inputs.imageRefs.set(image.attachmentId, { attachmentId: image.attachmentId, mediaType: image.mediaType })
+            }
+          }
+        }
+      }
+    }
     const asked = { ...requestOf(inputs.requests, inputs.approvals, inputs.children), ...inputs.cwd === undefined ? {} : { cwd: inputs.cwd } }
     const display = buildDisplay({
       entries: [...entries, ...liveEntries],
@@ -328,9 +359,13 @@ export class StreamFacts {
       const mapped = built.map(row => this.intern(row, kept))
       if (mapped.length === 0) return
       for (const row of mapped) {
-        owners.set(row.id, ownerOf(item, turn, row))
+        const owner = ownerOf(item, turn, row)
+        owners.set(row.id, owner)
         // The calls of a run are rows of their own: Enter on one opens that call, Enter on the head opens them all.
-        if (item.kind === 'run') item.calls.forEach((call, index) => owners.set(`${row.id}.item.${String(index)}`, { kind: 'entries', turn, parts: [call.id], run: runOf(item) }))
+        if (item.kind === 'run') {
+          const moves = owner.view === undefined ? {} : { view: owner.view }
+          item.calls.forEach((call, index) => owners.set(`${row.id}.item.${String(index)}`, { kind: 'entries', turn, parts: [call.id], run: runOf(item), ...moves }))
+        }
       }
       if (turn === undefined) {
         // A canonical node belongs with the turn it precedes, or with the last one when none follows.
@@ -488,7 +523,10 @@ export class StreamFacts {
   }
 
   private rowsOf(item: DisplayItem | RunUnit, inputs: StreamInputs, position: number, asked: CallFacts): readonly StreamRow[] {
-    if (item.kind === 'run') return [standardRow(item.calls, inputs.t, inputs.now, openedOf(item.calls, inputs.disclosure), inputs.cwd)]
+    if (item.kind === 'run') {
+      const groupOpen = inputs.disclosure.groups.has(item.calls[0]!.id)
+      return [standardRow(item.calls, inputs.t, inputs.now, openedOf(item.calls, inputs.disclosure), inputs.cwd, groupOpen)]
+    }
     if (item.kind === 'turn-header') return [headerRow(item, inputs.t)]
     if (item.kind === 'process-title') return [titleRow(item, inputs.t)]
     // A hand-built model may carry canonical nodes between its entries: their text is all the stream keeps.
@@ -520,13 +558,14 @@ function visibleEntries(index: TurnIndex, visible: ReadonlySet<number>): Entry[]
 
 /** The block of a request that names no call: the tool and what the asker said, waiting on the user. */
 function namelessRequestRow(request: MayflyDecisionRequest, total: number, t: MayflyTranslate): StreamRow {
+  const blocks = request.reason === undefined || request.reason.trim() === '' ? [] : reasonBlocks(request.reason)
   return {
     kind: 'tool',
     id: `request:${request.type}:${request.toolName}`,
     state: 'waiting',
     name: sanitizePluginText(request.toolName),
     outcome: total > 1 ? t('{index} of {total} waiting', { index: 1, total }) : t('waiting'),
-    ...(request.reason === undefined || request.reason === '' ? {} : { body: [{ text: sanitizePluginText(request.reason), tone: 'muted' as const }] }),
+    ...(blocks.length === 0 ? {} : { blocks }),
   }
 }
 
@@ -695,8 +734,8 @@ function entryRows(item: EntryItem, entry: TranscriptEntryModel, inputs: StreamI
     // the title's, but for a failure, which keeps its line and opens from it.
     const calls = callsOf(entry, inputs.t, inputs.now, asked)
     return (item.tier === 'compact' ? calls.filter(call => call.state === 'pending' || call.state === 'waiting' || call.state === 'error') : calls).map((call) => {
-      const open = item.expanded || inputs.disclosure.rows.has(call.id)
-      return verboseRow(call, open, inputs.t, open && call.state === 'error' ? 'verbose' : item.tier ?? 'verbose', inputs.cwd)
+      const expansion: CallExpansion = inputs.disclosure.rows.has(call.id) ? 'full' : item.expanded ? 'turn' : 'closed'
+      return verboseRow(call, expansion, inputs.t, expansion !== 'closed' && call.state === 'error' ? 'verbose' : item.tier ?? 'verbose', inputs.cwd)
     })
   }
   const row = entryRow(item, entry, inputs)

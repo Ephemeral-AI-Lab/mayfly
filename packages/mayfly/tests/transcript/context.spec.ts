@@ -57,9 +57,9 @@ describe('displayed transcript context', () => {
     const ids = ['active', 'waiting', 'completed', 'failed', 'stopped', 'native-running', 'timing-active', 'timing-completed', 'timing-failed', 'summary-running', 'unknown']
     const snapshot = catalog(ids.map(id => summary(id, { running: id === 'native-running' || id === 'summary-running' })))
     const values = new Map([
-      ['active', { mayflyConversationFacts: { active: true, runOutcome: 'failed' } }],
-      ['waiting', { mayflyConversationFacts: { active: false } }],
-      ['completed', { mayflyConversationFacts: { active: false, runOutcome: 'completed', promptText: 'identical', endedAt: 20 } }],
+      ['active', { mayflyConversationFacts: { active: true, runOutcome: 'failed', epochToolCount: 3, epochTokens: 4_200 } }],
+      ['waiting', { mayflyConversationFacts: { active: false, epochToolCount: 0, epochTokens: 0 } }],
+      ['completed', { mayflyConversationFacts: { active: false, runOutcome: 'completed', promptText: 'identical', endedAt: 20, epochToolCount: 5, epochTokens: 12_500 } }],
       ['failed', { mayflyConversationFacts: { active: false, runOutcome: 'failed', promptText: 'identical' } }],
       ['stopped', { mayflyConversationFacts: { active: false, runOutcome: 'failed', runStopped: true, endedAt: 30 } }],
       ['native-running', { mayflyConversationFacts: { active: false, runOutcome: 'completed' } }],
@@ -70,8 +70,8 @@ describe('displayed transcript context', () => {
     const children = new Map([...values].map(([id, value]) => [SessionId(id), value])) as unknown as NonNullable<RemoteTranscriptCatalog['children']>
     const context = remoteTranscriptContext(facts({ subagentCatalog: ids.map(id => ({ id })), mayflyConversationFacts: { active: false, runOutcome: 'failed', promptText: 'parent prompt' }, subagentTiming: { lastTurnCompleted: false } }), { ref, snapshot, children })!
     expect([...context.children!.byId]).toEqual([
-      ['active', { state: 'running' }], ['waiting', { state: 'running' }],
-      ['completed', { state: 'settled', failed: false, endedAt: 20 }],
+      ['active', { state: 'running', toolCount: 3, tokens: 4_200 }], ['waiting', { state: 'running' }],
+      ['completed', { state: 'settled', failed: false, endedAt: 20, toolCount: 5, tokens: 12_500 }],
       ['failed', { state: 'settled', failed: true }],
       ['stopped', { state: 'settled', failed: true, stopped: true, endedAt: 30 }],
       ['native-running', { state: 'settled', failed: false }], ['timing-active', { state: 'running' }],

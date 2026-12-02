@@ -34,6 +34,15 @@ describe('inline motion', () => {
     expect(accepted(rich({ text: 'Running commands', motion: 'shimmer' }, { text: ' · 12s', tone: 'muted' }))).toMatchObject({ spans: [{ motion: 'shimmer' }, { tone: 'muted' }] })
     expect(accepted(rich({ text: '', motion: 'loader', variant: 'breath' }, { text: ' Waiting' }))).toMatchObject({ spans: [{ motion: 'loader', variant: 'breath' }, { text: ' Waiting' }] })
     expect(accepted(rich({ text: '', motion: 'loader' }))).toMatchObject({ spans: [{ motion: 'loader' }] })
+    expect(accepted(rich(
+      { text: 'a/b/c', elastic: 'middle' },
+      { text: 'd/e/f', elastic: 'start' },
+      { text: 'g', elastic: 'end' },
+      { text: 'h', elastic: true },
+      { text: 'i', elastic: false },
+    ))).toMatchObject({
+      spans: [{ elastic: 'middle' }, { elastic: 'start' }, { elastic: 'end' }, { elastic: true }, { elastic: false }],
+    })
   })
 
   it('rejects the shapes that are not one channel', () => {

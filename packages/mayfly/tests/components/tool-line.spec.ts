@@ -15,7 +15,7 @@ import { createTranscriptModel } from '../../src/transcript/transcript-model.ts'
 import { DEFAULT_TRANSCRIPT_PRESENTATION, PROCESS_POLICIES, TranscriptPresentationPolicy, type TranscriptPresentationSnapshot } from '../../src/transcript/presentation-policy.ts'
 import { StreamFacts, type StreamInputs } from '../../src/transcript/stream-facts.ts'
 import { NO_DISCLOSURE, type Disclosure } from '../../src/transcript/disclosure.ts'
-import { callsOf, standardRow, verboseRow, OPEN_BODY_ROWS, VERBOSE_BODY_ROWS } from '../../src/transcript/tool-calls.ts'
+import { callsOf, standardRow, verboseRow, FULL_COMMAND_OUTPUT_ROWS, OPEN_BODY_ROWS, STANDARD_COMMAND_ERROR_ROWS, STANDARD_COMMAND_OK_ROWS, TURN_OPEN_COMMAND_ROWS, VERBOSE_BODY_ROWS } from '../../src/transcript/tool-calls.ts'
 import { visibleWidth } from '../../src/core/width.ts'
 import { fakeMayflyComponents } from '../transcript/helpers.ts'
 import { plainColors, plainText } from '../helpers.ts'
@@ -85,7 +85,7 @@ describe('tool line glyphs and spans', () => {
     expect(pending[1]).toEqual({ text: ' ' })
   })
 
-  it('draws the name in bold, the target in accent inside parentheses, and the outcome muted after a dot', () => {
+  it('draws the name in bold, the target in accent inside parentheses, the description in default, and the outcome muted after a dot', () => {
     const spans = ToolLine({ state: 'ok', name: 'WebSearch', target: '"mayfly"', outcome: '2 sources · 1s' })
     expect(spans).toEqual([
       { text: '✓ ', tone: 'success' },
@@ -95,8 +95,21 @@ describe('tool line glyphs and spans', () => {
       { text: ')', tone: 'muted', elastic: true },
       { text: ' · 2 sources · 1s', tone: 'muted' },
     ])
-    // A cancelled call's name is muted too, so the cut-off line reads as a line that did not finish.
-    expect(ToolLine({ state: 'cancelled', name: 'Read' })[1]).toMatchObject({ text: 'Read', tone: 'muted' })
+    const described = ToolLine({ state: 'ok', name: 'Bash', target: 'git status', description: 'Show working tree status', outcome: '0.2s' })
+    expect(described).toEqual([
+      { text: '✓ ', tone: 'success' },
+      { text: 'Bash', tone: 'default', styles: ['strong'] },
+      { text: '(', tone: 'muted', elastic: true },
+      { text: 'git status', tone: 'accent', elastic: true },
+      { text: ')', tone: 'muted', elastic: true },
+      { text: ' · ', tone: 'muted', elastic: true },
+      { text: 'Show working tree status', tone: 'default', elastic: true },
+      { text: ' · 0.2s', tone: 'muted' },
+    ])
+    // A cancelled call's name and description are muted too, so the cut-off line reads as a line that did not finish.
+    const cancelled = ToolLine({ state: 'cancelled', name: 'Bash', description: 'Wait for server' })
+    expect(cancelled[1]).toMatchObject({ text: 'Bash', tone: 'muted' })
+    expect(cancelled[3]).toMatchObject({ text: 'Wait for server', tone: 'muted', elastic: true })
   })
 
   it('draws a patch\'s file as its kind, path and counts: with a bar under an open block, plain in a tree', () => {
@@ -107,7 +120,7 @@ describe('tool line glyphs and spans', () => {
     expect(text(ToolPatchFileRow({ kind: 'R', path: 'a.ts → b.ts', stat: { added: 0, removed: 0 } }, 'last'))).toBe('  └ R a.ts → b.ts')
     expect(text(ToolPatchFileRow({ kind: 'A', path: 'a.ts' }))).toBe('  A a.ts')
     expect(ToolPatchFileRow({ kind: 'D', path: 'a.ts' })[1]).toMatchObject({ tone: 'danger' })
-    expect(ToolPatchFileRow({ kind: 'A', path: 'a.ts' })[2]).toMatchObject({ elastic: true })
+    expect(ToolPatchFileRow({ kind: 'A', path: 'a.ts' })[2]).toMatchObject({ elastic: 'middle' })
   })
 
   it('draws a block\'s args, and a patch\'s files with their diffs behind a lead, as rows of their own', () => {
@@ -143,7 +156,21 @@ describe('tool line glyphs and spans', () => {
     expect(ToolGroupHead({ state: 'pending', name: 'Subagent', head: '1/3', failed: '1 failed', items: [] }).at(-1)).toEqual({ text: ' · 1 failed', tone: 'warning' })
     expect(ToolGroupHead({ state: 'error', name: 'Bash', head: '3 calls', failed: '3 failed', items: [] }).at(-1)).toEqual({ text: ' · 3 failed', tone: 'danger' })
     expect(ToolGroupItem({ state: 'ok', label: 'pnpm test', outcome: '4.2s' }, false).map(span => span.text).join('')).toBe('  ├ pnpm test · 4.2s')
+    expect(ToolGroupItem({ state: 'ok', label: 'Show status', labelTone: 'default', detail: 'git status', outcome: '0.2s' }, false)).toEqual([
+      { text: '  ├ ', tone: 'muted' },
+      { text: 'Show status', tone: 'default', elastic: true },
+      { text: ' · ', tone: 'muted', elastic: true },
+      { text: 'git status', tone: 'accent', elastic: true },
+      { text: ' · 0.2s', tone: 'muted' },
+    ])
     expect(ToolGroupItem({ state: 'error', label: 'pnpm build', outcome: 'exit 1' }, true).map(span => span.text).join('')).toBe('  └ ✗ pnpm build · exit 1')
+    expect(ToolGroupItem({ state: 'cancelled', label: 'Wait', labelTone: 'default', detail: 'sleep 9' }, true)).toEqual([
+      { text: '  └ ', tone: 'muted' },
+      { text: '⊘ ', tone: 'muted' },
+      { text: 'Wait', tone: 'muted', elastic: true },
+      { text: ' · ', tone: 'muted', elastic: true },
+      { text: 'sleep 9', tone: 'muted', elastic: true },
+    ])
   })
 })
 
@@ -177,47 +204,70 @@ describe('tool calls at the three tiers', () => {
 
   it('draws a failed read or search only its reason, and keeps a failed command\'s output tail', () => {
     const failedRead = callsOf(other({ name: 'read', activity: 'read', family: 'read', result: { text: 'File not found', isError: true, endedAt: 1 }, detail: 'nope.txt', path: 'nope.txt' }), t, NOW)[0]!
-    expect(verboseRow(failedRead, false, t, 'verbose')).toMatchObject({ state: 'error', name: 'Read' })
-    expect(verboseRow(failedRead, false, t, 'verbose')).not.toHaveProperty('body')
+    expect(verboseRow(failedRead, 'closed', t, 'verbose')).toMatchObject({ state: 'error', name: 'Read' })
+    expect(verboseRow(failedRead, 'closed', t, 'verbose')).not.toHaveProperty('body')
     const failedCommand = callsOf(bash({ terminal: { command: 'tsc', exitCode: 1, output: 'error TS2304\nboom' }, result: { text: 'error TS2304\nboom', isError: true, endedAt: 1 } }), t, NOW)[0]!
-    expect(verboseRow(failedCommand, false, t, 'verbose')).toMatchObject({ state: 'error', outcome: 'exit 1', body: [{ text: 'error TS2304' }, { text: 'boom' }] })
+    expect(verboseRow(failedCommand, 'closed', t, 'verbose')).toMatchObject({ state: 'error', outcome: 'exit 1', output: { text: 'error TS2304\nboom' } })
   })
 
-  it('caps a verbose body at six rows with its Ctrl+O hint, lifts the cap to forty when the turn opens, and shows a command\'s tail', () => {
+  it('caps a verbose body at six rows with its Ctrl+O hint, lifts tools to 150 (Ctrl+O) / 2000 (Enter)', () => {
     const output = lines(10)
     const plain = callsOf(other({ name: 'custom_tool', activity: 'tools', detail: '', result: { text: output, isError: false, endedAt: 1 } }), t, NOW)[0]!
-    expect(verboseRow(plain, false, t, 'verbose')).toMatchObject({ body: expect.any(Array), more: '… +4 more · Ctrl+O' })
-    expect((verboseRow(plain, false, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>).body).toHaveLength(VERBOSE_BODY_ROWS)
-    const opened = verboseRow(plain, true, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
-    expect(opened.body).toHaveLength(10)
+    const closedPlain = verboseRow(plain, 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(closedPlain).toMatchObject({ output: { lead: 'indent' }, more: '… +4 more · Ctrl+O' })
+    expect(closedPlain.output?.text.split('\n')).toHaveLength(VERBOSE_BODY_ROWS)
+    const opened = verboseRow(plain, 'turn', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(opened.output?.text.split('\n')).toHaveLength(10)
     expect(opened).not.toHaveProperty('more')
-    const command = callsOf(bash({ terminal: { command: 'pnpm test', exitCode: 0, output: lines(50) }, result: { text: lines(50), isError: false, endedAt: 1 } }), t, NOW)[0]!
-    const shut = verboseRow(command, false, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
-    expect(shut.body).toHaveLength(VERBOSE_BODY_ROWS)
-    expect(shut).toMatchObject({ moreBefore: '… +44 earlier · Ctrl+O' })
-    expect(shut.body?.at(-1)).toMatchObject({ text: 'line 50' })
-    const wide = verboseRow(command, true, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
-    expect(wide.body).toHaveLength(OPEN_BODY_ROWS)
-    expect(wide).toMatchObject({ moreBefore: '… +10 earlier' })
-    expect(wide.body?.[0]).toMatchObject({ text: 'line 11' })
+    expect(OPEN_BODY_ROWS).toBe(40)
+    const command = callsOf(bash({ terminal: { command: 'pnpm test', exitCode: 0, output: lines(200) }, result: { text: lines(200), isError: false, endedAt: 1 } }), t, NOW)[0]!
+    const shut = verboseRow(command, 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(shut.output?.text.split('\n')).toHaveLength(VERBOSE_BODY_ROWS)
+    expect(shut.output).toMatchObject({ moreBefore: '… +194 earlier · Ctrl+O' })
+    expect(shut.output?.text.split('\n').at(-1)).toBe('line 200')
+    const turnOpen = verboseRow(command, 'turn', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(turnOpen.output?.text.split('\n')).toHaveLength(TURN_OPEN_COMMAND_ROWS)
+    expect(turnOpen.output).toMatchObject({ moreBefore: '… +50 earlier · Enter for full output' })
+    expect(turnOpen.output?.text.split('\n')[0]).toBe('line 51')
+    const fullOpen = verboseRow(command, 'full', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(fullOpen.output?.text.split('\n')).toHaveLength(200)
+    expect(fullOpen.output).not.toHaveProperty('moreBefore')
+    const huge = callsOf(bash({ terminal: { command: 'cat huge', exitCode: 0, output: lines(FULL_COMMAND_OUTPUT_ROWS + 50) }, result: { text: lines(FULL_COMMAND_OUTPUT_ROWS + 50), isError: false, endedAt: 1 } }), t, NOW)[0]!
+    const hugeFull = verboseRow(huge, 'full', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(hugeFull.output?.text.split('\n')).toHaveLength(FULL_COMMAND_OUTPUT_ROWS)
+    expect(hugeFull.output).toMatchObject({ moreBefore: '… +50 earlier · Ctrl+G' })
   })
 
-  it('shows no body at Standard for a single call, and draws a Standard run of one kind as a head and one item per call', () => {
-    const single = callsOf(bash({ terminal: { command: 'ls', exitCode: 0 }, detail: 'ls' }), t, NOW)
-    expect(standardRow(single, t, NOW)).toMatchObject({ kind: 'tool', name: 'Bash', target: 'ls' })
-    expect(standardRow(single, t, NOW)).not.toHaveProperty('body')
+  it('shows last 3 lines for settled OK Bash and last 5 for failed Bash at Standard, skips empty/(no output), and draws a Standard run as a head and tree', () => {
+    const quiet = callsOf(bash({ terminal: { command: 'mkdir -p dist', exitCode: 0, output: '(no output)' }, result: { text: '(no output)', isError: false, endedAt: 1_000 } }), t, NOW)
+    expect(standardRow(quiet, t, NOW)).toMatchObject({ kind: 'tool', name: 'Bash', target: 'mkdir -p dist' })
+    expect(standardRow(quiet, t, NOW)).not.toHaveProperty('output')
+    const okMany = callsOf(bash({ terminal: { command: 'ls', exitCode: 0, output: lines(10) }, result: { text: lines(10), isError: false, endedAt: 1_000 } }), t, NOW)
+    const okRow = standardRow(okMany, t, NOW) as Extract<StreamRow, { kind: 'tool' }>
+    expect(okRow.output?.text.split('\n')).toHaveLength(STANDARD_COMMAND_OK_ROWS)
+    expect(okRow.output?.moreBefore).toBe('… +7 earlier · Ctrl+O')
+    const errMany = callsOf(bash({ terminal: { command: 'pnpm test', exitCode: 1, output: lines(12) }, result: { text: lines(12), isError: false, endedAt: 1_000 } }), t, NOW)
+    const errRow = standardRow(errMany, t, NOW) as Extract<StreamRow, { kind: 'tool' }>
+    expect(errRow.output?.text.split('\n')).toHaveLength(STANDARD_COMMAND_ERROR_ROWS)
+    expect(errRow.output?.moreBefore).toBe('… +7 earlier · Ctrl+O')
     const run = [
       ...callsOf(bash({ id: 'b1', terminal: { command: 'pnpm test', exitCode: 0 }, detail: 'pnpm test' }), t, NOW),
-      ...callsOf(bash({ id: 'b2', terminal: { command: 'pnpm build', exitCode: 2 }, detail: 'pnpm build', result: { text: 'x', isError: true, endedAt: 4_200 } }), t, NOW),
+      ...callsOf(bash({ id: 'b2', terminal: { command: 'pnpm build', exitCode: 2, output: 'err 1\nerr 2' }, detail: 'pnpm build', result: { text: 'err 1\nerr 2', isError: true, endedAt: 4_200 } }), t, NOW),
     ]
-    expect(standardRow(run, t, NOW)).toMatchObject({ kind: 'tools', name: 'Bash', state: 'partial', head: '2 calls · 4.2s', failed: '1 failed', items: [{ label: 'pnpm test', outcome: '4.2s' }, { label: 'pnpm build', state: 'error', outcome: 'exit 2 · 4.2s' }] })
+    expect(standardRow(run, t, NOW)).toMatchObject({
+      kind: 'tools', name: 'Bash', state: 'partial', head: '2 calls · 4.2s', failed: '1 failed',
+      items: [
+        { label: 'pnpm test', outcome: '4.2s' },
+        { label: 'pnpm build', state: 'error', outcome: 'exit 2 · 4.2s', output: { text: 'err 1\nerr 2' } },
+      ],
+    })
   })
 })
 
 describe('tool rows of the stream at the three tiers and Detailed', () => {
   it('draws a settled bash call at Verbose as its line with the output under it, and the Ctrl+O hint on a capped body', () => {
     const value = facts([user(1, 'run it'), bash({ terminal: { command: 'pnpm test', exitCode: 0, output: lines(8) }, result: { text: lines(8), isError: false, endedAt: 4_200 } })], 'verbose')
-    expect(toolRowOf(value)).toMatchObject({ kind: 'tool', name: 'Bash', target: 'pnpm test', outcome: '4.2s', moreBefore: '… +2 earlier · Ctrl+O' })
+    expect(toolRowOf(value)).toMatchObject({ kind: 'tool', name: 'Bash', target: 'pnpm test', outcome: '4.2s', output: { moreBefore: '… +2 earlier · Ctrl+O' } })
     const rows = drawn(value, 120)
     expect(rows.some(row => row.includes('✓ Bash(pnpm test) · 4.2s'))).toBe(true)
     // The turn's closing line comes after the body.
@@ -226,10 +276,44 @@ describe('tool rows of the stream at the three tiers and Detailed', () => {
     expect(rows.findIndex(row => row.includes('✓ Bash(pnpm test) · 4.2s'))).toBeLessThan(rows.findIndex(row => row.trimEnd().endsWith('line 8')))
   })
 
-  it('shows the call at Standard as its own line with no body, and a settled file-free run as one block', () => {
+  it('draws short commands inline with description and long commands underneath behind $ with wrapped output', () => {
+    const shortCmd = bash({ id: 's1', terminal: { command: 'git status', description: 'Show working tree status', exitCode: 0, output: 'M a.ts' }, result: { text: 'M a.ts', isError: false, endedAt: 200 } })
+    const shortRows = drawn(facts([user(1, 'check'), shortCmd], 'standard'), 120)
+    expect(shortRows).toContain('  ✓ Bash(git status) · Show working tree status · 0.2s')
+    expect(shortRows).toContain('    ⎿ M a.ts')
+    const longCmd = bash({
+      id: 'l1',
+      terminal: {
+        command: 'pnpm --filter @ephemeral-ai/mayfly exec vitest run tests/transcript/tool-calls.spec.ts',
+        description: 'Run transcript tool-calls tests',
+        exitCode: 0,
+        output: lines(8),
+      },
+      result: { text: lines(8), isError: false, endedAt: 4_200 },
+    })
+    const longRows = drawn(facts([user(1, 'test'), longCmd], 'standard'), 80)
+    expect(longRows).toContain('  ✓ Bash · Run transcript tool-calls tests · 4.2s')
+    expect(longRows.some(row => row.includes('$ pnpm --filter @ephemeral-ai/mayfly'))).toBe(true)
+    expect(longRows.some(row => row.includes('tool-calls.spec.ts'))).toBe(true)
+    expect(longRows.some(row => row.includes('⎿ … +5 earlier · Ctrl+O'))).toBe(true)
+    expect(longRows.some(row => row.trimEnd().endsWith('line 8'))).toBe(true)
+    for (const row of longRows) expect(visibleWidth(row)).toBeLessThanOrEqual(80)
+  })
+
+  it('shows a settled file-free run as one block at Standard', () => {
     const value = facts([user(1, 'go'), bash({ id: 'b1', detail: 'ls', terminal: { command: 'ls', exitCode: 0 } }), bash({ id: 'b2', detail: 'pwd', terminal: { command: 'pwd', exitCode: 0 } })], 'standard')
     expect(value.turns[0]!.rows.map(row => row.kind)).toEqual(['prompt', 'header', 'tools'])
     expect(drawn(value, 120)).toEqual(expect.arrayContaining(['  ✓ Bash · 2 calls · 4.2s', '    ├ ls · 4.2s', '    └ pwd · 4.2s']))
+  })
+
+  it('terminates the tree bar cleanly at ⎿ on non-last grouped Bash error output with an earlier-lines hint', () => {
+    const failed = bash({ id: 'b1', detail: 'pnpm test', terminal: { command: 'pnpm test', description: 'Run tests', exitCode: 1, output: lines(8) }, result: { text: lines(8), isError: true, endedAt: 1_000 } })
+    const next = bash({ id: 'b2', detail: 'ls', terminal: { command: 'ls', description: 'List files', exitCode: 0 } })
+    const rows = drawn(facts([user(1, 'go'), failed, next], 'standard'), 100)
+    const beforeIdx = rows.findIndex(row => row.includes('│ ⎿ … +3 earlier · Ctrl+O'))
+    expect(beforeIdx).toBeGreaterThan(-1)
+    expect(rows[beforeIdx + 1]).toBe('        line 4')
+    expect(rows[beforeIdx + 2]).toBe('        line 5')
   })
 
   it('draws the live call of a Detailed turn: the latest step verbose, the earlier steps as Standard blocks', () => {
@@ -273,10 +357,10 @@ describe('tool rows of the stream at the three tiers and Detailed', () => {
         for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width)
       }
     }
-    // The exact line at 120 columns, and the narrow line at 40 keeps its name and outcome.
+    // The exact line at 120 columns, and the narrow line at 40 keeps its name and outcome, with the long command wrapped below.
     const narrow = drawn(facts([user(1, 'go'), long], 'verbose'), 40)
-    expect(narrow.some(row => row.includes('✓ Bash('))).toBe(true)
-    // FINDING (see report): the list clips the line's end, so at 40 columns a long target takes the outcome with it.
+    expect(narrow.some(row => row.includes('✓ Bash · 4.2s'))).toBe(true)
+    expect(narrow.some(row => row.includes('$ pnpm vitest run'))).toBe(true)
   })
 
   it('keeps the presentation policy table the tiers read, the same for Standard and Detailed settled turns', () => {
@@ -373,5 +457,94 @@ describe('interrupted tool calls', () => {
     expect(narrow).toContain('  ⊘ Bash(sleep 9) · interrupted · 4.2s')
     // The target gives way before the reason: nothing clips the outcome.
     expect(narrow.find(row => row.startsWith('  ✗'))).toMatch(/^ {2}✗ Bash(\(.+…\))? · outcome unknown · 4\.2s$/u)
+  })
+})
+
+describe('file & search rich tool rendering', () => {
+  it('applies middle elision on path targets/labels and renders patch headers, unnumbered JSON code, inline images, indent outputs, and folded runs', () => {
+    const pathLine = ToolLine({ state: 'ok', name: 'Read', target: 'packages/mayfly/src/transcript/tool-calls.ts', targetCut: 'middle', outcome: '50 lines' })
+    expect(pathLine[3]).toEqual({ text: 'packages/mayfly/src/transcript/tool-calls.ts', tone: 'accent', elastic: 'middle' })
+    const groupItem = ToolGroupItem({ state: 'ok', label: 'packages/mayfly/src/a.ts', labelCut: 'middle', outcome: '10 lines' }, true)
+    expect(groupItem[1]).toEqual({ text: 'packages/mayfly/src/a.ts', tone: 'accent', elastic: 'middle' })
+    const view = TranscriptView({
+      queued: [],
+      turns: [{
+        id: 'turn:1',
+        number: 1,
+        rows: [
+          {
+            kind: 'tool', id: 'patch-h', state: 'ok', name: 'ApplyPatch', filesTree: false,
+            files: [{ kind: 'M', path: 'src/a.ts', diff: [{ before: 'a', after: 'b', numbered: false, header: 'fn alpha()' }, { before: 'c', after: 'd', numbered: false, header: 'fn beta()' }] }],
+          },
+          {
+            kind: 'tool', id: 'inspect-j', state: 'ok', name: 'CordisInspectQuery', target: 'host Service.list',
+            code: { text: '{\n  "ok": true\n}', language: 'json', numbered: false },
+          },
+          {
+            kind: 'tool', id: 'img-lone', state: 'ok', name: 'ReadImage', target: 'shot.png', targetCut: 'middle',
+            image: { attachmentId: 'att-1', alt: '[image] · shot.png · png · 100×80 · 1 KB' },
+          },
+          {
+            kind: 'tool', id: 'grep-out', state: 'ok', name: 'Grep', target: '"foo" · *.ts',
+            output: { text: 'src/a.ts (1)\n  1  foo()', lead: 'indent' },
+          },
+          {
+            kind: 'tools', id: 'run-rich', state: 'ok', name: 'Read', head: '10 files',
+            folded: { after: 1, more: '… +8 more · Enter' },
+            items: [
+              {
+                index: 0, state: 'ok', label: 'src/a.ts', labelCut: 'middle', outcome: '20 lines',
+                moreBefore: '… +2 earlier',
+                code: { text: 'const x = 1', language: 'typescript', start: 3, numbered: true },
+                output: { text: 'extra', lead: 'indent' },
+                image: { attachmentId: 'att-2', alt: '[image] · shot2.png' },
+                more: '… +5 more · Ctrl+O',
+              },
+              { index: 9, state: 'ok', label: 'src/z.ts', labelCut: 'middle', outcome: '5 lines' },
+            ],
+          },
+        ],
+      }],
+    })
+    const ids = view.items.map(item => item.id)
+    expect(ids).toEqual(expect.arrayContaining([
+      'patch-h.file.0.diff.0.header', 'patch-h.file.0.diff.1.gap',
+      'inspect-j.code', 'img-lone.image', 'grep-out.output',
+      'run-rich.item.0', 'run-rich.item.0.before', 'run-rich.item.0.code', 'run-rich.item.0.output', 'run-rich.item.0.image', 'run-rich.item.0.more',
+      'run-rich.more', 'run-rich.item.9',
+    ]))
+    expect(view.items.find(item => item.id === 'patch-h.file.0.diff.0.header')?.label).toBe('    ⋯ @@ fn alpha()')
+    expect(view.items.find(item => item.id === 'patch-h.file.0.diff.1.gap')?.label).toBe('    ⋯ @@ fn beta()')
+    for (const width of [120, 40, 20]) {
+      const rows = drawn({ queued: [], turns: [{ id: 'turn:1', number: 1, rows: [{ kind: 'tool', id: 'w1', state: 'ok', name: 'Read', target: 'packages/mayfly/src/transcript/very/long/path/tool-calls.ts', targetCut: 'middle', code: { text: 'const veryLongIdentifierName = 1234567890', language: 'typescript', start: 42, numbered: true } }] }] }, width)
+      for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width)
+    }
+    // Non-last expanded group items paint a clean 6-space margin instead of a severed 1-row `│` guide stub.
+    const multiGroupRows = drawn({
+      queued: [],
+      turns: [{
+        id: 'turn:1', number: 1,
+        rows: [{
+          kind: 'tools', id: 'g-clean', state: 'ok', name: 'Read', head: '2 files',
+          items: [
+            {
+              state: 'ok', label: 'src/a.ts', labelCut: 'middle', outcome: '2 lines',
+              code: { text: 'const a = 1\nconst b = 2', language: 'typescript', start: 1, numbered: true },
+              blocks: [{ label: 'output', output: { text: 'line 1\nline 2', lead: 'indent' }, more: '… +1 more' }],
+              more: '… +2 more',
+            },
+            { state: 'ok', label: 'src/b.ts', labelCut: 'middle', outcome: '1 line' },
+          ],
+        }],
+      }],
+    }, 80)
+    const cleanText = multiGroupRows.map(row => row.replace(/\x1b\[[0-9;]*m/gu, ''))
+    const codeRow = cleanText.find(row => row.includes('const a = 1'))!
+    expect(codeRow.startsWith('      ')).toBe(true)
+    expect(codeRow.startsWith('  │')).toBe(false)
+    const secLabelRow = cleanText.find(row => row.trim() === 'output')!
+    expect(secLabelRow.startsWith('      ')).toBe(true)
+    const moreRow = cleanText.find(row => row.includes('… +2 more'))!
+    expect(moreRow.startsWith('      ')).toBe(true)
   })
 })

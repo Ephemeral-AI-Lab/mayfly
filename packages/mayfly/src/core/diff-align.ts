@@ -13,7 +13,8 @@
  * @module @ephemeral-ai/mayfly/core/diff-align
  */
 
-import { diffArrays } from 'diff'
+import { diffArrays, diffWordsWithSpace } from 'diff'
+import { stripEscapeSequences, terminalSequenceAt } from './escape-sequences.ts'
 import type { MayflyComponents, MayflySemanticColors } from './types.ts'
 
 /** One aligned line: unchanged on both sides, removed, or added. */
@@ -299,7 +300,209 @@ export function diffModel(ops: readonly DiffOp[], options: DiffPaintOptions = {}
   return { digits, segments, length }
 }
 
-/** Paint one kept line: gutter numbers, the −/+ sign, and the change band behind the code only. */
+/** Max lines per side in one adjacent del/add block eligible for intra-line word emphasis. */
+const INTRA_LINE_MAX_BLOCK = 8
+
+/** Max characters per line eligible for intra-line word diffing (guards huge minified lines). */
+const INTRA_LINE_MAX_CHARS = 512
+
+const EMPH_ON = '\x1b[1;4m'
+const EMPH_OFF = '\x1b[22;24m'
+// oxlint-disable-next-line no-control-regex -- ESC (\x1b) parses SGR sequences for wrap continuity
+const SGR_CODE = /^\x1b\[([0-9;]*)m$/u
+const GRAPHEME = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+interface IntraRange {
+  readonly start: number
+  readonly end: number
+}
+
+interface SgrState {
+  fg?: string | undefined
+  weight?: string | undefined
+  italic?: string | undefined
+  underline?: string | undefined
+  strike?: string | undefined
+}
+
+function applySgr(state: SgrState, code: string): void {
+  const match = SGR_CODE.exec(code)
+  if (match === null) return
+  const parts = match[1] === '' ? [0] : match[1]!.split(';').map(Number)
+  for (let i = 0; i < parts.length; i += 1) {
+    const p = parts[i]!
+    if (p === 0) { state.fg = state.weight = state.italic = state.underline = state.strike = undefined }
+    else if (p === 1 || p === 2) state.weight = `\x1b[${String(p)}m`
+    else if (p === 22) state.weight = undefined
+    else if (p === 3) state.italic = '\x1b[3m'
+    else if (p === 23) state.italic = undefined
+    else if (p === 4) state.underline = '\x1b[4m'
+    else if (p === 24) state.underline = undefined
+    else if (p === 9) state.strike = '\x1b[9m'
+    else if (p === 29) state.strike = undefined
+    else if (p === 39) state.fg = undefined
+    else if ((p >= 30 && p <= 37) || (p >= 90 && p <= 97)) state.fg = `\x1b[${String(p)}m`
+    else if (p === 38 && parts[i + 1] === 5 && i + 2 < parts.length) { state.fg = `\x1b[38;5;${String(parts[i + 2]!)}m`; i += 2 }
+    else if (p === 38 && parts[i + 1] === 2 && i + 4 < parts.length) { state.fg = `\x1b[38;2;${String(parts[i + 2]!)};${String(parts[i + 3]!)};${String(parts[i + 4]!)}m`; i += 4 }
+  }
+}
+
+function openSgr(state: SgrState): string {
+  return `${state.fg ?? ''}${state.weight ?? ''}${state.italic ?? ''}${state.underline ?? ''}${state.strike ?? ''}`
+}
+
+function closeSgr(state: SgrState): string {
+  return `${state.strike === undefined ? '' : '\x1b[29m'}${state.underline === undefined ? '' : '\x1b[24m'}${state.italic === undefined ? '' : '\x1b[23m'}${state.weight === undefined ? '' : '\x1b[22m'}${state.fg === undefined ? '' : '\x1b[39m'}`
+}
+
+/**
+ * Compute changed character ranges for paired `del`/`add` runs inside one segment. Only lines that share at least one
+ * non-whitespace token receive intra-line emphasis, so full-line replacements stay visually clean.
+ */
+function pairedIntraRanges(rows: readonly DiffRowModel[]): ReadonlyMap<number, readonly IntraRange[]> {
+  const map = new Map<number, readonly IntraRange[]>()
+  let index = 0
+  while (index < rows.length) {
+    if (rows[index]!.sign !== '-') { index += 1; continue }
+    const delStart = index
+    while (index < rows.length && rows[index]!.sign === '-') index += 1
+    const delCount = index - delStart
+    const addStart = index
+    while (index < rows.length && rows[index]!.sign === '+') index += 1
+    const addCount = index - addStart
+    if (addCount === 0 || Math.max(delCount, addCount) > INTRA_LINE_MAX_BLOCK) continue
+    const pairs = Math.min(delCount, addCount)
+    for (let offset = 0; offset < pairs; offset += 1) {
+      const before = rows[delStart + offset]!.text.replace(/\t/gu, '   ')
+      const after = rows[addStart + offset]!.text.replace(/\t/gu, '   ')
+      if (before.length > INTRA_LINE_MAX_CHARS || after.length > INTRA_LINE_MAX_CHARS) continue
+      const parts = diffWordsWithSpace(before, after)
+      let hasSharedWord = false
+      const delRanges: IntraRange[] = []
+      const addRanges: IntraRange[] = []
+      let delAt = 0
+      let addAt = 0
+      for (const part of parts) {
+        const len = part.value.length
+        if (part.removed === true) {
+          delRanges.push({ start: delAt, end: delAt + len })
+          delAt += len
+        } else if (part.added === true) {
+          addRanges.push({ start: addAt, end: addAt + len })
+          addAt += len
+        } else {
+          if (/\S/u.test(part.value)) hasSharedWord = true
+          delAt += len
+          addAt += len
+        }
+      }
+      if (!hasSharedWord) continue
+      if (delRanges.length > 0) map.set(delStart + offset, delRanges)
+      if (addRanges.length > 0) map.set(addStart + offset, addRanges)
+    }
+  }
+  return map
+}
+
+/** Overlay bold+underline SGR onto changed plain-text ranges without disturbing existing foreground SGR codes. */
+function emphasizeAnsiRanges(ansi: string, ranges: readonly IntraRange[]): string {
+  let out = ''
+  let cursor = 0
+  let plainAt = 0
+  let rangeIndex = 0
+  let active = false
+  while (cursor < ansi.length) {
+    if (ansi.charCodeAt(cursor) === 0x1b) {
+      const seq = terminalSequenceAt(ansi, cursor) ?? '\x1b'
+      out += seq
+      cursor += seq.length
+      continue
+    }
+    while (rangeIndex < ranges.length && ranges[rangeIndex]!.end <= plainAt) rangeIndex += 1
+    const inside = rangeIndex < ranges.length && plainAt >= ranges[rangeIndex]!.start
+    if (inside !== active) {
+      out += inside ? EMPH_ON : EMPH_OFF
+      active = inside
+    }
+    out += ansi[cursor]!
+    cursor += 1
+    plainAt += 1
+  }
+  if (active) out += EMPH_OFF
+  return out
+}
+
+/**
+ * Wrap one painted code line to `maxWidth` columns, preferring space boundaries and falling back to grapheme
+ * boundaries for long tokens. Active non-background SGR attributes close at each break (so trailing band padding
+ * stays clean and never resets the band with `\x1b[0m`) and reopen at the start of the continuation row.
+ */
+function wrapDiffCode(painted: string, maxWidth: number, helpers: DiffWidthHelpers): string[] {
+  if (helpers.visibleWidth(painted) <= maxWidth) return [painted]
+  let state: SgrState = {}
+  const rows: string[] = []
+  let row = ''
+  let cols = 0
+  let breakRow: string | undefined
+  let breakCursor = 0
+  let breakState: SgrState | undefined
+  const segments = GRAPHEME.segment(painted)
+  let cursor = 0
+
+  const flush = (content: string, nextState: SgrState): void => {
+    rows.push(`${content}${closeSgr(nextState)}`)
+    row = openSgr(nextState)
+    cols = 0
+    breakRow = undefined
+    breakState = undefined
+  }
+
+  while (cursor < painted.length) {
+    if (painted.charCodeAt(cursor) === 0x1b) {
+      const seq = terminalSequenceAt(painted, cursor) ?? '\x1b'
+      row += seq
+      applySgr(state, seq)
+      cursor += seq.length
+      continue
+    }
+    const cluster = segments.containing(cursor)!.segment
+    const wide = helpers.visibleWidth(cluster)
+    if (cols + wide > maxWidth && cols > 0) {
+      if (cluster === ' ') {
+        flush(row, state)
+        cursor += cluster.length
+        continue
+      }
+      if (breakRow !== undefined && breakState !== undefined) {
+        state = { ...breakState }
+        flush(breakRow, state)
+        cursor = breakCursor
+        continue
+      }
+      flush(row, state)
+      continue
+    }
+    if (cols === 0 && wide > maxWidth) {
+      const cut = helpers.truncateToWidth(cluster, maxWidth, '')
+      row += cut
+      cols += helpers.visibleWidth(cut)
+      cursor += cluster.length
+      continue
+    }
+    row += cluster
+    cols += wide
+    cursor += cluster.length
+    if (cluster === ' ') {
+      breakRow = row
+      breakCursor = cursor
+      breakState = { ...state }
+    }
+  }
+  if (cols > 0 || rows.length === 0) rows.push(row)
+  return rows
+}
+
+/** Paint one kept line into one or more wrapped visual rows: gutter, −/+ sign, optional intra-line emphasis, and change band. */
 function paintDiffRow(
   row: DiffRowModel,
   digits: number,
@@ -309,29 +512,54 @@ function paintDiffRow(
   style: DiffStyle,
   clip: (text: string, room: number) => string,
   paint: (tone: ((text: string) => string) | undefined, text: string) => string,
-): string {
+  intra: readonly IntraRange[] | undefined,
+): string[] {
   const { numbered } = style
   // The gutter is the code block's (`N │ `, muted, numbers right-aligned), one number per row: a removed line's place in the file before the change, any other line's place after it.
   const gutter = numbered ? `${paint(colors?.muted, `${String((row.sign === '-' ? row.old : row.new) ?? '').padStart(digits)} │`)} ` : ''
   const head = `  ${gutter}`
-  const room = Math.max(0, columns - helpers.visibleWidth(head))
+  const headWidth = helpers.visibleWidth(head)
+  const room = Math.max(0, columns - headWidth)
+  if (room === 0) return [clip(head, columns)]
+  const contHead = ' '.repeat(headWidth)
   const text = row.text.replace(/\t/gu, '   ')
   // The code with its syntax colors when the diff has a language, else the row's plain text.
   const lit = row.sign === '-' ? style.lit?.before[(row.old ?? 0) - style.beforeStart] : style.lit?.after[(row.new ?? 0) - style.start]
   const code = lit === undefined ? undefined : lit.replace(/\t/gu, '   ')
-  if (row.sign === '') return clip(`${head}  ${code ?? paint(colors?.text, text)}`, columns)
+  if (row.sign === '') {
+    const rendered = code ?? paint(colors?.text, text)
+    const codeWidth = room - 2
+    if (codeWidth <= 0) return [clip(`${head}  ${rendered}`, columns)]
+    const chunks = wrapDiffCode(rendered, codeWidth, helpers)
+    return chunks.map((chunk, index) => `${index === 0 ? head : contHead}  ${chunk}`)
+  }
   const tone = row.sign === '-' ? colors?.diffRemoved : colors?.diffAdded
   const band = row.sign === '-' ? colors?.diffRemovedBg : colors?.diffAddedBg
-  // A line too long for the row is cut where the tint stops, so the tint never reaches the border either.
-  const shown = clip(`${paint(tone, row.sign === '-' ? '−' : '+')} ${code ?? paint(tone, text)}`, Math.max(1, room - (band === undefined ? 0 : DIFF_INSET_COLUMNS)))
-  // The tint spans the row but stops short of the right edge (and never cuts the code).
-  const fill = band === undefined ? '' : ' '.repeat(Math.max(0, room - DIFF_INSET_COLUMNS - helpers.visibleWidth(shown)))
-  return room === 0 ? clip(head, columns) : `${head}${paint(band, `${shown}${fill}`)}`
+  const signGlyph = row.sign === '-' ? '−' : '+'
+  const baseCode = code ?? paint(tone, text)
+  const rendered = intra !== undefined && (code === undefined || stripEscapeSequences(code) === text)
+    ? emphasizeAnsiRanges(baseCode, intra)
+    : baseCode
+  // The tint spans the row but stops DIFF_INSET_COLUMNS short of the right edge.
+  const bandRoom = band === undefined ? room : room - DIFF_INSET_COLUMNS
+  const codeWidth = bandRoom - 2
+  if (codeWidth <= 0) {
+    const shown = clip(`${paint(tone, signGlyph)} ${rendered}`, Math.max(1, bandRoom))
+    const fill = band === undefined ? '' : ' '.repeat(Math.max(0, bandRoom - helpers.visibleWidth(shown)))
+    return [`${head}${paint(band, `${shown}${fill}`)}`]
+  }
+  const chunks = wrapDiffCode(rendered, codeWidth, helpers)
+  return chunks.map((chunk, index) => {
+    const lead = index === 0 ? `${paint(tone, signGlyph)} ` : '  '
+    const body = `${lead}${chunk}`
+    const fill = band === undefined ? '' : ' '.repeat(Math.max(0, bandRoom - helpers.visibleWidth(body)))
+    return `${index === 0 ? head : contHead}${paint(band, `${body}${fill}`)}`
+  })
 }
 
 /**
- * Paint one model segment at `columns`: a `rows` segment maps each kept line, and every other segment answers its
- * one muted row.
+ * Paint one model segment at `columns`: a `rows` segment maps each kept line (wrapping long lines across continuation
+ * rows aligned under the code column), and every other segment answers its one muted row.
  */
 export function paintDiffSegment(
   segment: DiffSegment,
@@ -353,7 +581,17 @@ export function paintDiffSegment(
     case 'header': return [clip(paint(colors?.diffMeta, segment.text), columns)]
     case 'gap': return [clip(`  ${paint(colors?.diffMeta, '⋯')}`, columns)]
     case 'tail': return [clip(`  ${paint(colors?.diffMeta, segment.text ?? `… +${String(segment.remaining)} rows · Ctrl+O`)}`, columns)]
-    case 'rows': return segment.rows.map(row => paintDiffRow(row, digits, columns, helpers, colors, style, clip, paint))
+    case 'rows': {
+      const useEmphasis = colors !== undefined && colors.diffMeta('x').includes('\x1b')
+      const intra = useEmphasis ? pairedIntraRanges(segment.rows) : undefined
+      const out: string[] = []
+      for (let index = 0; index < segment.rows.length; index += 1) {
+        for (const painted of paintDiffRow(segment.rows[index]!, digits, columns, helpers, colors, style, clip, paint, intra?.get(index))) {
+          out.push(painted)
+        }
+      }
+      return out
+    }
   }
 }
 

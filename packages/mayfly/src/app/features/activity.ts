@@ -10,19 +10,26 @@ import { ACTIVITY_LOCALE, mountTranscriptLocale } from '../../transcript/locale.
 import { buildTipRotation } from '../../transcript/status-tips.ts'
 import { resumedSessionMessage } from '../../transcript/resume-notice.ts'
 import { STATUS_TIPS } from '../../transcript/tips-content.ts'
-import { type MayflyDecisionWait } from '../../core/types.ts'
+import { type MayflyDecisionRequest, type MayflyDecisionWait } from '../../core/types.ts'
 import { contextPercent } from '../../transcript/status-context-model.ts'
+import { flightMetadataOf, type FlightCallMetadata } from '../../transcript/tool-calls.ts'
 import { subscribeSessionChanges } from '../../hosts/session-facts.ts'
 import type { RemoteFeatureContext } from '../features.ts'
-import { ActivityRow as RemoteActivityRow, type ActivityPhase as RemoteActivityPhase } from '../../components/activity-row.ts'
+import {
+  ActivityRow as RemoteActivityRow,
+  type ActivityInfo,
+  type ActivityPhase as RemoteActivityPhase,
+  type ActivityTailSegment,
+} from '../../components/activity-row.ts'
 import {
   deriveRemoteActivity,
+  enrichActivityCalls,
+  mergeLiveActivity,
   remoteCompactElapsedMs,
   remoteFlightDetail,
   remoteFlightLabel,
-  remoteOutputCounter,
   remoteOutputRate,
-  type RemoteActivityCall,
+  remoteTokenCounter,
   type RemoteActivitySnapshot,
 } from '../status/activity.ts'
 import { RemoteFeatureLifecycle } from './lifecycle.ts'
@@ -48,6 +55,18 @@ interface ContextPressure {
   readonly contextWindow?: number
 }
 
+function waitingCallSummary(
+  requests: Readonly<Record<'approval' | 'plan', readonly MayflyDecisionRequest[]>>,
+  metadata: ReadonlyMap<string, FlightCallMetadata>,
+): ActivityInfo | undefined {
+  const pending = requests.approval[0] ?? requests.plan[0]
+  if (pending === undefined) return undefined
+  const match = pending.callId !== undefined
+    ? metadata.get(pending.callId)
+    : [...metadata.values()].find(call => call.name === pending.toolName)
+  return match?.summary
+}
+
 class RemoteActivityController {
   private readonly options: RemoteFeatureContext
   private readonly t: MayflyTranslate
@@ -57,15 +76,18 @@ class RemoteActivityController {
   private readonly notifications: ReturnType<RemoteFeatureContext['ctx']['mayflyUiInteraction']['createNotificationOwner']>
   private readonly offLocale: () => void
   private readonly offDecision: () => void
+  private readonly offRequests: () => void
   private readonly offPanel: () => void
-  private readonly offPreparing: () => void
+  private readonly offLive: (() => void) | undefined
   private readonly rotation = buildTipRotation(STATUS_TIPS)
   private readonly seen = new Set<string>()
   private subscriptions: readonly (() => void)[] = []
+  private conversation: ConversationProjection | undefined
   private activity = EMPTY_ACTIVITY
-  private preparing: readonly RemoteActivityCall[] = []
   private waiting = false
+  private questionCount = 0
   private decision: MayflyDecisionWait | undefined
+  private requests: Record<'approval' | 'plan', readonly MayflyDecisionRequest[]> = { approval: [], plan: [] }
   private dialog = false
   private live = false
   private turn = 0
@@ -104,12 +126,16 @@ class RemoteActivityController {
       this.syncWaiting()
       this.publishActivity()
     })
+    this.offRequests = options.ctx.on('mayfly/decision-requests-changed', (source, next) => {
+      this.requests[source] = next
+      this.publishActivity()
+    })
     this.offPanel = options.ctx.on('mayfly/editor-slot-swapped', open => {
       this.dialog = open
       this.publishActivity()
     })
-    this.offPreparing = options.ctx.on('mayfly/preparing-calls', (calls) => {
-      this.preparing = calls.map(call => ({ ...call, preparing: true }))
+    this.offLive = options.activity?.subscribe(() => {
+      this.now = Date.now()
       this.publishActivity()
     })
     this.lifecycle.start()
@@ -131,8 +157,9 @@ class RemoteActivityController {
     this.lifecycle.dispose()
     this.offLocale()
     this.offDecision()
+    this.offRequests()
     this.offPanel()
-    this.offPreparing()
+    this.offLive?.()
     for (const dispose of this.subscriptions) dispose()
     this.subscriptions = []
     clearInterval(this.timer)
@@ -143,9 +170,12 @@ class RemoteActivityController {
   private readonly attach = (generation: number): void => {
     for (const dispose of this.subscriptions) dispose()
     this.subscriptions = []
+    this.conversation = undefined
     this.activity = EMPTY_ACTIVITY
     this.waiting = false
+    this.questionCount = 0
     this.decision = undefined
+    this.requests = { approval: [], plan: [] }
     // Rebinding an unchanged live row does not start another teaching tip.
     // The reconciler advances only when the row appears or its turn changes.
     this.waitingSince = undefined
@@ -153,6 +183,7 @@ class RemoteActivityController {
     this.pressure = undefined
     this.reportedContext = 0
     this.retrying = undefined
+    this.now = Date.now()
     this.notifications.clearAll()
     const current = this.lifecycle.selection(generation)
     if (current !== undefined) {
@@ -162,11 +193,15 @@ class RemoteActivityController {
       const pressure = current.binding.session.projections.faceOf('contextPressure')
       const update = (): void => {
         if (!this.lifecycle.owns(generation)) return
+        this.now = Date.now()
+        const conversationValue = conversation.getSnapshot() as ConversationProjection | undefined
         const factsValue = facts.getSnapshot() as ConversationFacts | undefined
-        this.activity = deriveRemoteActivity(conversation.getSnapshot() as ConversationProjection | undefined, current.binding.session.getSnapshot(), factsValue)
+        this.conversation = conversationValue
+        this.activity = deriveRemoteActivity(conversationValue, current.binding.session.getSnapshot(), factsValue)
         this.retrying = factsValue?.retrying
         const projectedQuestions = questions.getSnapshot() as { readonly active?: readonly unknown[] } | undefined
-        this.waiting = (projectedQuestions?.active?.length ?? 0) > 0
+        this.questionCount = projectedQuestions?.active?.length ?? 0
+        this.waiting = this.questionCount > 0
         this.syncWaiting()
         this.pressure = pressure.getSnapshot() as ContextPressure | undefined
         this.publishActivity()
@@ -210,30 +245,57 @@ class RemoteActivityController {
 
   private publishActivity(): void {
     if (this.disposed) return
+    const effective = mergeLiveActivity(this.activity, this.options.activity?.liveActivity(), this.conversation)
     const waiting = this.waiting || this.decision !== undefined
-    if ((!this.activity.active && !waiting) || (this.dialog && this.decision === undefined && !this.waiting)) {
+    if ((!effective.active && !waiting) || (this.dialog && this.decision === undefined && !this.waiting)) {
       this.live = false
       this.setRow(null)
       return
     }
-    if (!this.live || this.activity.turn !== this.turn) this.nextTip()
+    if (!this.live || effective.turn !== this.turn) this.nextTip()
     this.live = true
-    this.turn = this.activity.turn
+    this.turn = effective.turn
+    const metadata = flightMetadataOf(this.options.activity?.model(), this.options.activity?.cwd(), this.t)
+    const flying = enrichActivityCalls(effective.inFlight, metadata)
     // The inactive guard above excludes the derivation's idle snapshots.
-    const flying = [...this.activity.inFlight, ...this.preparing]
-    const phase = waiting ? 'waiting' : this.preparing.length > 0 ? 'tool' : this.activity.phase as RemoteActivityPhase
+    const phase: RemoteActivityPhase = waiting ? 'waiting' : effective.phase as RemoteActivityPhase
     let stage: (typeof THINKING_STAGES)[number] | undefined
     if (phase === 'thinking') {
       this.phaseSeenAt ??= this.now
-      const since = this.activity.outputProgress?.startedAt ?? this.phaseSeenAt
+      const since = effective.outputProgress?.startedAt ?? this.phaseSeenAt
       stage = THINKING_STAGES.findLast(candidate => this.now - since >= candidate.from) ?? THINKING_STAGES[0]!
     } else this.phaseSeenAt = undefined
-    const flight = phase === 'tool' ? remoteFlightLabel(flying) : { key: phase === 'waiting' ? this.decision?.kind === 'approval' ? 'Waiting for your approval' : 'Waiting for your answer' : phase === 'writing' ? 'Writing' : 'Deep diving' }
-    const since = phase === 'waiting' ? this.waitingSince : phase === 'thinking' ? this.activity.outputProgress?.startedAt ?? this.phaseSeenAt : this.activity.turnStartedAt
-    const elapsed = since === undefined ? '' : remoteCompactElapsedMs(Math.max(0, this.now - since))
-    const detail = phase === 'tool' ? remoteFlightDetail(flying, this.now, this.t) : undefined
-    const tail = detail?.tail ?? [elapsed, phase === 'waiting' ? '' : remoteOutputCounter(this.activity.flowDownChars), phase === 'waiting' ? '' : remoteOutputRate(this.activity.outputProgress, this.now)].filter(text => text !== '')
-    const info = detail?.info
+    const flight = phase === 'tool'
+      ? remoteFlightLabel(flying)
+      : { key: phase === 'waiting' ? this.decision?.kind === 'approval' ? 'Waiting for your approval' : 'Waiting for your answer' : phase === 'writing' ? 'Writing' : 'Deep diving' }
+    const tokens = phase === 'waiting' ? '' : remoteTokenCounter(effective)
+    const runningToolsOnly = phase === 'tool' && flying.length > 0 && !flying.some(call => call.preparing)
+    const rate = phase === 'waiting' || runningToolsOnly
+      ? ''
+      : remoteOutputRate(effective.outputProgress, this.now, effective.outputReceivedAt)
+    const tail: ActivityTailSegment[] = []
+    let info: ActivityInfo | undefined
+    if (phase === 'tool') {
+      const detail = remoteFlightDetail(flying, this.now, this.t, effective.turnStartedAt)
+      tail.push(...detail.tail)
+      info = detail.info
+    } else {
+      const since = phase === 'waiting'
+        ? this.waitingSince
+        : phase === 'thinking'
+          ? effective.outputProgress?.startedAt ?? this.phaseSeenAt
+          : effective.turnStartedAt
+      if (since !== undefined) tail.push({ text: remoteCompactElapsedMs(Math.max(0, this.now - since)), priority: 1 })
+      if (phase === 'waiting') {
+        const queueTotal = this.decision?.kind === 'approval' && this.requests.approval.length > 0
+          ? this.requests.approval.length
+          : this.questionCount
+        if (queueTotal > 1) tail.push({ text: `1/${String(queueTotal)}`, priority: 1 })
+        info = waitingCallSummary(this.requests, metadata)
+      }
+    }
+    if (tokens !== '') tail.push({ text: tokens, priority: 2 })
+    if (rate !== '') tail.push({ text: rate, priority: 3 })
     this.setRow({
       phase,
       label: this.t(stage?.label ?? flight.key, 'values' in flight ? flight.values : undefined),

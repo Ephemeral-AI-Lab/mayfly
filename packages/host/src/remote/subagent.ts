@@ -77,6 +77,7 @@ async function liveMetrics(ctx: Context, entry: Exclude<ChildEntry, { readonly m
     return {
       ...(draft !== undefined && draft.chars > 0 ? { liveChars: draft.chars } : {}),
       ...(draft?.phase === 'thinking' || draft?.phase === 'composing' ? { streamPhase: draft.phase } : {}),
+      ...(draft?.outputProgress === undefined ? {} : { outputProgress: draft.outputProgress }),
     }
   } finally {
     combined.removeEventListener('abort', onAbort)
@@ -130,12 +131,12 @@ export async function subagentTree(ctx: Context, request: MayflyHostSessionReque
       ...label === undefined ? {} : { label },
       activity: agent?.status === 'running' ? 'running' : 'inactive',
       live: agent !== undefined,
+      ...facts?.outputProgress === undefined ? {} : { outputProgress: facts.outputProgress },
       ...metrics,
       ...typeof facts?.epochTokens === 'number' ? { tokens: facts.epochTokens } : {},
       ...typeof facts?.epochOutputTokens === 'number' ? { outputTokens: facts.epochOutputTokens } : {},
       ...typeof facts?.epochTokens === 'number' ? { inputTokens: Math.max(0, facts.epochTokens - (facts.epochOutputTokens ?? 0)) } : {},
       ...currentTool === undefined ? {} : { currentTool },
-      ...facts?.outputProgress === undefined ? {} : { outputProgress: facts.outputProgress },
       ...typeof facts?.epochToolCount === 'number' ? { toolCount: facts.epochToolCount } : {},
       ...typeof timing?.settledMs === 'number' ? { settledMs: timing.settledMs } : {},
       ...typeof timing?.active?.since === 'number' ? { activeSince: timing.active.since } : {},

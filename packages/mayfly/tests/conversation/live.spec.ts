@@ -1,5 +1,5 @@
 /** Incremental current-attempt overlay over the official Client event window. @module */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
   SessionEventChange,
   SessionEventLikeEntry,
@@ -112,5 +112,86 @@ describe('LiveConversationFold', () => {
     const incremental = stream(new LiveConversationFold(), entries)
     expect(texts(incremental)).toEqual([{ kind: 'assistant', text: 'kept too', seq: 3 }])
     expect(new LiveConversationFold().reset(windowOf(entries, 1, { kind: 'replace', entries }))).toEqual(incremental)
+  })
+
+  it('exposes liveActivity across thinking, composing, preparing, waiting, durable appends, and clear', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(50_000)
+      const fold = new LiveConversationFold()
+      expect(fold.liveActivity()).toBeUndefined()
+
+      const toolChunk = (seq: number, argumentsDelta: string, name?: string): SessionEventLikeEntry => ({
+        type: 'transient',
+        event: {
+          type: 'assistant/live-chunk',
+          seq,
+          time: seq * 100,
+          data: {
+            attemptId: 'attempt-1' as LlmAttemptId,
+            turn: 2,
+            step: 1,
+            chunk: { type: 'tool-call-delta', index: 0, id: 'c1' as never, argumentsDelta, ...(name === undefined ? {} : { name }) },
+          },
+        },
+      })
+      const finishChunk = (seq: number): SessionEventLikeEntry => ({
+        type: 'transient',
+        event: {
+          type: 'assistant/live-chunk',
+          seq,
+          time: seq * 100,
+          data: { attemptId: 'attempt-1' as LlmAttemptId, turn: 2, step: 1, chunk: { type: 'finish', reason: { kind: 'stop' } } },
+        },
+      })
+
+      fold.reset(windowOf([], 0, { kind: 'replace', entries: [] }))
+      fold.advance(windowOf([chunk('plan', 1, { kind: 'reasoning-delta', turn: 2 })], 1, { kind: 'append', entries: [chunk('plan', 1, { kind: 'reasoning-delta', turn: 2 })] }))
+      expect(fold.liveActivity()).toMatchObject({ attemptId: 'attempt-1', turn: 2, step: 0, phase: 'thinking', chars: 4, receivedAt: 50_000, preparing: [] })
+
+      vi.setSystemTime(51_000)
+      const dur = durable(2)
+      fold.advance(windowOf([dur], 2, { kind: 'append', entries: [dur] }, true))
+      // Durable appends must not bump receivedAt.
+      expect(fold.liveActivity()?.receivedAt).toBe(50_000)
+
+      vi.setSystemTime(52_000)
+      const txt = chunk('hello', 3, { turn: 2 })
+      fold.advance(windowOf([txt], 3, { kind: 'append', entries: [txt] }, true))
+      expect(fold.liveActivity()).toMatchObject({ phase: 'composing', chars: 9, receivedAt: 52_000, outputProgress: { chars: 5, initialChars: 5, startedAt: 30, updatedAt: 30 } })
+
+      vi.setSystemTime(53_000)
+      const prep1 = toolChunk(4, '{"command":', 'bash')
+      fold.advance(windowOf([prep1], 4, { kind: 'append', entries: [prep1] }, true))
+      const prep2 = toolChunk(10, '"ls"}')
+      fold.advance(windowOf([prep2], 5, { kind: 'append', entries: [prep2] }, true))
+      expect(fold.liveActivity()).toEqual({
+        attemptId: 'attempt-1',
+        turn: 2,
+        step: 1,
+        phase: 'preparing',
+        chars: 25,
+        outputProgress: { chars: 16, initialChars: 11, startedAt: 400, updatedAt: 1000 },
+        receivedAt: 53_000,
+        preparing: [{ callId: 'c1', name: 'bash', arguments: '{"command":"ls"}', startedAt: 400 }],
+      })
+
+      // Blank reasoning-only window stays in waiting phase with no outputProgress.
+      const blank = chunk('   ', 1, { kind: 'reasoning-delta', attempt: 'attempt-2', turn: 3 })
+      fold.reset(windowOf([blank], 10, { kind: 'replace', entries: [blank] }))
+      expect(fold.liveActivity()).toEqual({
+        attemptId: 'attempt-2', turn: 3, step: 0, phase: 'waiting', chars: 0, receivedAt: 53_000, preparing: [],
+      })
+
+      // Finish after preparing clears outputProgress while keeping preparing calls until durable commit.
+      fold.reset(windowOf([prep1, finishChunk(11)], 11, { kind: 'replace', entries: [prep1, finishChunk(11)] }))
+      expect(fold.liveActivity()?.phase).toBe('preparing')
+      expect(fold.liveActivity()?.outputProgress).toBeUndefined()
+
+      fold.clear()
+      expect(fold.liveActivity()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

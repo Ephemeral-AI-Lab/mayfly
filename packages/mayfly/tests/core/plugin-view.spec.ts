@@ -89,9 +89,12 @@ describe('canonical basic-content leaf renderer', () => {
       '<text>next</text>',
     ])
     expect(renderView({ kind: 'code', code: 'plain' }, 80)).toEqual(['<text>plain</text>'])
-    // Highlighting stops after twelve rows and for blocks over 32 KB.
+    // Highlighting covers up to CODE_HIGHLIGHT_MAX_ROWS (200) rows and stops past the 32 KB byte guard.
+    expect(CODE_HIGHLIGHT_MAX_ROWS).toBe(200)
     const long = Array.from({ length: CODE_HIGHLIGHT_MAX_ROWS + 1 }, () => 'const a = 1').join('\n')
-    expect(renderView({ kind: 'code', language: 'ts', code: long }, 80).at(-1)).toBe('<text>const a = 1</text>')
+    const renderedLong = renderView({ kind: 'code', language: 'ts', code: long }, 80)
+    expect(renderedLong[CODE_HIGHLIGHT_MAX_ROWS]).toBe('<primary>const</primary><text> a = </text><warning>1</warning>')
+    expect(renderedLong.at(-1)).toBe('<text>const a = 1</text>')
     expect(renderView({ kind: 'code', language: 'ts', code: `const a = 1\n${'中'.repeat(Math.ceil(CODE_HIGHLIGHT_MAX_BYTES / 3))}` }, 80)[1]).toBe('<text>const a = 1</text>')
     // A change is numbered and keeps its band behind the code only; a long line ends in an ellipsis.
     const { diffAdded, diffAddedBg, diffRemoved, diffRemovedBg, muted, text } = DARK_COLORS

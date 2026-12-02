@@ -12,12 +12,22 @@ const member = (activity: ProcessMemberFact['activity'], overrides: Partial<Proc
 
 describe('process activity', () => {
   it('classifies by the upstream name table, then by presenter vocabulary', () => {
-    expect(['read', 'read_image', 'grep', 'glob', 'cordis_inspect', 'write', 'edit', 'apply_patch', 'bash', 'pwsh', 'terminal_x', 'run_code', 'web_search', 'web_fetch', 'subagent', 'subagent_fork', 'workflow', 'job_output', 'job_kill', 'todo_write', 'create_goal', 'update_goal', 'get_goal', 'ask_user_question', 'request_user_input', 'mystery'].map(name => toolActivity(name)))
+    expect(['read', 'read_image', 'grep', 'glob', 'cordis_inspect', 'write', 'edit', 'apply_patch', 'bash', 'pwsh', 'terminal_send', 'run_code', 'web_search', 'web_fetch', 'subagent', 'subagent_fork', 'workflow', 'job_output', 'job_kill', 'todo_write', 'create_goal', 'update_goal', 'get_goal', 'ask_user_question', 'request_user_input', 'mystery'].map(name => toolActivity(name)))
       .toEqual(['read', 'readImage', 'search', 'search', 'search', 'write', 'edit', 'edit', 'commands', 'commands', 'commands', 'code', 'webSearch', 'webFetch', 'subagents', 'subagents', 'workflow', 'jobs', 'jobs', 'todo', 'goal', 'goal', 'goal', 'questions', 'questions', 'tools'])
+    expect(['terminal_open', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list'].map(name => toolActivity(name)))
+      .toEqual(['tools', 'tools', 'tools', 'tools', 'tools'])
+    expect(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(name => toolActivity(name)))
+      .toEqual(['mcp', 'mcp', 'mcp'])
+    expect(toolActivity('office_render', { card: 'generic', title: 'Render deck.pptx', kind: 'read', locations: [{ path: 'deck.pptx' }] })).toBe('tools')
+    expect(toolActivity('branch_merge', { card: 'generic', title: 'Merge feat -> main', kind: 'edit' })).toBe('tools')
     expect(toolActivity('skill')).toBe('skill')
     expect(toolActivity('mcp_shell', { card: 'terminal', title: 'ls' })).toBe('commands')
     expect(toolActivity('mcp__github__get_issue')).toBe('mcp')
+    expect(toolActivity('cordis_inspect_list')).toBe('search')
+    expect(toolActivity('cordis_inspect_query')).toBe('search')
     expect(toolActivity('str_replace_editor', { card: 'diff', title: 'x', diffs: [] })).toBe('edit')
+    expect(toolActivity('str_replace_editor', { card: 'generic', title: 'view a.ts', kind: 'read', locations: [{ path: 'a.ts' }] })).toBe('read')
+    expect(toolActivity('str_replace_editor', { card: 'generic', title: 'insert a.ts', kind: 'edit', locations: [{ path: 'a.ts', line: 3 }] })).toBe('edit')
     expect(toolActivity('reader', undefined, { card: 'read', path: 'a', offset: 1, lines: [], totalLines: 0 })).toBe('read')
     expect(toolActivity('finder', undefined, { card: 'search', shape: 'paths', paths: [], truncated: false, total: 0 })).toBe('search')
     expect(toolActivity('browse', undefined, { card: 'web', kind: 'search', sources: [], truncated: false })).toBe('webSearch')

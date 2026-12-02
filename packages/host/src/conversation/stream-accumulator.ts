@@ -47,14 +47,24 @@ export function foldAssistantStreamChunk(state: AssistantStreamState, chunk: Str
     const previous = calls.find(call => call.id === chunk.id)
     const name = chunk.name ?? previous?.name
     if (name === undefined) return state
+    const deltaChars = chunk.argumentsDelta.length
     const call = {
       id: chunk.id,
       name,
-      characters: (previous?.characters ?? 0) + chunk.argumentsDelta.length,
+      characters: (previous?.characters ?? 0) + deltaChars,
       arguments: (previous?.arguments ?? '') + chunk.argumentsDelta,
       startedAt: previous?.startedAt ?? time,
     }
-    return { ...state, preparing: previous === undefined ? [...calls, call] : calls.map(item => item.id === call.id ? call : item), phase: 'waiting', outputProgress: undefined, updatedAt: Math.max(state.updatedAt, time) }
+    const prevProgress = state.phase === 'waiting' ? state.outputProgress : undefined
+    const outputProgress = deltaChars > 0 ? appendOutputProgress(prevProgress, deltaChars, time) : prevProgress
+    return {
+      ...state,
+      preparing: previous === undefined ? [...calls, call] : calls.map(item => item.id === call.id ? call : item),
+      phase: 'waiting',
+      outputProgress,
+      chars: state.chars + deltaChars,
+      updatedAt: Math.max(state.updatedAt, time),
+    }
   }
   if (chunk.type === 'reasoning-delta' || chunk.type === 'text-delta') {
     if (chunk.text === '') return state
@@ -77,7 +87,7 @@ export function foldAssistantStreamChunk(state: AssistantStreamState, chunk: Str
     }
   }
   if (chunk.type === 'finish'
-    || (chunk.type === 'block-start' && chunk.blockType !== 'reasoning')
+    || (chunk.type === 'block-start' && chunk.blockType !== 'reasoning' && !(chunk.blockType === 'tool-call' && state.phase === 'waiting' && (state.preparing?.length ?? 0) > 0))
     || (chunk.type === 'block-end' && ((chunk.block.type === 'reasoning' && state.phase === 'thinking')
       || (chunk.block.type === 'text' && state.phase === 'composing')))) {
     if (state.phase === 'waiting' && state.outputProgress === undefined) return state

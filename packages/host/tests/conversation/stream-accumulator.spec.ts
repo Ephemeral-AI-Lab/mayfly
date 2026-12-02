@@ -54,17 +54,31 @@ describe('foldAssistantStreamChunk', () => {
     expect(state).toBe(initial)
   })
 
-  it('accumulates tool-call arguments per id and starts each timer once', () => {
+  it('accumulates tool-call arguments per id, keeps output progress and chars, and resets on phase boundaries', () => {
     let state = foldAssistantStreamChunk(initialAssistantStream(), delta('t1', '{"a"', 'bash'), 10)
     state = foldAssistantStreamChunk(state, delta('t1', ':"b"}'), 12)
+    state = foldAssistantStreamChunk(state, { type: 'block-start', blockType: 'tool-call' } as StreamChunk, 13)
     state = foldAssistantStreamChunk(state, delta('t2', '[]', 'grep'), 14)
     expect(state.preparing).toEqual([
       { id: 't1', name: 'bash', characters: 9, arguments: '{"a":"b"}', startedAt: 10 },
       { id: 't2', name: 'grep', characters: 2, arguments: '[]', startedAt: 14 },
     ])
-    // A tool call holds the fold in waiting with no output progress.
     expect(state.phase).toBe('waiting')
-    expect(state.outputProgress).toBeUndefined()
+    expect(state.chars).toBe(11)
+    expect(state.outputProgress).toEqual({ chars: 11, initialChars: 4, startedAt: 10, updatedAt: 14 })
+    // Transitioning from thinking directly into tool-call-delta starts a fresh progress window.
+    let fromThinking = foldAssistantStreamChunk(initialAssistantStream(), reasoning('plan'), 100)
+    fromThinking = foldAssistantStreamChunk(fromThinking, delta('t3', '{"x":1}', 'read'), 200)
+    expect(fromThinking.phase).toBe('waiting')
+    expect(fromThinking.chars).toBe(11)
+    expect(fromThinking.outputProgress).toEqual({ chars: 7, initialChars: 7, startedAt: 200, updatedAt: 200 })
+    // An empty delta after thinking clears thinking progress without seeding zero initialChars.
+    let emptyAfterThinking = foldAssistantStreamChunk(initialAssistantStream(), reasoning('plan'), 100)
+    emptyAfterThinking = foldAssistantStreamChunk(emptyAfterThinking, delta('t4', '', 'read'), 200)
+    expect(emptyAfterThinking.outputProgress).toBeUndefined()
+    // Finishing the attempt clears preparing progress.
+    const finished = foldAssistantStreamChunk(state, { type: 'finish' } as StreamChunk, 20)
+    expect(finished.outputProgress).toBeUndefined()
   })
 
   it('refuses a tool-call delta whose name arrives on no delta', () => {
