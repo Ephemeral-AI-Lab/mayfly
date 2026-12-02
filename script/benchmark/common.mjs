@@ -713,8 +713,8 @@ export async function runMayflyHeadless({
   autoApprove = true,
   team = false,
   swarm = false,
-  questions = 'recommended',
-  permissionMode,
+  questions = 'fail',
+  permissionMode = 'danger-full-access',
   secrets = [],
 } = {}) {
   const effectiveTask = typeof task === 'string' && task.trim().length > 0

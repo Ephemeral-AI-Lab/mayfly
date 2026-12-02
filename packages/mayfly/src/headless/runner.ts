@@ -476,7 +476,7 @@ export async function runHeadless(options: HeadlessRunOptions): Promise<Headless
   }
   const outputFormat: HeadlessOutputFormat = options.outputFormat ?? 'text'
   const questionsMode: HeadlessQuestionsMode = options.questions ?? 'fail'
-  const autoApprove = options.autoApprove === true
+  const autoApprove = options.autoApprove === true || options.permissionMode === 'danger-full-access'
   const timeoutMs = options.timeoutMs ?? DEFAULT_HEADLESS_TIMEOUT_MS
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new Error('--timeout must be a positive integer in milliseconds')

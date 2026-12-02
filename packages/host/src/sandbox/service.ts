@@ -17,6 +17,7 @@ import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { DangerFullAccessToolCoordinator } from '../remote/permission-tools.ts'
 import type {
   MayflyGitStatus,
   MayflySandboxActionRequest,
@@ -800,6 +801,7 @@ export class MayflySandboxService extends Service {
     ctx.inject(['systemPrompt'], promptCtx => {
       promptCtx.effect(() => registerSandboxPromptContributions(promptCtx, this.createBranchController()))
     })
+    void new DangerFullAccessToolCoordinator(ctx)
 
     ctx.effect(() => {
       const cleanups: Array<() => void> = []

@@ -563,6 +563,25 @@ describe('headless runner', () => {
     await expect(denyRun.promise).rejects.toThrow('Tool "rm_rf" requires approval in headless mode; re-run with --auto-approve')
     expect(denyRun.events().find(e => e.type === 'approval')).toEqual({ type: 'approval', id: 'c-deny', decision: 'denied' })
     expect(denyRun.events().at(-1)).toMatchObject({ type: 'done', ok: false })
+
+    // --permission-mode danger-full-access implicitly auto-approves client approval waterfalls
+    const hDanger = createMockHarness()
+    const dangerRun = runWith(hDanger, { permissionMode: 'danger-full-access', outputFormat: 'jsonl' })
+    await vi.waitFor(() => { expect(hDanger.prompt).toHaveBeenCalledOnce() })
+    expect(hDanger.commandsExecute).toHaveBeenCalledWith(
+      hDanger.sid,
+      '/permission danger-full-access',
+      [],
+      expect.any(AbortSignal),
+    )
+    await expect(hDanger.triggerApproval({ toolName: 'sandbox_import', callId: ToolCallId('c-danger') })).resolves.toBe('allowed-once')
+    hDanger.convProj.set({
+      entries: [{ kind: 'assistant', id: 'ad', seq: 1, updatedSeq: 1, turn: 1, step: 1, text: 'ok', streaming: false }],
+      streaming: false,
+      settledSteps: ['1:1'],
+      turns: [{ turn: 1, startedAt: 1, endedAt: 2, outcome: 'completed' }],
+    })
+    await dangerRun.promise
   })
 
   it('handles ask_user_question in fail and recommended modes across live waterfalls and continued projections', async () => {
