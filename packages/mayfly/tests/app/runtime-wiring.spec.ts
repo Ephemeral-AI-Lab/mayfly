@@ -10,6 +10,7 @@ import type { RemotePresentationFacts } from '../../src/transcript/remote-model.
 import type { RemoteOperationsCompositionOptions } from '../../src/app/operations-composition.ts'
 import type { RemoteFeatureContext } from '../../src/app/features.ts'
 import type { RemoteSessionFactsSnapshot } from '../../src/hosts/session-facts.ts'
+import type { MayflySwarmStatus } from '@ephemeral-ai/mayfly-host/types'
 
 type StartupOptions = ConstructorParameters<typeof import('../../src/app/startup.ts').RemoteStartupController>[2]
 type EditorOptions = Parameters<typeof import('../../src/app/editor-composition.ts').mountEditorComposition>[0]
@@ -49,6 +50,8 @@ const wiring = vi.hoisted(() => ({
   initialCommands: undefined as unknown,
   topologies: new Set<() => void>(),
   sideListeners: new Set<() => void>(),
+  swarmListeners: new Set<() => void>(),
+  swarmSnapshot: undefined as MayflySwarmStatus | undefined,
   ref: undefined as SessionRef | undefined,
   binding: undefined as RemoteSideSelection['binding'] | undefined,
   side: undefined as RemoteSideSelection | undefined,
@@ -58,7 +61,7 @@ const wiring = vi.hoisted(() => ({
   sideLive: undefined as ReturnType<typeof import('../../src/transcript/remote-model.ts').RemoteConversationModelSource.prototype.liveActivity>,
   onConversationPublish: undefined as ((model: unknown) => void) | undefined,
   sideStatus: undefined as { values: Record<string, unknown> } | undefined,
-  navigation: undefined as { counterpart: 'primary' | 'btw' | 'subagent', close: 'subagent' | 'btw' } | undefined,
+  navigation: undefined as { counterpart: 'primary' | 'btw' | 'subagent', counterpartSessionId?: string, close: 'subagent' | 'btw' } | undefined,
   currentSide: undefined as SessionRef | undefined,
   back: false,
   closeTarget: undefined as SessionRef | undefined,
@@ -187,7 +190,20 @@ vi.mock('../../src/app/configuration-composition.ts', () => ({ mountRemoteConfig
 vi.mock('../../src/app/features/settings-editor.ts', () => ({ createRemoteSettingsEditor: vi.fn((options: { suspend: typeof wiring.settingsSuspend }) => { wiring.settingsSuspend = options.suspend; return vi.fn() }) }))
 vi.mock('../../src/app/operations-composition.ts', () => ({ mountRemoteOperationsComposition: vi.fn((_context: RemoteFeatureContext, options: RemoteOperationsCompositionOptions) => {
   wiring.operations = options
-  return { ...options, commands: [], closeChild: wiring.closeChild, retainOnly: wiring.retainOnly, openChild: wiring.openChild, openBtw: wiring.openBtw, dispose: vi.fn() }
+  return {
+    ...options,
+    commands: [],
+    swarm: () => wiring.swarmSnapshot,
+    subscribeSwarm: (listener: () => void) => {
+      wiring.swarmListeners.add(listener)
+      return () => { wiring.swarmListeners.delete(listener) }
+    },
+    closeChild: wiring.closeChild,
+    retainOnly: wiring.retainOnly,
+    openChild: wiring.openChild,
+    openBtw: wiring.openBtw,
+    dispose: vi.fn(),
+  }
 }) }))
 vi.mock('../../src/app/editor-composition.ts', () => ({ mountEditorComposition: vi.fn((options: EditorOptions) => {
   wiring.editorOptions = options
@@ -267,7 +283,7 @@ beforeEach(() => {
   wiring.primaryFacts = { ref, cwd: '/local', session: undefined, values: {}, queue: [] }
   wiring.contextOptions = undefined; wiring.contextSnapshot = { window: 100, tokens: 10 }
   wiring.controller.slashHint.mockReturnValue(undefined)
-  wiring.actions = undefined; wiring.editorOptions = undefined; wiring.operations = undefined; wiring.topologies.clear(); wiring.sideListeners.clear()
+  wiring.actions = undefined; wiring.editorOptions = undefined; wiring.operations = undefined; wiring.topologies.clear(); wiring.sideListeners.clear(); wiring.swarmListeners.clear(); wiring.swarmSnapshot = undefined
   wiring.keyActions = []; wiring.locale = 'en'; wiring.localeChanged = undefined; wiring.policyChanged = undefined
   wiring.execute.mockResolvedValue({ exit: false })
   wiring.controller.updateQueue.mockResolvedValue(false)
@@ -829,5 +845,56 @@ describe('standalone Remote runtime wiring', () => {
       if (previousEnv === undefined) delete process.env.MAYFLY_MOUSE
       else process.env.MAYFLY_MOUSE = previousEnv
     }
+  })
+
+  it('wires Swarm member identity, workspace title, counterpart toggle names, and swarm subscription refresh through unload', async () => {
+    await start()
+    wiring.swarmSnapshot = {
+      enabled: true,
+      rootSessionId: String(ref.sessionId),
+      title: 'Auth refactor',
+      backend: 'local',
+      headSeq: 2,
+      members: [
+        { sessionId: String(ref.sessionId), name: 'coordinator', role: 'coordinator', model: null, state: 'working', workspace: 'inherit', branch: null, cwd: '/local', addedBy: null, lastPostSeq: 1 },
+        { sessionId: String(child.sessionId), name: 'auth-impl', role: 'worker', model: null, state: 'working', workspace: 'share', branch: 'swarm/auth-1', cwd: '/tmp/wt', addedBy: 'coordinator', lastPostSeq: 2 },
+      ],
+      messages: [],
+      current: { name: 'coordinator', role: 'coordinator', workspace: 'inherit', branch: null, cwd: '/local', addedBy: null },
+    }
+    wiring.navigation = { counterpart: 'subagent', counterpartSessionId: String(child.sessionId), close: 'subagent' }
+    const coordState = wiring.editorState!()
+    expect(coordState.identity).toEqual({ label: '@coordinator' })
+    expect(coordState.title).toBe('Auth refactor')
+    expect(coordState.toggle).toContain('auth-impl')
+
+    wiring.side = { ref: child, binding, facts: { kind: 'subagent', access: 'interactive', label: 'raw-child' } }
+    wiring.navigation = { counterpart: 'primary', close: 'subagent' }
+    wiring.swarmSnapshot = {
+      ...wiring.swarmSnapshot,
+      current: { name: 'auth-impl', role: 'worker', workspace: 'share', branch: 'swarm/auth-1', cwd: '/tmp/wt', addedBy: 'coordinator' },
+    }
+    const workerState = wiring.editorState!()
+    expect(workerState.identity).toEqual({ label: '@auth-impl', role: 'worker' })
+    expect(workerState.title).toBe('wt:auth-1')
+    expect(workerState.view).toMatchObject({ kind: 'subagent', label: 'auth-impl' })
+    expect(workerState.toggle).toContain('coordinator')
+
+    wiring.swarmSnapshot = {
+      ...wiring.swarmSnapshot,
+      current: { name: 'helper-1', role: 'worker', workspace: 'inherit', branch: null, cwd: '/local', addedBy: 'auth-impl' },
+    }
+    expect(wiring.editorState!().identity).toEqual({ label: '@helper-1', role: 'helper' })
+
+    wiring.refreshEditor.mockClear()
+    const swarmListener = [...wiring.swarmListeners][0]!
+    swarmListener()
+    expect(wiring.refreshEditor).toHaveBeenCalledOnce()
+
+    wiring.actions!.exit()
+    await running
+    expect(wiring.swarmListeners.size).toBe(0)
+    swarmListener()
+    expect(wiring.refreshEditor).toHaveBeenCalledOnce()
   })
 })

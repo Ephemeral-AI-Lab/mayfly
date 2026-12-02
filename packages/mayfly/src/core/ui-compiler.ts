@@ -207,6 +207,8 @@ interface MayflyUiSurfaceCompilerOptions extends MayflyUiCompilerOptions {
   readonly surfaceRuntime: MayflyUiSurfaceRuntime
   readonly title?: string
   readonly escapeHint?: 'close' | 'leave'
+  /** This surface lives in the bottom views lane, reserving `←`/`→` on flat body-expandable rows for switching views. */
+  readonly viewsLane?: boolean
 }
 
 /** Passive dependencies and bounded height for one compact status tree. */
@@ -326,6 +328,8 @@ interface RuntimeCompilerOptions extends MayflyUiCompilerOptions {
   readonly reuse: MayflyCompileCache
   /** Per-compilation pointer hit-testing metadata registry. */
   readonly pointer: UiPointerRegistry
+  /** True when the surface renders inside the bottom views lane. */
+  readonly viewsLane?: boolean
 }
 
 interface ControlBase {
@@ -1237,7 +1241,7 @@ function grammarStateFor(state: FocusState, options: RuntimeCompilerOptions, con
         // The ladder: a strip uses `←` while an enabled option is before the current one, a branch while it is open.
         const stuckLeft = adjustable
           ? choice !== undefined && !canStepLeft(segment.options.filter(option => option.disabled !== true).map(option => option.id), choiceSegment(choice, item.id))
-          : (list.tree === true || expandable) && choice?.expandedIds.includes(item.id) !== true
+          : (list.tree === true || (expandable && options.viewsLane !== true)) && choice?.expandedIds.includes(item.id) !== true
         return {
           kind: 'row', role: list.role, multiple: active.role === 'list-multiple', tree: list.tree === true,
           ...(adjustable ? { segment: (segment.label ?? 'segment').toLowerCase() } : {}),
@@ -1292,6 +1296,7 @@ function grammarStateFor(state: FocusState, options: RuntimeCompilerOptions, con
     ],
     tabs: groups.some(group => group.kind === 'tabs'),
     ...tabsLabel,
+    ...(options.viewsLane === true ? { viewsLane: true } : {}),
     ...(tabsHint?.kind === 'event' && tabsHint.tabs?.wizard === true ? { wizard: true } : {}),
     ...(railBack ? { railBack: true } : {}),
     ...(active !== undefined && controls.findIndex(candidate => candidate.group === active.group) === controls.indexOf(active) ? { groupStart: true } : {}),
@@ -3252,7 +3257,7 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
       case 'field-action':
       case 'tab': return true
       case 'action': return control.decision || grammar.siblings > 1
-      case 'row': return control.input !== undefined || control.segment !== undefined || control.tree || control.expandable === true || grammar.wizard === true
+      case 'row': return control.input !== undefined || control.segment !== undefined || control.tree || (control.expandable === true && grammar.viewsLane !== true) || grammar.wizard === true
       default: return false
     }
   }
@@ -3637,6 +3642,11 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
 
   /** The key being handled found nothing to do: an arrow with no control in its direction. */
   private inputIdle = false
+  /** Whether the most recent `handleInput` hit a navigation/scroll boundary or swallowed key without moving. */
+  private boundaryIdle = false
+
+  /** Whether the most recent `handleInput` hit a navigation boundary without changing state. */
+  get lastInputIdle(): boolean { return this.boundaryIdle }
 
   /**
    * The epoch moves when the key has been handled, not before: a key that looks for a neighbor reads the rows the last
@@ -3647,16 +3657,20 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
     this.frameResult = undefined
     if (!this.surfaceRuntime.current(this.generation)) return
     this.inputIdle = false
+    this.boundaryIdle = false
     try {
       this.viewport = safeViewport(this.options.getViewport)
       if (this.state.expandedKey !== undefined && !this.state.scrollViews.has(this.state.expandedKey)) this.state.expandedKey = undefined
       const controls = reconcile(this.state)
       const active = controls[this.state.lastIndex]
       const runtimeOptions = this.runtimeOptions
-      const grammar = keyGrammar(grammarStateFor(this.state, runtimeOptions, controls, active, this.mode, this.escapeLabel))
+      const grammarState = grammarStateFor(this.state, runtimeOptions, controls, active, this.mode, this.escapeLabel)
+      const grammar = keyGrammar(grammarState)
       // The grammar always ends in its catch-all, including a surface without controls.
       const binding = grammar.find(candidate => matchesBinding(candidate.match, data, this.options.keymap))!
       this.apply(binding.intent, data, controls, active)
+      if (this.inputIdle) this.boundaryIdle = true
+      if (this.state.expandedKey !== undefined || grammarState.list?.searching === true) this.boundaryIdle = false
     } catch (error) {
       this.fault(error)
     } finally {
@@ -3890,13 +3904,15 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
     const listAddress = listNode === undefined ? undefined : { pagePath: this.surfaceRuntime.pagePath(listNode), controlId: listNode.id }
     switch (intent.kind) {
       case 'editor': this.editor?.handleInput?.(data); return
-      case 'swallow': return
+      case 'swallow': this.boundaryIdle = true; return
       case 'collapse': this.state.expandedKey = undefined; return
       case 'expand': this.state.expandedKey = active!.key; return
       case 'scroll': {
         // Registration creates the scroll descriptor and its view atomically.
         const scroll = this.state.scrollViews.get(this.state.expandedKey ?? active!.key)!
+        const before = scroll.scrollTop
         scrollBy(scroll, intent.movement)
+        if ((intent.movement === 'up' || intent.movement === 'down') && scroll.scrollTop === before) this.boundaryIdle = true
         return
       }
       case 'escape': this.escape(intent.step, active); return

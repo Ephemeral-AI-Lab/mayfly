@@ -35,10 +35,6 @@ export interface RemoteNotificationPresentation {
   readonly toggle?: string | undefined
 }
 
-const HINTS = [
-  'Ctrl+X conversation · ↓ views', 'Enter steer · Tab queue · Esc interrupt',
-  'Ctrl+C clear · Ctrl+G editor', 'Shift+Tab plan · Ctrl+N model · ? help',
-] as const
 const RANK: Readonly<Record<MayflyFeedbackRecord['severity'], number>> = { info: 0, success: 1, warning: 2, error: 3 }
 type RemoteFocusMode = Parameters<Events['mayfly/focus-mode-changed']>[0]
 type RemoteFocusRow = Parameters<Events['mayfly/focus-row-changed']>[0]
@@ -76,10 +72,10 @@ function modeKeys(mode: RemoteFocusMode, row: RemoteFocusRow, t: MayflyTranslate
   if (mode === 'conversation' && row === 'assistant') return [
     { text: t('↑/↓ select'), priority: 1 },
     { id: 'notification.key.feedback', text: t('f feedback'), priority: 3 },
-    { text: t('[/] turn'), priority: 4 },
-    { id: 'notification.key.expand', text: t('Enter expand'), priority: 2 },
-    { id: 'notification.key.copy', text: t('c copy'), priority: 5 },
-    { id: 'notification.key.search', text: t('/ ? search'), priority: 4 },
+    { text: t('[/] turn'), priority: 5 },
+    { id: 'notification.key.expand', text: t('Enter expand'), priority: 4 },
+    { id: 'notification.key.copy', text: t('c copy'), priority: 2 },
+    { id: 'notification.key.search', text: t('/ ? search'), priority: 5 },
     { id: 'notification.key.open', text: t('Ctrl+G editor'), priority: 6 },
     { id: 'notification.key.copy-raw', text: t('Shift+C JSON'), priority: 7 },
     { id: 'notification.key.back', text: t('Esc/q back'), priority: 0 },
@@ -119,12 +115,9 @@ export class RemoteNotifications {
   private mode: RemoteFocusMode = 'prompt'
   private row: RemoteFocusRow
   private panelOpen = false
-  private running = false
-  private group = 0
   private shape = ''
   private serial = 0
   private scopeKey: string
-  private timer: ReturnType<typeof setInterval> | undefined
   private disposed = false
 
   constructor(
@@ -183,14 +176,6 @@ export class RemoteNotifications {
       this.scopeKey = scopeKey
       this.owner.clearAll()
     }
-    const running = presentation.running === true
-    if (running !== this.running) {
-      this.running = running
-      this.group = 0
-      if (this.timer !== undefined) clearInterval(this.timer)
-      this.timer = running ? setInterval(() => { this.group = (this.group + 1) % HINTS.length; this.refresh() }, 15_000) : undefined
-      this.timer?.unref()
-    }
     const facts = this.panelOpen ? undefined : this.current(presentation)
     const shape = JSON.stringify([this.panelOpen, facts])
     if (shape === this.shape) return
@@ -201,8 +186,6 @@ export class RemoteNotifications {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    if (this.timer !== undefined) clearInterval(this.timer)
-    this.timer = undefined
     for (const cleanup of this.cleanups.splice(0).reverse()) cleanup()
     this.owner.dispose()
     this.pane.dispose()
@@ -254,10 +237,16 @@ export class RemoteNotifications {
     const base = { ...notice === undefined ? {} : { notice }, ...this.chip === undefined ? {} : { chip: this.chip } }
     if (this.mode !== 'prompt') {
       const keys = modeKeys(this.mode, this.row, this.t)
-      return { ...base, ...keys === undefined ? {} : { keys } }
+      const modeChip = this.mode === 'conversation' ? this.t('conversation')
+        : this.mode === 'search-select' ? this.t('search') : undefined
+      return {
+        ...base,
+        ...keys === undefined ? {} : { keys },
+        ...modeChip === undefined ? {} : { modeChip },
+      }
     }
     const recall = this.recall === undefined ? undefined : this.t('↑ history {index}/{total}', this.recall)
-    const hint = recall ?? this.promptHint ?? (facts.toggle === undefined ? this.t(HINTS[this.running && facts.quietHints !== 'off' ? this.group : 0]!) : undefined)
+    const hint = recall ?? this.promptHint
     return {
       ...base, ...facts.toggle === undefined ? {} : { toggle: facts.toggle },
       ...notice === undefined ? { ...this.wait === undefined ? {} : { wait: this.wait }, ...hint === undefined ? {} : { hint } } : {},

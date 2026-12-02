@@ -12,7 +12,7 @@ import { Remote, RemoteError, TypertRemoteService, type RemoteStream } from '@de
 import type {} from 'zod'
 import { mayflyHostCapabilities } from './capabilities.ts'
 import { btwFork } from './btw.ts'
-import type { MayflyBtwForkRequest, MayflyBtwForkValue, MayflySandboxActionRequest, MayflySandboxActionResult, MayflySandboxStatus, MayflySubagentStopRequest, MayflySubagentStopValue, MayflySubagentTreeEntry } from '../types.ts'
+import type { MayflyBtwForkRequest, MayflyBtwForkValue, MayflySandboxActionRequest, MayflySandboxActionResult, MayflySandboxStatus, MayflySubagentStopRequest, MayflySubagentStopValue, MayflySubagentTreeEntry, MayflySwarmKillRequest, MayflySwarmStatus } from '../types.ts'
 import type { MayflyAuthorizationAnswer, MayflyAuthorizationFrame, MayflyAuthorizationRequest, MayflyDefaultModelRequest, MayflyGitStatus, MayflyHostCapabilities, MayflyHostSessionRequest, MayflyMcpCatalog, MayflyMcpResourceBody, MayflyMcpResourceListRequest, MayflyMcpResourcePage, MayflyMcpResourceReadRequest, MayflyModelCatalogDetails, MayflyModelCatalogRequest, MayflyModelSelection, MayflyPermissionCatalogDetails, MayflyPermissionCatalogRequest, MayflyPresentToolsRequest, MayflyPresentToolsResponse, MayflyProviderBalance, MayflyRetractTurnRequest, MayflySettingsDocument, MayflySettingsDocumentWrite, MayflySkillCatalog, MayflyToolCatalog, MayflyWorkspace, MayflyWorkspaceChangesRequest, MayflyWorkspaceChangesSummaryResult, MayflyWorkspaceDiffRequest, MayflyWorkspaceFileDiffResult, MayflyWorkspacePathRequest, MayflyWorkflowFrame } from '../types.ts'
 import { authorize, cancelAuthorization } from './authorization.ts'
 import { deliveredFile, latestWorkspaceChanges } from './deliverables.ts'
@@ -297,6 +297,28 @@ export class MayflyHostService extends TypertRemoteService {
       })
     }
     return sandbox.performAction(request.sessionId, request, lifetime)
+  }
+
+  /** Read a Session's Swarm roster and shared message board passively without activating an Agent. */
+  @Remote({ resources: { session: request => request.sessionId } })
+  async swarmStatus(request: MayflyHostSessionRequest, signal: AbortSignal): Promise<MayflySwarmStatus | null> {
+    this.signal(signal).throwIfAborted()
+    const sandbox = this.ctx.get('mayflySandbox')
+    return sandbox === undefined ? null : sandbox.getSwarmStatus(request.sessionId)
+  }
+
+  /** Terminate one Swarm worker cleanly (activation, waiters, and isolated workspace). */
+  @Remote({ resources: { session: request => request.sessionId } })
+  async swarmKill(request: MayflySwarmKillRequest, signal: AbortSignal): Promise<MayflySwarmStatus | null> {
+    const lifetime = this.signal(signal)
+    lifetime.throwIfAborted()
+    const sandbox = this.ctx.get('mayflySandbox')
+    if (sandbox === undefined) {
+      throw new RemoteError('mayflyHost/sandbox-unavailable', 'Swarm service is not active on this Host', {
+        sessionId: request.sessionId,
+      })
+    }
+    return sandbox.killSwarmWorker(request.sessionId, request.workerName, lifetime)
   }
 }
 

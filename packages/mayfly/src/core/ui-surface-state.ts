@@ -11,6 +11,7 @@ export interface UiControlBinding {
 
 export interface UiScrollControl {
   readonly viewportHeight: number
+  readonly scrollTop: number
   scrollBy(amount: number): void
   scrollToStart(): void
   scrollToEnd(): void

@@ -65,6 +65,8 @@ export interface NotificationRowFacts {
   readonly hint?: string
   /** The keys of the mode that holds focus (the conversation's row cursor), muted at the stream's left margin, in the order they read; the row sheds them by `priority`. A notice takes what they leave. */
   readonly keys?: readonly NotificationKeyPart[]
+  /** Translated focus mode chip (`conversation`, `search`) anchored at the left of `keys`. */
+  readonly modeChip?: string
   /** The keys that go back and forth between conversations (`F7 btw · F8 close`): they take the right of the row, before the notice, the wait, or the hint. */
   readonly toggle?: string
 }
@@ -125,15 +127,19 @@ function rightOf(facts: NotificationRowFacts | undefined): MayflyUiNode | undefi
  * admitted by its priority (the lowest numbers survive a narrow row), after the notice's glyph and tail, so a notice that is
  * wider than what the keys leave shows its front cut with `…` or gives it up, never the keys' `Esc`.
  */
-function keysRow(keys: readonly NotificationKeyPart[], notice: NotificationFacts | undefined, chip?: string): MayflyUiNode {
+function keysRow(keys: readonly NotificationKeyPart[], notice: NotificationFacts | undefined, chip?: string, modeChip?: string): MayflyUiNode {
   const order = keys.map((part, index) => ({ part, index })).toSorted((left, right) => left.part.priority - right.part.priority || left.index - right.index).map(entry => entry.index)
   return ui.stack.row([
+    ...modeChip === undefined || modeChip === '' ? [] : [ui.child(
+      ui.richText([{ text: ` ${modeChip} `, tone: 'primary', styles: ['strong', 'inverse'] }]),
+      { band: 'left', priority: 0, overflow: 'hide' },
+    )],
     ...keys.map((part, index) => ui.child(
       ui.richText([{ text: index === 0 ? part.text : `· ${part.text}`, tone: 'muted' }]),
-      { ...part.id === undefined ? {} : { id: part.id }, band: 'left', priority: order.indexOf(index) * 10, overflow: 'hide' },
+      { ...part.id === undefined ? {} : { id: part.id }, band: 'left', priority: (order.indexOf(index) + 1) * 10, overflow: 'hide' },
     )),
     // The notice's glyph, tail, and count come after the three keys that matter most; its front gives way to every key.
-    ...notice === undefined ? [] : noticeChildren(notice, 25, 1000),
+    ...notice === undefined ? [] : noticeChildren(notice, 35, 1000),
     // While scrolled up in conversation/search-select mode, keep the clickable tail chip anchored at the right beside mode keys.
     ...chip === undefined ? [] : [ui.child(
       ui.richText([{ text: ` ${chip} `, styles: ['inverse'] }]),
@@ -160,7 +166,7 @@ export function NotificationLine(facts: NotificationRowFacts | undefined): Mayfl
       ui.child(ui.spacer(), MARGIN),
     ])
   }
-  const body = facts?.keys === undefined ? rightOf(facts) : keysRow(facts.keys, facts.notice, facts.chip)
+  const body = facts?.keys === undefined ? rightOf(facts) : keysRow(facts.keys, facts.notice, facts.chip, facts.modeChip)
   if (body === undefined) return ui.spacer()
   return ui.stack.row([ui.child(ui.spacer(), INDENT), ui.child(body, BODY), ui.child(ui.spacer(), MARGIN)])
 }

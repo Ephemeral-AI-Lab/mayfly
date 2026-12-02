@@ -6,7 +6,7 @@
  */
 
 import type { TeamProjection, TeamTaskView } from '@deepseek-ai/dsh-agent-team/types'
-import type { ConversationAgentCall } from '@ephemeral-ai/mayfly-host/types'
+import type { ConversationAgentCall, MayflySwarmMember, MayflySwarmMemberState, MayflySwarmStatus } from '@ephemeral-ai/mayfly-host/types'
 import { ui, type MayflyInlineSpan, type MayflyListItem, type MayflyPaneSummary, type MayflyTranslate, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import type { MayflySubagentTreeEntry } from '../../hosts/host-contract.ts'
 import { TEAM_TASK_PREFIX, teamTaskBadges, teamTaskMark, teamTaskOwner } from '../../interaction/team-model.ts'
@@ -15,6 +15,7 @@ import { partialStrings } from '../../transcript/partial-json.ts'
 import { formatTokens } from '../../transcript/status-context-model.ts'
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import { remoteOutputRate } from '../status/activity.ts'
+import { formatSwarmWorkspace } from './swarm.ts'
 import { remoteItemSummary, remoteViewList } from './view-items.ts'
 
 /** The list control of the panel. */
@@ -73,9 +74,14 @@ export function agentsLive(members: readonly AgentMember[]): boolean {
   return members.some(isLive)
 }
 
-/** Whether the Agents view still has live subagents, unfinished Team tasks, or a Team load failure. */
-export function agentsActive(members: readonly AgentMember[], team?: TeamProjection | undefined): boolean {
-  return agentsLive(members)
+/** Whether the Agents view still has live subagents, active Swarm mode, unfinished Team tasks, or a Team load failure. */
+export function agentsActive(
+  members: readonly AgentMember[],
+  team?: TeamProjection | undefined,
+  swarm?: MayflySwarmStatus | undefined,
+): boolean {
+  return swarm?.enabled === true
+    || agentsLive(members)
     || team?.failure !== undefined
     || team?.tasks.some(task => task.status !== 'completed') === true
 }
@@ -98,16 +104,25 @@ function summaryMark(members: readonly AgentMember[], team: TeamProjection | und
 
 /**
  * The item in the status row: `● agents 1/3`, or `● agents` / `○ agents` / `⚠ agents` before any subagent is spawned.
+ * In Swarm Mode, counts `<working>/<active>` across the coordinator and non-killed workers.
  * @param members - the subagent members.
  * @param t - the agents translator.
  * @param team - optional saved `agentTeam` projection.
- * @returns the summary, absent with no members, tasks, or load failure.
+ * @param swarm - optional passive Swarm snapshot.
+ * @returns the summary, absent with no members, tasks, load failure, or enabled Swarm.
  */
 export function agentsSummary(
   members: readonly AgentMember[],
   t: MayflyTranslate,
   team?: TeamProjection | undefined,
+  swarm?: MayflySwarmStatus | undefined,
 ): MayflyPaneSummary | null {
+  if (swarm?.enabled === true) {
+    const active = swarm.members.filter(member => member.state !== 'killed')
+    const working = active.filter(member => member.state === 'working').length
+    const mark: MayflyInlineSpan = working > 0 ? { text: '●', tone: 'accent' } : { text: '○', tone: 'muted' }
+    return { node: remoteItemSummary(mark, t('agents'), working, active.length) }
+  }
   const hasTasks = (team?.tasks.length ?? 0) > 0
   const hasFailure = team?.failure !== undefined
   if (members.length === 0 && !hasTasks && !hasFailure) return null
@@ -210,10 +225,142 @@ function taskPriority(task: TeamTaskView): number {
   return 3
 }
 
+const SWARM_MARKS: Readonly<Record<MayflySwarmMemberState, MayflyInlineSpan>> = {
+  working: { text: '●', tone: 'accent' },
+  waiting: { text: '○', tone: 'muted' },
+  stopped: { text: '⊘', tone: 'muted' },
+  killed: { text: '✕', tone: 'muted' },
+}
+
+const SWARM_STATE_RANK: Readonly<Record<MayflySwarmMemberState, number>> = {
+  working: 0,
+  waiting: 1,
+  stopped: 2,
+  killed: 3,
+}
+
+function swarmStateLabel(state: MayflySwarmMemberState, t: MayflyTranslate): string {
+  switch (state) {
+    case 'working': return t('working')
+    case 'waiting': return t('waiting')
+    case 'stopped': return t('stopped')
+    case 'killed': return t('killed')
+  }
+}
+
+function orderSwarmMembers(members: readonly MayflySwarmMember[]): readonly { readonly member: MayflySwarmMember, readonly helper: boolean }[] {
+  const coordinator = members.filter(member => member.role === 'coordinator')
+  const workers = members.filter(member => member.role === 'worker')
+  const byRank = (left: MayflySwarmMember, right: MayflySwarmMember): number => SWARM_STATE_RANK[left.state] - SWARM_STATE_RANK[right.state]
+  const topWorkers = workers.filter(worker => worker.addedBy === null || worker.addedBy === 'coordinator').toSorted(byRank)
+  const topNames = new Set(topWorkers.map(worker => worker.name))
+  const helpersByParent = new Map<string, MayflySwarmMember[]>()
+  const orphanHelpers: MayflySwarmMember[] = []
+  for (const worker of workers) {
+    if (worker.addedBy === null || worker.addedBy === 'coordinator') continue
+    if (topNames.has(worker.addedBy)) {
+      const bucket = helpersByParent.get(worker.addedBy) ?? []
+      bucket.push(worker)
+      helpersByParent.set(worker.addedBy, bucket)
+    } else {
+      orphanHelpers.push(worker)
+    }
+  }
+  const ordered: Array<{ readonly member: MayflySwarmMember, readonly helper: boolean }> = []
+  for (const lead of coordinator) ordered.push({ member: lead, helper: false })
+  for (const worker of topWorkers) {
+    ordered.push({ member: worker, helper: false })
+    for (const helper of (helpersByParent.get(worker.name) ?? []).toSorted(byRank)) {
+      ordered.push({ member: helper, helper: true })
+    }
+  }
+  for (const helper of orphanHelpers.toSorted(byRank)) {
+    ordered.push({ member: helper, helper: true })
+  }
+  return ordered
+}
+
+function swarmActivityOf(member: MayflySwarmMember, entry: ChildEntry | undefined, t: MayflyTranslate): string {
+  if (member.state === 'working') {
+    if (entry?.currentTool !== undefined) return t('Using {tool}', { tool: entry.currentTool })
+    if (entry?.streamPhase !== undefined) return t(entry.streamPhase === 'composing' ? 'Writing…' : 'Thinking…')
+  }
+  return swarmStateLabel(member.state, t)
+}
+
+function swarmRightOf(
+  member: MayflySwarmMember,
+  coordinatorModel: string | null,
+  entry: ChildEntry | undefined,
+  now: number,
+): readonly MayflyInlineSpan[] {
+  const parts: string[] = []
+  if (entry !== undefined) {
+    const estimate = Math.floor((entry.liveChars ?? 0) / 4)
+    const out = (entry.outputTokens ?? 0) + (member.state === 'working' ? estimate : 0)
+    const rate = member.state === 'working' ? remoteOutputRate(entry.outputProgress, now) : ''
+    if (entry.inputTokens !== undefined && entry.inputTokens > 0) parts.push(`↑${formatTokens(entry.inputTokens)}`)
+    if (out > 0) parts.push(`↓${formatTokens(out)}`)
+    if (rate !== '') parts.push(rate)
+  }
+  if (parts.length === 0 && member.model !== null && (member.role === 'coordinator' || member.model !== coordinatorModel)) {
+    const shortModel = member.model.split('/').at(-1) ?? member.model
+    if (shortModel !== '') parts.push(shortModel)
+  }
+  return parts.length === 0 ? [] : [{ text: parts.join('  '), tone: 'muted' }]
+}
+
+function swarmRowOf(
+  member: MayflySwarmMember,
+  helper: boolean,
+  swarm: MayflySwarmStatus,
+  coordinatorModel: string | null,
+  entry: ChildEntry | undefined,
+  displayedSessionId: string | undefined,
+  now: number,
+  t: MayflyTranslate,
+): MayflyListItem {
+  const isCurrent = displayedSessionId !== undefined && member.sessionId === displayedSessionId
+  const activity = swarmActivityOf(member, entry, t)
+  const workspaceTag = formatSwarmWorkspace(member, swarm.backend)
+  const unavailableActions: Record<string, string> = {}
+  if (member.role === 'coordinator') {
+    unavailableActions[AGENTS_VIEW_INTERRUPT_ID] = t('Use Esc in the prompt to interrupt the coordinator')
+    unavailableActions[AGENTS_VIEW_STOP_ID] = t('The coordinator cannot be killed')
+  } else {
+    if (member.state !== 'working') {
+      unavailableActions[AGENTS_VIEW_INTERRUPT_ID] = t('Not running; there is nothing to interrupt')
+    }
+    if (member.state === 'killed') {
+      unavailableActions[AGENTS_VIEW_STOP_ID] = t('Already killed')
+    }
+  }
+  const nameSpans: MayflyInlineSpan[] = [
+    ...helper ? [{ text: '↳ ', tone: 'muted' as const }] : [],
+    { text: member.name, ...(isCurrent ? { tone: 'primary' as const } : member.state === 'killed' ? { tone: 'muted' as const } : {}) },
+    ...member.role === 'coordinator' ? [{ text: ' [lead]', tone: 'muted' as const }] : [],
+    ...isCurrent ? [{ text: ' ✓', tone: 'primary' as const }] : [],
+  ]
+  return {
+    id: member.sessionId,
+    label: member.name,
+    labelSpans: [SWARM_MARKS[member.state], { text: ' ' }],
+    cells: [
+      { spans: nameSpans, max: 32 },
+      { spans: [{ text: activity, tone: member.state === 'working' ? 'default' : 'muted' }], shed: 1 },
+      { spans: workspaceTag === undefined ? [] : [{ text: workspaceTag, tone: 'muted' }], shed: 2 },
+    ],
+    right: swarmRightOf(member, coordinatorModel, entry, now),
+    ...(Object.keys(unavailableActions).length === 0 ? {} : { unavailableActions }),
+  }
+}
+
 /**
- * The unified Agents/Team panel: shared team tasks prioritized on top (`in_progress`, then `pending` ready before
- * blocked, then `completed`), followed by subagents below (live first, then finished, each in spawn order). Without
- * shared tasks, subagents render ungrouped just as before.
+ * The unified Agents/Team/Swarm panel:
+ * - When Swarm Mode is enabled, lists the coordinator (`[lead]`) and all workers (helpers indented with `↳`),
+ *   showing live activity, optional worktree/branch isolation (`shed: 2`), `✓` current marker, `Enter` switch,
+ *   `i` interrupt, and `x` kill with danger confirmation.
+ * - Otherwise, renders shared Team tasks above subagents (live first, then finished).
  * @param members - the subagent members.
  * @param tree - the last read of the native tree, for the figures.
  * @param blockedText - why the native stop would refuse a row, translated.
@@ -221,7 +368,9 @@ function taskPriority(task: TeamTaskView): number {
  * @param t - the agents translator.
  * @param team - optional saved `agentTeam` projection.
  * @param teamT - optional team translator (defaults to `t`).
- * @returns the panel, absent with no members, tasks, or load failure.
+ * @param swarm - optional passive Swarm snapshot.
+ * @param displayedSessionId - currently displayed conversation's session id, for the `✓` marker.
+ * @returns the panel, absent with no members, tasks, load failure, or enabled Swarm.
  */
 export function agentsPanel(
   members: readonly AgentMember[],
@@ -231,13 +380,56 @@ export function agentsPanel(
   t: MayflyTranslate,
   team?: TeamProjection | undefined,
   teamT: MayflyTranslate = t,
+  swarm?: MayflySwarmStatus | undefined,
+  displayedSessionId?: string | undefined,
   progressReceivedAt?: ReadonlyMap<string, number>,
 ): MayflyUiNode | null {
+  const byId = new Map(tree.flatMap(entry => entry.kind === 'child' ? [[String(entry.id), entry] as const] : []))
+  if (swarm?.enabled === true) {
+    const coordinatorModel = swarm.members.find(member => member.role === 'coordinator')?.model ?? null
+    const items = orderSwarmMembers(swarm.members).map(({ member, helper }) => swarmRowOf(
+      member,
+      helper,
+      swarm,
+      coordinatorModel,
+      byId.get(member.sessionId),
+      displayedSessionId,
+      now,
+      t,
+    ))
+    const actions = ui.actions({
+      id: 'agents-view-actions',
+      items: [
+        {
+          id: AGENTS_VIEW_INTERRUPT_ID,
+          key: 'i',
+          label: t('interrupt'),
+          hidden: true,
+          hintLabel: t('interrupt'),
+          selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID }],
+        },
+        {
+          id: AGENTS_VIEW_STOP_ID,
+          label: t('kill'),
+          hidden: true,
+          semantic: 'delete',
+          hintLabel: t('kill'),
+          selections: [{ pagePath: [], controlId: AGENTS_VIEW_LIST_ID }],
+          confirm: {
+            title: t('Kill Swarm worker?'),
+            detail: t('The worker terminates permanently and its isolated workspace is deleted. Its conversation history stays readable.'),
+            confirmLabel: t('Kill'),
+            tone: 'danger',
+          },
+        },
+      ],
+    })
+    return remoteViewList(AGENTS_VIEW_LIST_ID, items, actions)
+  }
   const tasks = team?.tasks ?? []
   const hasTasks = tasks.length > 0
   const hasFailure = team?.failure !== undefined
   if (members.length === 0 && !hasTasks && !hasFailure) return null
-  const byId = new Map(tree.flatMap(entry => entry.kind === 'child' ? [[String(entry.id), entry] as const] : []))
   const entryOf = (member: AgentMember): ChildEntry | undefined => member.childId === undefined ? undefined : byId.get(member.childId)
   const orderedTasks = [...tasks].sort((left, right) => taskPriority(left) - taskPriority(right))
   const ordered = [...members.filter(isLive), ...members.filter(member => !isLive(member))]

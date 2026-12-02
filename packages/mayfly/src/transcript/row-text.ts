@@ -113,6 +113,7 @@ function toolText(entry: ToolEntry): string {
       : entry.name
   const fields = partialStrings(entry.arguments).fields
   const plan = fields['plan']
+  if (entry.name === 'post_message' && fields['text'] !== undefined && fields['text'].trim() !== '') return fields['text']
   const rawOutput = entry.terminal?.output ?? entry.result?.fullText ?? entry.result?.text
   if (plan !== undefined) return plan
   const diff = changeText(entry)

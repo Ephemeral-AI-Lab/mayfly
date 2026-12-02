@@ -33,13 +33,18 @@ export interface MayflyJobHistoryEntry {
   readonly output: { readonly total: 0, readonly earliest: 0 }
 }
 
-/** Whole immutable history snapshot; wire identities are serialized native brands. */
-export type MayflyJobHistory = readonly MayflyJobHistoryEntry[]
+/** Whole immutable background-job projection snapshot; wire identities are serialized native brands. */
+export interface MayflyJobsProjection {
+  /** Durable settled background jobs (unpromoted foreground shell calls excluded). */
+  readonly history: readonly MayflyJobHistoryEntry[]
+  /** Job ids currently or recently attached to an unpromoted foreground shell call (`bash`/`pwsh`). */
+  readonly foregroundIds: readonly string[]
+}
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
-    /** Durable history only: unfinished registrations never become invented live jobs. */
-    mayflyJobs: SessionProjectionSummaryExcluded<MayflyJobHistory>
+    /** Durable background-job history plus foreground shell exclusions; never invents live jobs. */
+    mayflyJobs: SessionProjectionSummaryExcluded<MayflyJobsProjection>
   }
 }
 
@@ -121,6 +126,7 @@ export type MayflyHostErrorCode =
   | 'mayflyHost/sandbox-unavailable'
   | 'mayflyHost/sandbox-confirm-required'
   | 'mayflyHost/sandbox-action-failed'
+  | 'mayflyHost/swarm-action-failed'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertResourceMap {
@@ -165,6 +171,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'mayflyHost/sandbox-confirm-required': MayflyHostSessionRequest
     /** A cloud sandbox lifecycle or transfer action failed with a client-safe message. */
     'mayflyHost/sandbox-action-failed': MayflyHostSessionRequest & { readonly action: MayflySandboxActionKind }
+    /** A Swarm worker management action failed with a client-safe message. */
+    'mayflyHost/swarm-action-failed': MayflySwarmKillRequest
   }
 }
 
@@ -680,4 +688,63 @@ export interface MayflySandboxActionResult {
   readonly deletedFiles?: readonly string[] | undefined
   readonly importedFiles?: number | undefined
   readonly skippedFiles?: readonly string[] | undefined
+}
+
+/** Execution backend for a Swarm session (`cloud` for `mayfly-cloud`, `local` for Host presets). */
+export type MayflySwarmBackendKind = 'cloud' | 'local'
+
+/** Workspace isolation mode for a Swarm member. */
+export type MayflySwarmWorkspaceMode = 'share' | 'branch' | 'inherit'
+
+/** Lifecycle state of a Swarm member on the shared message board. */
+export type MayflySwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed'
+
+/** Client-safe message posted on the Swarm shared message board. */
+export interface MayflySwarmBoardMessage {
+  readonly seq: number
+  readonly author: string
+  readonly text: string
+  readonly mentions: readonly string[]
+  readonly createdAt: number
+}
+
+/** Client-safe roster entry for one Swarm member, including its native Session identity. */
+export interface MayflySwarmMember {
+  readonly sessionId: string
+  readonly name: string
+  readonly role: 'coordinator' | 'worker'
+  readonly model: string | null
+  readonly state: MayflySwarmMemberState
+  readonly workspace: MayflySwarmWorkspaceMode
+  readonly branch: string | null
+  readonly cwd: string | null
+  readonly addedBy: string | null
+  readonly lastPostSeq: number | null
+}
+
+/** Resolved Swarm identity for the queried Session itself. */
+export interface MayflySwarmMemberIdentity {
+  readonly name: string
+  readonly role: 'coordinator' | 'worker'
+  readonly workspace: MayflySwarmWorkspaceMode
+  readonly branch: string | null
+  readonly cwd: string | null
+  readonly addedBy: string | null
+}
+
+/** Passive, client-safe snapshot of a Session's Swarm state, anchored to its root Session. */
+export interface MayflySwarmStatus {
+  readonly enabled: boolean
+  readonly rootSessionId: string
+  readonly title: string | null
+  readonly backend: MayflySwarmBackendKind
+  readonly headSeq: number
+  readonly members: readonly MayflySwarmMember[]
+  readonly messages: readonly MayflySwarmBoardMessage[]
+  readonly current?: MayflySwarmMemberIdentity | undefined
+}
+
+/** Session-scoped request to terminate one Swarm worker cleanly. */
+export interface MayflySwarmKillRequest extends MayflyHostSessionRequest {
+  readonly workerName: string
 }

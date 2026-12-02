@@ -132,11 +132,17 @@ describe('NotificationLine', () => {
     expect(spansOf(NotificationLine({ hint: 'hint' }))).toEqual([{ text: 'hint', tone: 'muted' }])
   })
 
-  it('draws the keys of a focus mode at the left, with a notice keeping the right', () => {
+  it('draws the keys of a focus mode at the left with an optional inverse mode chip, and a notice keeping the right', () => {
     const keys = [{ text: 'Enter expand', priority: 1 }, { text: 'c copy', priority: 2 }]
     const [line] = render({ keys, notice: notice('info', 'Resumed') }, 80)
     expect(line!.startsWith('  Enter expand · c copy')).toBe(true)
     expect(line!.trimEnd().endsWith('Resumed')).toBe(true)
+    const [withChip] = render({ keys, modeChip: 'conversation', notice: notice('info', 'Resumed') }, 80)
+    expect(withChip!.startsWith('   conversation  Enter expand · c copy')).toBe(true)
+    expect(withChip!.trimEnd().endsWith('Resumed')).toBe(true)
+    expect(spansOf(NotificationLine({ keys, modeChip: 'conversation' }))[0]).toEqual({
+      text: ' conversation ', tone: 'primary', styles: ['strong', 'inverse'],
+    })
   })
 
   it('admits keys of equal rank in the order they read, so the earlier one stays', () => {
@@ -173,7 +179,7 @@ describe('NotificationLine', () => {
         expectLinesFit(`NotificationLine notice/${name}`, render({ notice: notice('warning', text, 3) }, width), width)
         expectLinesFit(`NotificationLine chip/${name}`, render({ chip: text, notice: notice('error', text) }, width), width)
         expectLinesFit(`NotificationLine hint/${name}`, render({ hint: text }, width), width)
-        expectLinesFit(`NotificationLine keys/${name}`, render({ keys: [{ text, priority: 0 }, { text: 'x', priority: 1 }], notice: notice('success', text) }, width), width)
+        expectLinesFit(`NotificationLine keys/${name}`, render({ keys: [{ text, priority: 0 }, { text: 'x', priority: 1 }], modeChip: text, notice: notice('success', text) }, width), width)
         expectLinesFit(`NotificationLine keys+chip/${name}`, render({ keys: [{ text, priority: 0 }, { text: 'x', priority: 1 }], chip: text, notice: notice('info', text) }, width), width)
       }
     }

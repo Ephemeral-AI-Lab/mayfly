@@ -116,6 +116,8 @@ export interface GrammarState {
   readonly reset?: 'inherit' | 'reset'
   /** The focused control belongs to a form that has something to save: `ui.save` submits it from any of its fields. */
   readonly save?: boolean
+  /** This surface lives in the bottom views lane: flat body-expandable rows keep Enter/Space and leave `←`/`→` for switching views. */
+  readonly viewsLane?: boolean
 }
 
 export type GrammarIntent =
@@ -397,7 +399,7 @@ function rowMovement(bindings: GrammarBinding[], state: GrammarState, control: E
       push(bindings, action(ACTION_RESET_FIELD), { kind: 'unpin' }, { id: 'reset', label: 'use default', priority: PRIORITY.accelerator, actions: [ACTION_RESET_FIELD] })
       if (state.list?.searching !== true && control.input === undefined) push(bindings, { kind: 'backspace' }, { kind: 'unpin' })
     }
-  } else if (control.tree || control.expandable === true) {
+  } else if (control.tree || (control.expandable === true && state.viewsLane !== true)) {
     const branch = control.multiple || control.expandable === true ? { id: 'branch', label: 'branch', priority: PRIORITY.adjust, actions: [ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT] } : undefined
     if (!stuck) push(bindings, action(ACTION_SEGMENT_LEFT), { kind: 'branch', expand: false }, branch)
     push(bindings, action(ACTION_SEGMENT_RIGHT), { kind: 'branch', expand: true }, stuck ? branch : undefined)

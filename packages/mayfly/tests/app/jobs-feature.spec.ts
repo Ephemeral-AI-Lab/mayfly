@@ -41,7 +41,7 @@ async function fixture(selected = true) {
     options.signal?.addEventListener('abort', handle.close, { once: true })
     panels.push(handle); return handle
   })
-  const history = projection<readonly JobView[] | undefined>(undefined)
+  const history = projection<{ readonly history: readonly JobView[], readonly foregroundIds: readonly string[] } | undefined>(undefined)
   const listeners = new Set<() => void>()
   const states = new Set<() => void>()
   const generation = { generation: 1 }
@@ -289,7 +289,7 @@ describe('Job whole-snapshot feature ownership', () => {
     expect(f.node()).toBeNull()
     await f.run(); expect(f.panels).toEqual([])
     f.selected(true); await flush()
-    f.history.set([job({ id: 'past' as JobView['id'], status: 'completed' }), job({ label: 'durable', status: 'completed' })])
+    f.history.set({ history: [job({ id: 'past' as JobView['id'], status: 'completed' }), job({ label: 'durable', status: 'completed' })], foregroundIds: [] })
     await f.emit([job({ label: 'resident' })])
     expect(f.render(f.node()).join('\n')).toContain('resident')
     expect(f.render(f.node()).join('\n')).not.toContain('durable')
@@ -300,10 +300,30 @@ describe('Job whole-snapshot feature ownership', () => {
     expect(f.entry().summary).toBeNull()
     await f.emit([job()]); await f.emit([job({ status: 'failed' })])
     expect(JSON.stringify(f.entry().summary)).toContain('✕')
-    await f.emit([job()]); f.history.set([]); await f.emit([])
+    await f.emit([job()]); f.history.set({ history: [], foregroundIds: [] }); await f.emit([])
     expect(f.entry().summary).toBeNull()
     expect(f.node()).toBeNull()
     await f.run('wrong'); expect(panelText(f)).toContain('no background jobs')
+  })
+
+  it('hides foreground-attached shell jobs from the jobs view and browser until promoted to background', async () => {
+    const f = await fixture()
+    const fg = job({ id: 'bash-fg' as JobView['id'], kind: 'bash', label: 'git status' })
+    const bg = job({ id: 'bash-bg' as JobView['id'], kind: 'bash', label: 'pnpm dev' })
+    f.history.set({ history: [], foregroundIds: ['bash-fg'] })
+    await f.emit([fg])
+    expect(f.entry().summary).toBeNull()
+    expect(f.node()).toBeNull()
+    await f.run()
+    expect(panelText(f)).toContain('no background jobs')
+    // A real background job shows while the foreground bash command stays hidden.
+    await f.emit([fg, bg])
+    expect(f.render(f.node()).join('\n')).toContain('pnpm dev')
+    expect(f.render(f.node()).join('\n')).not.toContain('git status')
+    // Once promoted out of foregroundIds, the job appears immediately.
+    f.history.set({ history: [], foregroundIds: [] })
+    expect(f.render(f.node()).join('\n')).toContain('git status')
+    expect(f.render(f.node()).join('\n')).toContain('pnpm dev')
   })
 
   it('opens reference browser/details/output and restarts only the matching reader on reconnect', async () => {

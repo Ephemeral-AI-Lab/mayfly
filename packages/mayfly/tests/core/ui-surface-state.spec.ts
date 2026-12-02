@@ -14,6 +14,7 @@ function binding(axis: UiControlBinding['axis']): UiControlBinding {
 function scroll(): UiScrollControl {
   return {
     viewportHeight: 4,
+    scrollTop: 0,
     scrollBy: vi.fn(),
     scrollToStart: vi.fn(),
     scrollToEnd: vi.fn(),

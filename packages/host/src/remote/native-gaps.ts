@@ -49,4 +49,6 @@ export const NATIVE_GAPS: Readonly<Record<string, NativeGap>> = Object.freeze({
   readMcpResource: { scope: 'session', missing: 'mcpResources has no Remote face for reading a resource body.' },
   sandboxStatus: { scope: 'session', missing: 'No native Remote reads a Session\'s cloud sandbox lease state, storage tier, and LayerFS branch status passively.' },
   sandboxAction: { scope: 'session', missing: 'No native Remote dispatches explicit cloud sandbox lifecycle and Import/Export actions.' },
+  swarmStatus: { scope: 'session', missing: 'No native Remote reads a Session\'s Swarm roster, isolated workspaces, and shared message board passively.' },
+  swarmKill: { scope: 'session', missing: 'No native Remote terminates a Swarm worker together with its waiters and isolated worktree or LayerFS workspace.' },
 })

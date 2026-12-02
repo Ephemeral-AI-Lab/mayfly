@@ -13,8 +13,9 @@ import { taskFixture, tick, activated, good, bad } from './task-feature-fixture.
 
 const native = vi.hoisted(() => ({ browser: vi.fn() }))
 vi.mock('../../src/app/panels/browser.ts', () => ({ openRemoteBrowser: native.browser }))
-const views = vi.hoisted(() => ({ agents: vi.fn(), workflow: vi.fn() }))
+const views = vi.hoisted(() => ({ agents: vi.fn(), swarm: vi.fn(), workflow: vi.fn() }))
 vi.mock('../../src/app/operations/agents-view.ts', () => ({ mountAgentsView: views.agents }))
+vi.mock('../../src/app/operations/swarm-view.ts', () => ({ mountSwarmView: views.swarm }))
 vi.mock('../../src/app/features/workflow.ts', () => ({ mountWorkflowFeature: views.workflow }))
 const eventContext = (signal = new AbortController().signal): MayflyUiEventContext => ({ surfaceId: 'mayfly.agents', source: [], signal, revision: 1, operationId: 'action', report: vi.fn() })
 const choose = (id?: string, controlId = 'subagents'): MayflyUiActionEvent => ({ kind: 'selection-accept', controlId, selectedIds: id === undefined ? [] : [id], pagePath: [] })
@@ -24,7 +25,7 @@ const row = (id: string, extra: Partial<Extract<MayflySubagentTreeEntry, { reado
   kind: 'child', id: SessionId(id), parentId: SessionId('session'), depth: 1, activity: 'inactive', hasChildren: false, mode: 'continuable', label: id, ...extra,
 })
 const cleanups: Array<() => Promise<void>> = []
-afterEach(async () => { for (const stop of cleanups.splice(0).reverse()) await stop(); vi.restoreAllMocks(); native.browser.mockReset(); views.agents.mockReset(); views.workflow.mockReset() })
+afterEach(async () => { for (const stop of cleanups.splice(0).reverse()) await stop(); vi.restoreAllMocks(); native.browser.mockReset(); views.agents.mockReset(); views.swarm.mockReset(); views.workflow.mockReset() })
 
 async function fixture(selected = true, primary = false) {
   const f = await taskFixture(selected)
@@ -61,6 +62,7 @@ async function fixture(selected = true, primary = false) {
   })
   const released: string[] = []
   views.agents.mockReturnValue(() => { released.push('agents') })
+  views.swarm.mockReturnValue(() => { released.push('swarm') })
   views.workflow.mockReturnValue(() => { released.push('workflow') })
   const stop = mountRemoteAgentsOperations(context)
   cleanups.push(async () => { stop(); presentSlot.dispose(); await f.dispose() })
@@ -392,7 +394,7 @@ describe('the calls the views share with /agents', () => {
     expect(teamExec).toHaveBeenCalledWith('', expect.any(AbortSignal))
     expect(f.seam.blocked('not-live')).toBe('Not live; there is nothing to stop')
     f.stop()
-    expect(f.released).toEqual(['workflow', 'agents'])
+    expect(f.released).toEqual(['workflow', 'swarm', 'agents'])
   })
 
   it('refuses a diagnostic row, an unknown id and an external child, and reports a tree that cannot be read', async () => {

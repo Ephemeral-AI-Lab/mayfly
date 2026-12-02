@@ -480,4 +480,68 @@ describe('views lane through the direct pane renderer', () => {
       } finally { await f.dispose() }
     })
   })
+
+  it('keeps ←/→ switching views directly inside an expandable swarm-shaped list, expands bodies with Enter, and steps ↑ through the view strip to the editor', async () => {
+    const f = await fixture(createRuntime(), components, { translate: key => key, revision: () => 0 })
+    try {
+      f.register({
+        id: 'agents', placement: 'views', title: 'Agents', priority: 1, summary: item('Agents'),
+        render: () => ui.list({ id: 'agents-list', role: 'browse', items: [{ id: 'a1', label: 'coordinator' }, { id: 'a2', label: 'worker-1' }], maxRows: 6, autofocus: true }),
+      })
+      f.register({
+        id: 'swarm', placement: 'views', title: 'Swarm', priority: 2, summary: item('Swarm'),
+        render: () => ui.list({
+          id: 'swarm-board', role: 'browse', maxRows: 6, autofocus: true,
+          items: [
+            { id: '2', label: '#2 worker-1', body: 'Detailed body line 1\nDetailed body line 2' },
+            { id: '1', label: '#1 coordinator', body: 'Brief' },
+          ],
+        }),
+      })
+      f.register({
+        id: 'empty-swarm', placement: 'views', title: 'Empty Swarm', priority: 3, summary: item('Empty'),
+        render: () => ui.list({
+          id: 'empty-board', role: 'browse', maxRows: 6, autofocus: true,
+          items: [{ id: 'empty', label: 'No board messages yet', disabled: true }],
+        }),
+      })
+      await flush(8)
+      const lane = f.runtime.surfaces.views
+      f.root.mayflyScreen.enterViews('swarm')
+      expect(lane.focusZone).toBe('panel')
+      const swarmRows = plain(lanePanel(f.root.mayflyScreen.views, 80))
+      expect(swarmRows.at(-1)).toContain('←/→ items')
+      expect(swarmRows.at(-1)).not.toContain('←/→ branch')
+      // Enter toggles the inline body without claiming ←/→.
+      press(f, '\r')
+      expect(plain(lanePanel(f.root.mayflyScreen.views, 80)).join('\n')).toContain('Detailed body line 1')
+      press(f, '\r')
+      expect(plain(lanePanel(f.root.mayflyScreen.views, 80)).join('\n')).not.toContain('Detailed body line 1')
+      // ←/→ switch view panes directly right from inside swarm.
+      press(f, LEFT)
+      expect(lane.active).toBe('agents')
+      expect(lane.focusZone).toBe('panel')
+      press(f, RIGHT)
+      expect(lane.active).toBe('swarm')
+      expect(lane.focusZone).toBe('panel')
+      // Move down to row 1, then ↑ returns to row 0 without leaving the panel.
+      press(f, '\x1b[B')
+      press(f, '\x1b[A')
+      expect(lane.focusZone).toBe('panel')
+      // Pressing ↑ at row 0 steps up onto the view-pane options strip.
+      press(f, '\x1b[A')
+      expect(lane.isEntered).toBe(true)
+      expect(lane.focusZone).toBe('tabs')
+      press(f, RIGHT)
+      expect(lane.active).toBe('empty-swarm')
+      // Dropping into an empty disabled-only list and pressing ↑ twice leaves cleanly back to the editor.
+      press(f, '\x1b[B')
+      expect(lane.focusZone).toBe('panel')
+      press(f, '\x1b[A')
+      expect(lane.focusZone).toBe('tabs')
+      press(f, '\x1b[A')
+      expect(lane.isEntered).toBe(false)
+      expect(f.runtime.focused()).toBe(f.runtime.editor)
+    } finally { await f.dispose() }
+  })
 })

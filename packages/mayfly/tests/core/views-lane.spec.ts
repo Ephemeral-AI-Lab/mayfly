@@ -39,7 +39,7 @@ function harness(extra: Partial<ViewsLaneHost> = {}): Harness {
 
 interface Panel {
   readonly component: MayflyComponent
-  readonly target: MayflyFocusable & { readonly input: ReturnType<typeof vi.fn>, identity: MayflyFocusIdentity | undefined }
+  readonly target: MayflyFocusable & { readonly input: ReturnType<typeof vi.fn>, identity: MayflyFocusIdentity | undefined, lastInputIdle: boolean | undefined, handlePointer?: ReturnType<typeof vi.fn> }
 }
 
 function panel(rows: readonly string[]): Panel {
@@ -47,6 +47,7 @@ function panel(rows: readonly string[]): Panel {
   const target = {
     focused: false,
     identity: undefined as MayflyFocusIdentity | undefined,
+    lastInputIdle: undefined as boolean | undefined,
     input,
     render: () => [...rows],
     invalidate: vi.fn(),
@@ -425,5 +426,126 @@ describe('ViewsLane refresh before focus', () => {
     order.length = 0
     lane.leave()
     expect(order).toEqual(['b.focused=false'])
+  })
+})
+
+describe('ViewsLane two-step Up navigation between panel, view strip, and editor', () => {
+  it('steps up to the view-pane options strip when ↑ hits the panel top, switches horizontal views there, re-enters on ↓/Enter, and leaves on a second ↑', () => {
+    const { lane, calls } = harness()
+    const agents = view(lane, 'agents', { priority: 1, rows: ['agents body'] })
+    const swarm = view(lane, 'swarm', { priority: 2, rows: ['swarm body'] })
+    swarm.panel.target.identity = { controlId: 'swarm-board', horizontal: true }
+    lane.enter('swarm')
+    expect(lane.focusZone).toBe('panel')
+    expect(swarm.panel.target.focused).toBe(true)
+
+    // When the panel consumes ↑ internally (e.g. moving from row 1 to row 0), focus stays in the panel.
+    swarm.panel.target.lastInputIdle = false
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.focusZone).toBe('panel')
+    expect(swarm.panel.target.focused).toBe(true)
+
+    // At the panel top (lastInputIdle === true), ↑ moves focus up to the view-pane options strip and blurs the panel.
+    swarm.panel.target.lastInputIdle = true
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.isEntered).toBe(true)
+    expect(lane.focusZone).toBe('tabs')
+    expect(swarm.panel.target.focused).toBe(false)
+    expect(plain(lane.panel(60)).at(-1)).toContain('←/→ items')
+    expect(plain(lane.panel(60)).at(-1)).toContain('↓/Enter open')
+    expect(plain(lane.panel(60)).at(-1)).toContain('↑/Esc leave')
+
+    // On the options strip, ←/→ switch views even though swarm rows own horizontal arrows, keeping focus on the strip.
+    swarm.panel.target.input.mockClear()
+    lane.component.handleInput!('k')
+    expect(swarm.panel.target.input).not.toHaveBeenCalled()
+    lane.component.handleInput!('\x1b[D')
+    expect(lane.active).toBe('agents')
+    expect(lane.focusZone).toBe('tabs')
+    expect(agents.panel.target.focused).toBe(false)
+    lane.component.handleInput!('\x1b[C')
+    expect(lane.active).toBe('swarm')
+    expect(lane.focusZone).toBe('tabs')
+
+    // ↓ or Enter drops focus back into the active panel.
+    lane.component.handleInput!('\x1b[B')
+    expect(lane.focusZone).toBe('panel')
+    expect(swarm.panel.target.focused).toBe(true)
+
+    // Second ↑ from the options strip leaves Views and hands focus back to the editor.
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.focusZone).toBe('tabs')
+    calls.length = 0
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.isEntered).toBe(false)
+    expect(lane.focusZone).toBe('panel')
+    expect(calls).toContain('release')
+
+    // Esc and Ctrl+C also leave from the options strip, and Enter re-enters the panel.
+    lane.enter('swarm')
+    lane.component.handleInput!('\x1b[A')
+    lane.component.handleInput!('\r')
+    expect(lane.focusZone).toBe('panel')
+    lane.component.handleInput!('\x1b[A')
+    lane.component.handleInput!('\x1b')
+    expect(lane.isEntered).toBe(false)
+    lane.enter('swarm')
+    lane.component.handleInput!('\x1b[A')
+    lane.component.handleInput!('\x03')
+    expect(lane.isEntered).toBe(false)
+  })
+
+  it('blocks ↑ escape during editing or confirmation, restores panel focus on click/re-enter, and degrades strip hints cleanly at narrow widths', () => {
+    const { lane } = harness()
+    const a = view(lane, 'a', { priority: 1, rows: ['a body'] })
+    const b = view(lane, 'b', { priority: 2, rows: ['b body'] })
+    const pointer = vi.fn(() => true)
+    a.panel.target.handlePointer = pointer
+    lane.enter('a')
+    a.panel.target.identity = { controlId: 'mayfly.decision.yes' }
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.focusZone).toBe('panel')
+    a.panel.target.identity = undefined
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.focusZone).toBe('tabs')
+    expect(lane.blocksPointerLeave()).toBe(false)
+
+    // Strip hint degrades from labeled → compact keys → omitted on ultra-narrow viewports without overflowing.
+    expect(plain(lane.panel(25)).at(-1)).toContain('←/→')
+    expect(plain(lane.panel(25)).at(-1)).not.toContain('items')
+    expect(plain(lane.panel(4))).toEqual(['a bo', ''])
+
+    // Clicking inside the panel restores panel focus before dispatching the pointer event.
+    expect(lane.handlePanelPointer({ kind: 'press', button: 'left', localX: 0, localY: 0, globalX: 0, globalY: 0, isWindowActivation: false } as never, 40, 10)).toBe(true)
+    expect(lane.focusZone).toBe('panel')
+    expect(a.panel.target.focused).toBe(true)
+    expect(pointer).toHaveBeenCalledOnce()
+
+    // Clicking another summary or programmatically calling enter() while in tabs returns to panel focus.
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.focusZone).toBe('tabs')
+    expect(lane.enter('a')).toBe(true)
+    expect(lane.focusZone).toBe('panel')
+    expect(a.panel.target.focused).toBe(true)
+    lane.component.handleInput!('\x1b[A')
+    expect(lane.clickSummary('b')).toBe(true)
+    expect(lane.active).toBe('b')
+    expect(lane.focusZone).toBe('panel')
+    expect(b.panel.target.focused).toBe(true)
+
+    // Unbound navigation keys produce no strip hint row and never throw.
+    const unbound = harness({ keymap: { getKeys: () => [], matches: () => false } as never })
+    view(unbound.lane, 'only')
+    unbound.lane.enter('only')
+    unbound.lane.component.handleInput!('\x1b[A')
+    expect(unbound.lane.focusZone).toBe('panel')
+    // Single view strip omits ←/→ items.
+    const solo = harness()
+    view(solo.lane, 'only')
+    solo.lane.enter('only')
+    solo.lane.component.handleInput!('\x1b[A')
+    expect(solo.lane.focusZone).toBe('tabs')
+    expect(plain(solo.lane.panel(60)).at(-1)).not.toContain('←/→')
+    expect(plain(solo.lane.panel(60)).at(-1)).toContain('↑/Esc leave')
   })
 })

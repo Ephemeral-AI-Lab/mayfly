@@ -37,6 +37,10 @@ export function toolActivity(name: string, call?: ToolCallView, result?: ToolRes
   if (name === 'web_fetch') return 'webFetch'
   if (name === 'skill') return 'skill'
   if (isSpawnToolName(name)) return 'subagents'
+  if (name === 'swarm') return 'swarm'
+  if (name === 'post_message') return 'swarmBoard'
+  if (name === 'read_board') return 'swarmRead'
+  if (name === 'swarm_wait') return 'swarmWait'
   if (name === 'workflow') return 'workflow'
   if (name.startsWith('job_')) return 'jobs'
   if (name === 'todo_write') return 'todo'
@@ -127,6 +131,10 @@ export const PROCESS_ACTIVE_ZH: Readonly<Record<string, string>> = {
   'Searching the web': '正在搜索网页',
   'Visiting web pages': '正在访问网页',
   'Coordinating subagents': '正在协调子智能体',
+  'Coordinating swarm': '正在协调 Swarm',
+  'Posting to board': '正在发布到白板',
+  'Reading board': '正在读取白板',
+  'Waiting for board': '等待白板消息',
   'Updating the plan': '正在更新计划',
   'Running a workflow': '正在运行工作流',
   'Checking jobs': '正在查看作业',
@@ -142,6 +150,10 @@ export const PROCESS_ACTIVE_ZH: Readonly<Record<string, string>> = {
   'Preparing to search the web': '准备搜索网页',
   'Preparing to visit web pages': '准备访问网页',
   'Preparing to coordinate subagents': '准备协调子智能体',
+  'Preparing swarm action': '准备执行 Swarm 操作',
+  'Preparing board post': '准备发布白板消息',
+  'Preparing to read board': '准备读取白板',
+  'Preparing to wait for board': '准备等待白板消息',
   'Preparing to update the plan': '准备更新计划',
   'Preparing a workflow': '准备工作流',
   'Preparing questions': '准备提问',
@@ -203,6 +215,19 @@ export const PROCESS_DONE_ZH: Readonly<Record<string, string>> = {
   '{count} pages': '{count} 个网页',
   '{count} subagent': '{count} 个子智能体',
   '{count} subagents': '{count} 个子智能体',
+  '{count} swarm action': '{count} 次 Swarm 操作',
+  '{count} swarm actions': '{count} 次 Swarm 操作',
+  '{count} board post': '{count} 条白板消息',
+  '{count} board posts': '{count} 条白板消息',
+  '{count} board read': '{count} 次白板读取',
+  '{count} board reads': '{count} 次白板读取',
+  '{count} board wait': '{count} 次白板等待',
+  '{count} board waits': '{count} 次白板等待',
+  'since #{seq}': '自 #{seq} 起',
+  '{count} new': '{count} 条新消息',
+  'quiescent': '全部已待命',
+  '{count} message': '{count} 条消息',
+  '{count} messages': '{count} 条消息',
   '{count} update': '{count} 次更新',
   '{count} updates': '{count} 次更新',
   '{count} question': '{count} 个问题',

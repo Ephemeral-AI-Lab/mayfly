@@ -5,7 +5,9 @@
  */
 
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
-import type { MayflyStatusNode, MayflyStatusRegistration, MayflyTranslate, MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
+import type { MayflyTranslate, MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
+import type { EditorRuleModes } from '../../components/conversation-status.ts'
+import type {} from '../editor.ts'
 import { MODE_LIST_ID, modePanelModel, type ModePanelFacts } from '../../interaction/mode-model.ts'
 import { mountTeamLocale, readSubagentIdentity, readTeamProjection, teamModeFacts } from '../../interaction/team-model.ts'
 import type { HostClient } from '../../client/types.ts'
@@ -29,9 +31,6 @@ interface PlanProjection {
 }
 
 const zh = {
-  'plan': '计划',
-  'yolo': 'yolo',
-  'plan…': '计划…',
   'plan mode is unavailable': '计划模式不可用',
   'Plan mode on for the next session': '下一个会话将进入计划模式',
   'Plan mode off for the next session': '下一个会话将退出计划模式',
@@ -59,13 +58,12 @@ class RemotePlanController {
   private readonly t: MayflyTranslate
   private readonly teamT: MayflyTranslate
   private readonly lifecycle: RemoteFeatureLifecycle
-  private readonly status: MayflyStatusRegistration
   private readonly unregisterKey: () => void
   private plan: PlanProjection | undefined
   private yolo = false
+  private publishedModes = ''
   private permissionTicket = 0
   private readonly permissions: RemoteConfigurationHost
-  private readonly stopLocale: () => void
   private stopProjection: (() => void) | undefined
   private commandLifetime = new AbortController()
   private readonly disposeLifetime = new AbortController()
@@ -78,7 +76,6 @@ class RemotePlanController {
     this.t = memoizedLocaleTranslator(options.ctx, 'remote-plan').translate
     this.teamT = mountTeamLocale(options.ctx)
     this.lifecycle = new RemoteFeatureLifecycle(options, this.attach)
-    this.status = options.ctx.mayflyStatus.register({ id: 'mayfly.status.mode', priority: 2 }, null)
     this.unregisterKey = options.ctx.mayflyKeymap.register([{
       id: 'mayfly.interaction.cycle-mode',
       keys: ['shift+tab'],
@@ -90,7 +87,6 @@ class RemotePlanController {
       en: Object.freeze(Object.fromEntries(Object.keys(zh).map(key => [key, key]))),
       zh,
     }))
-    this.stopLocale = options.subscribeLocale(() => { if (!this.disposed) this.publish() })
     this.lifecycle.start()
   }
 
@@ -102,9 +98,11 @@ class RemotePlanController {
     this.commandLifetime.abort()
     this.stopProjection?.()
     this.stopProjection = undefined
-    this.stopLocale()
     this.unregisterKey()
-    this.status.dispose()
+    if (this.publishedModes !== '|0') {
+      this.publishedModes = '|0'
+      this.options.ctx.emit('mayfly/editor-modes-changed', {})
+    }
   }
 
   private readonly attach = (generation: number): void => {
@@ -151,9 +149,14 @@ class RemotePlanController {
     const nextPlan = this.options.hosts.current() === undefined ? this.options.startupPlan?.pending() : undefined
     const target = this.plan !== undefined ? this.plan.active !== this.plan.pending : nextPlan === true
     const pending = this.plan !== undefined ? this.plan.pending : nextPlan === true
-    const plan: MayflyStatusNode | null = target ? { kind: 'text', content: this.t(pending ? 'plan…' : 'plan'), tone: 'accent' } : null
-    const yolo: MayflyStatusNode | null = this.yolo ? { kind: 'text', content: this.t('yolo'), tone: 'warning' } : null
-    this.status.set(plan === null ? yolo : yolo === null ? plan : { kind: 'stack', direction: 'row', gap: 1, children: [{ node: plan }, { node: yolo }] })
+    const modes: EditorRuleModes = {
+      ...target ? { plan: pending ? 'plan…' : 'plan' } : {},
+      ...this.yolo ? { yolo: true } : {},
+    }
+    const signature = `${modes.plan ?? ''}|${modes.yolo === true ? '1' : '0'}`
+    if (signature === this.publishedModes) return
+    this.publishedModes = signature
+    this.options.ctx.emit('mayfly/editor-modes-changed', modes)
   }
 
   private async cycle(parent?: AbortSignal): Promise<void> {

@@ -9,9 +9,11 @@
 
 import type { RemoteFeatureCommandSource } from './features/commands.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from './features.ts'
+import type { MayflySwarmStatus } from '@ephemeral-ai/mayfly-host/types'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { HostClient, SessionRef } from '../client/types.ts'
 import { RemoteFeatureOperation, remoteValue } from './features/official.ts'
+import type { RemoteSwarmSource } from './operations/swarm-source.ts'
 import { mountRemoteAgentsOperations } from './operations/agents.ts'
 import { mountRemoteBtwOperations } from './operations/btw.ts'
 import { mountRemoteExportOperations } from './operations/export.ts'
@@ -60,6 +62,10 @@ export interface RemoteOperationsCompositionOptions {
 /** Mounted operations composition plus its lifetime. */
 export interface RemoteOperationsCompositionHandle {
   readonly commands: RemoteFeatureCommandSource
+  /** Passive Swarm snapshot for the displayed Session, if Swarm is active. */
+  swarm(): MayflySwarmStatus | undefined
+  /** Subscribe to Swarm snapshot transitions. */
+  subscribeSwarm(listener: () => void): () => void
   /** Open a listed native child through the same owned side-view slot as `/agents`. */
   openChild(client: HostClient, address: SubagentAddress, signal: AbortSignal): Promise<void>
   /** Reacquire a listed ordinary BTW fork through this same side-view lease owner. */
@@ -97,6 +103,7 @@ export function mountRemoteOperationsComposition(
     ...options.present === undefined ? {} : { present: options.present },
     ...options.closePresent === undefined ? {} : { closePresent: options.closePresent },
   })
+  let swarm: RemoteSwarmSource | undefined
   const context: RemoteOperationsContext = {
     base,
     options: {
@@ -113,6 +120,7 @@ export function mountRemoteOperationsComposition(
       ...options.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog },
     },
     presentSlot,
+    bindSwarm: source => { swarm = source },
   }
   const disposers: Array<() => void> = []
   const lifetime = new AbortController()
@@ -124,6 +132,7 @@ export function mountRemoteOperationsComposition(
     presentSlot.close()
     presentSlot.dispose()
     for (const disposer of disposers.splice(0).reverse()) disposer()
+    swarm = undefined
   }
   const beginViewRead = (client: HostClient, current: RemoteFeatureSelection, signal: AbortSignal): RemoteFeatureOperation => {
     const operation = new RemoteFeatureOperation(base, client, current, AbortSignal.any([signal, lifetime.signal]))
@@ -140,6 +149,8 @@ export function mountRemoteOperationsComposition(
   }
   return {
     commands: base.commands,
+    swarm: () => swarm?.snapshot(),
+    subscribeSwarm: listener => swarm?.subscribe(listener) ?? (() => {}),
     closeChild(ref) {
       const btw = options.btw.current()?.child
       if (btw?.host === ref.host && btw.sessionId === ref.sessionId) options.btw.close()

@@ -1736,15 +1736,18 @@ describe('cross-layer mouse integration', () => {
     expect(feedbackCue.y).toBe(convChip.y)
 
     // Hover right-side `Back to bottom · End` pill inside conversation mode keysRow -> entire inverse pill
-    // (including both leading & trailing padding spaces) lights up in bold + colors.primary!
+    // (including both leading & trailing padding spaces) lights up in bold + colors.primary alongside the left `conversation` chip!
+    const modeChip = findText(grid, ' conversation ')
+    expect(modeChip.y).toBe(convChip.y)
     mark = vt.output.length
     moveAt(vt, convChip.x + 2, convChip.y)
     await waitForRender()
     cells = await vt.activeCells()
     expect(vt.output.slice(mark)).toContain(`\x1b[1m${primaryOpen}`)
-    expect(primaryPillHoverColsOnRow(cells, convChip.y, primaryRgb)).toEqual(
-      rangeCols(convChip.x - 1, convChip.x + 'Back to bottom · End'.length + 1),
-    )
+    expect(primaryPillHoverColsOnRow(cells, convChip.y, primaryRgb)).toEqual([
+      ...rangeCols(modeChip.x, modeChip.x + ' conversation '.length),
+      ...rangeCols(convChip.x - 1, convChip.x + 'Back to bottom · End'.length + 1),
+    ])
 
     // Clicking `c copy` and `f feedback` act on Turn 1's clicked assistant answer (`msg-1`)!
     clickAt(vt, copyCue.x + 1, copyCue.y)

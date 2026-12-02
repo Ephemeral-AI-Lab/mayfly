@@ -3,6 +3,7 @@
  * @module @ephemeral-ai/mayfly/app/features/jobs
  */
 
+import type { MayflyJobsProjection } from '@ephemeral-ai/mayfly-host/types'
 import { ui, type MayflyPaneRegistration, type MayflyTranslate, type MayflyUiActionEvent, type MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import { jobListPanel, jobDetailsNode, jobOutputNode } from '../../interaction/jobs-model.ts'
@@ -34,6 +35,7 @@ class RemoteJobsController {
   private readonly offSource: () => void
   private readonly pane: MayflyPaneRegistration
   private history: readonly JobView[] = []
+  private foregroundIds: ReadonlySet<string> = new Set()
   private readonly stoppedByUser = new Set<string>()
   private readonly batch = new Set<string>()
   private batchLive = false
@@ -88,6 +90,7 @@ class RemoteJobsController {
     this.stopEvents?.()
     this.stopEvents = undefined
     this.history = []
+    this.foregroundIds = new Set()
     this.stoppedByUser.clear()
     this.batch.clear()
     this.batchLive = false
@@ -107,7 +110,9 @@ class RemoteJobsController {
       const update = (): void => {
         if (!this.lifecycle.owns(generation)) return
         // Native identity brands serialize as strings in the readonly Host DTO.
-        this.history = (history.getSnapshot() ?? []) as readonly JobView[]
+        const snapshot = history.getSnapshot() as MayflyJobsProjection | undefined
+        this.history = (snapshot?.history ?? []) as readonly JobView[]
+        this.foregroundIds = new Set(snapshot?.foregroundIds ?? [])
         this.publish()
       }
       this.stopEvents = history.subscribe(update)
@@ -125,7 +130,10 @@ class RemoteJobsController {
 
   private jobs(): readonly JobView[] {
     const merged = new Map(this.history.map(job => [String(job.id), job]))
-    for (const job of this.source.snapshot().jobs) merged.set(String(job.id), job)
+    for (const job of this.source.snapshot().jobs) {
+      if (this.foregroundIds.has(String(job.id))) continue
+      merged.set(String(job.id), job)
+    }
     return [...merged.values()]
   }
 

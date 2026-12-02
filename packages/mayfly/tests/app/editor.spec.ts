@@ -439,6 +439,32 @@ describe('mountRemoteEditor', () => {
     expect(screen.scrollContent).toHaveBeenCalledWith('up', 1)
   })
 
+  it('renders right-anchored identity on the editor top rule, left execution-mode badges when active, and retires mode listeners on unload', async () => {
+    const { ctx, screen, components } = await fixture()
+    let facts: import('../../src/app/editor.ts').RemoteEditorPresentation = {
+      title: 'wt:auth-impl',
+      identity: { label: '@auth-impl', role: 'worker' },
+    }
+    const handle = mountRemoteEditor(ctx, screen, components, colors, { submit: vi.fn(), onError: vi.fn(), cancel: vi.fn(), exit: vi.fn() }, () => facts)
+    const dock = vi.mocked(screen.mountDockSlot).mock.calls[0]![1]!
+    const initial = dock.render(80)[0]!
+    // Left edge stays clear of the prompt cursor when no execution mode is active; identity anchors right beside title.
+    expect(initial.startsWith('────')).toBe(true)
+    expect(initial).toContain('@auth-impl (worker) · wt:auth-impl')
+    ctx.emit('mayfly/editor-modes-changed', { plan: 'plan', yolo: true })
+    const withModes = dock.render(80)[0]!
+    expect(withModes).toContain('plan')
+    expect(withModes).toContain('yolo')
+    expect(withModes).toContain('@auth-impl (worker) · wt:auth-impl')
+    ctx.mayflyLocale.setPreference('zh')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(dock.render(80)[0]).toContain('计划')
+    handle.dispose()
+    const renders = vi.mocked(screen.requestRender).mock.calls.length
+    ctx.emit('mayfly/editor-modes-changed', {})
+    expect(screen.requestRender).toHaveBeenCalledTimes(renders)
+  })
+
   it('retires captured callbacks and pending submission failures before a replacement mount', async () => {
     const { ctx, editor, slot, screen, components } = await fixture()
     let reject!: (error: Error) => void

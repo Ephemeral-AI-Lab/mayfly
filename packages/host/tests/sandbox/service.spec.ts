@@ -4470,8 +4470,22 @@ describe('MayflySandboxService', () => {
     const unbindCheckerId = String((extraInheritKeep['added'] as Array<Record<string, unknown>>)[0]!['sessionId'])
     await new Promise(resolve => { setTimeout(resolve, 10) })
 
+    // Passive Swarm snapshot and guarded worker kill through MayflySandboxService
+    const cloudSnap = service.getSwarmStatus(coderId)
+    expect(cloudSnap).toMatchObject({
+      enabled: true,
+      rootSessionId: 'sess-swarm',
+      title: 'Cloud Swarm',
+      backend: 'cloud',
+      current: { name: 'coder', role: 'worker', workspace: 'share' },
+    })
+    await expect(service.killSwarmWorker('sess-swarm', 'missing-worker', sig)).rejects.toMatchObject({
+      code: 'mayflyHost/swarm-action-failed',
+    })
+    const afterServiceKill = await service.killSwarmWorker('sess-swarm', 'cold-checker', sig)
+    expect(afterServiceKill?.members.find(m => m.name === 'cold-checker')?.state).toBe('killed')
+
     // Kill both running inherit and running share workers directly while sandbox is running
-    await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'cold-checker' }, sig)
     await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'live-kill-coder' }, sig)
     await swarmCoord.executeSwarm(rootAgent, { action: 'kill', name: 'checker' }, sig)
 
@@ -4497,6 +4511,10 @@ describe('MayflySandboxService', () => {
     expect(service.isSessionBound(unbindCheckerId)).toBe(false)
 
     await service.dispose()
+    expect(service.getSwarmStatus('sess-swarm')).toBeNull()
+    await expect(service.killSwarmWorker('sess-swarm', 'coder', sig)).rejects.toMatchObject({
+      code: 'mayflyHost/sandbox-unavailable',
+    })
     await ctx.fiber.dispose()
   })
 
@@ -4622,6 +4640,10 @@ describe('MayflySandboxService', () => {
     expect(service.getStatus('sess-std').swarmEnabled).toBeUndefined()
 
     await service.dispose()
+    expect(service.getSwarmStatus('sess-swarm')).toBeNull()
+    await expect(service.killSwarmWorker('sess-swarm', 'coder', sig)).rejects.toMatchObject({
+      code: 'mayflyHost/sandbox-unavailable',
+    })
     await ctx.fiber.dispose()
   })
 })

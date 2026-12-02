@@ -118,9 +118,9 @@ describe('Remote notification row', () => {
     activity.dispose()
   })
 
-  it('keeps the exact reference idle hint, scopes notices to the displayed Session, and hides behind panels', async () => {
+  it('stays quietly blank while idle, scopes notices to the displayed Session, and hides behind panels', async () => {
     const test = await fixture()
-    expect(test.node()).toContain('Ctrl+X conversation · ↓ views')
+    expect(test.node()).toBe('{"kind":"spacer"}')
     const other = test.ctx.mayflyUiInteraction.createNotificationOwner('other')
     other.report('notice', { kind: 'session', sessionId: 'two' }, { severity: 'error', message: 'another session' })
     const visible = test.ctx.mayflyUiInteraction.createNotificationOwner('visible')
@@ -140,17 +140,14 @@ describe('Remote notification row', () => {
     other.dispose()
   })
 
-  it('rotates running hints, respects quiet hints, and stops all clock and event work after disposal', async () => {
+  it('creates no rotating hint timer while running and stops all event work after disposal', async () => {
     const test = await fixture()
     vi.useFakeTimers()
     test.present({ running: true })
-    vi.advanceTimersByTime(15_000)
-    expect(test.node()).toContain('Enter steer · Tab queue · Esc interrupt')
-    test.present({ running: true, quietHints: 'off' })
-    expect(test.node()).toContain('Ctrl+X conversation · ↓ views')
-    test.present({ running: false })
     expect(vi.getTimerCount()).toBe(0)
-    test.present({ running: true })
+    expect(test.node()).toBe('{"kind":"spacer"}')
+    test.present({ running: true, quietHints: 'off' })
+    expect(test.node()).toBe('{"kind":"spacer"}')
     test.notifications.dispose()
     test.notifications.dispose()
     expect(vi.getTimerCount()).toBe(0)
@@ -161,7 +158,7 @@ describe('Remote notification row', () => {
     expect(test.ctx.mayflyUiInteraction.notificationSnapshot()).toEqual([])
   })
 
-  it('follows prompt history, token, wait, tail, side toggle, locale, and conversation cursor modes', async () => {
+  it('follows prompt history, token, wait, tail, side toggle, locale, and conversation/search focus chips', async () => {
     const test = await fixture()
     test.ctx.emit('mayfly/prompt-hint-changed', 'Ctrl+G opens · Backspace removes')
     expect(test.node()).toContain('Ctrl+G opens')
@@ -176,9 +173,9 @@ describe('Remote notification row', () => {
     test.ctx.emit('mayfly/prompt-hint-changed', undefined)
     test.present({ toggle: 'Ctrl+P btw · Ctrl+L close' })
     expect(test.node()).toContain('Ctrl+P btw · Ctrl+L close')
-    expect(test.node()).not.toContain('Ctrl+X conversation')
     test.ctx.emit('mayfly/content-tail-changed', undefined)
     test.ctx.emit('mayfly/focus-mode-changed', 'conversation')
+    expect(test.node()).toContain(' conversation ')
     expect(test.node()).toContain('Esc/q back')
     test.ctx.emit('mayfly/focus-row-changed', 'queued')
     expect(test.node()).toContain('s send now')
@@ -188,10 +185,14 @@ describe('Remote notification row', () => {
     test.ctx.emit('mayfly/focus-row-changed', 'assistant')
     expect(test.node()).toContain('f feedback')
     test.ctx.emit('mayfly/focus-mode-changed', 'search-select')
+    expect(test.node()).toContain(' search ')
     expect(test.node()).toContain('Esc end search')
+    test.ctx.mayflyLocale.setPreference('zh')
+    await vi.waitFor(() => { expect(test.node()).toContain(' 搜索 ') })
+    test.ctx.emit('mayfly/focus-mode-changed', 'conversation')
+    expect(test.node()).toContain(' 对话 ')
     test.ctx.emit('mayfly/focus-mode-changed', 'prompt')
     test.present({})
-    test.ctx.mayflyLocale.setPreference('zh')
-    await vi.waitFor(() => { expect(test.node()).toContain('Ctrl+X 对话流 · ↓ 状态视图') })
+    expect(test.node()).toBe('{"kind":"spacer"}')
   })
 })

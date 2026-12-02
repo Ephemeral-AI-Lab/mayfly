@@ -27,6 +27,7 @@ import { cleanWebFetchText } from './row-text.ts'
 import { formatTokens } from './status-context-model.ts'
 import { kindOf, unitPhrase } from './tool-kinds.ts'
 import { isMcpResourceTool, mcpArguments, mcpNameOf, mcpResultRows, prettyJson, stripMcpResourcePrefix } from './tool-calls-mcp.ts'
+import { swarmToolPresentation } from './tool-calls-swarm.ts'
 
 /** Rows a verbose block's body shows. */
 export const VERBOSE_BODY_ROWS = 6
@@ -1674,6 +1675,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const mcp = entry.activity === 'mcp'
     ? { ...mcpNameOf(entry.name, mcpServerArg), ...mcpArguments(entry.arguments, isMcpResource ? MCP_RESOURCE_OMIT_SERVER : undefined) }
     : undefined
+  const swarm = swarmToolPresentation(entry.activity, entry.arguments, entry.result?.text, baseState === 'ok', t)
   const mcpText = mcp !== undefined && isMcpResource ? stripMcpResourcePrefix(text) : text
   const inspect = isInspectTool(entry.name)
   const images = entry.images ?? []
@@ -1747,8 +1749,9 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     : coord?.description !== undefined ? coord.description
     : usesGenericDescription ? genericTitle
     : undefined
-  // The arguments the model gave: a query, an address, a file path, an inspect target, else the salient one (not the tool's own name).
-  const target = mcp !== undefined ? mcp.target
+  // The arguments the model gave: a swarm target, a query, an address, a file path, an inspect target, else the salient one (not the tool's own name).
+  const target = swarm !== undefined ? swarm.target
+    : mcp !== undefined ? mcp.target
     : entry.activity === 'code' ? undefined
     : entry.activity === 'subagents' ? (subBadge !== '' ? ellipsize(sanitizePluginText(subBadge), TARGET_MAX_CHARS) : subDesc === undefined ? undefined : ellipsize(sanitizePluginText(subDesc), TARGET_MAX_CHARS))
     : coord !== undefined ? coord.target
@@ -1772,6 +1775,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     if (interruption !== undefined) outcome.push(interruptionText(interruption, t))
     else if (state === 'error') outcome.push(exit ?? (entry.activity === 'code' ? codeErrorSummary(text, cwd) : reason(mcp !== undefined ? mcpText : text, cwd)))
     else if (nonOkSandbox !== undefined) outcome.push(nonOkSandbox.summary)
+    else if (swarm !== undefined) outcome.push(...swarm.outcome)
     else if (background) outcome.push(t('background'))
     else if (mcp !== undefined) outcome.push(...mcpOutcome(images, mcpText, t))
     else if (images.length === 1) outcome.push(...imageFacts(images[0]!, t))
@@ -1794,7 +1798,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const plan = entry.name === 'exit_plan_mode' && (state === 'ok' || (state === 'error' && interruption === undefined))
   const revision = plan && state === 'error' ? /their feedback: ([\s\S]+)$/u.exec(entry.result?.text ?? '')?.[1] : undefined
   const sentBack = revision !== undefined && revision.trim() !== ''
-  const name = plan ? t(state === 'ok' ? 'Plan approved' : sentBack ? 'Plan sent back' : 'Plan rejected') : mcp?.tool ?? nameOf(entry.name)
+  const name = plan ? t(state === 'ok' ? 'Plan approved' : sentBack ? 'Plan sent back' : 'Plan rejected') : swarm?.name ?? mcp?.tool ?? nameOf(entry.name)
   const planText = plan ? fields['plan'] : undefined
   const planDesc = plan ? planHeading(entry, planText) : undefined
   // A question the user answered reads as what happened; Standard shows a 1-line summary and Verbose/expanded uses aligned `ui.fields`.

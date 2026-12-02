@@ -90,15 +90,19 @@ export class RemoteSideViews {
   /** Displayed kind while another conversation is open, for the reference status chip. */
   kind(): 'primary' | 'btw' | 'subagent' | undefined { return this.views.size === 0 ? undefined : this.selected()?.facts.kind ?? 'primary' }
 
-  /** F7 counterpart and the side F8 will close, using their actual kind. */
-  navigation(): { readonly counterpart: 'primary' | 'btw' | 'subagent', readonly close: 'btw' | 'subagent' } | undefined {
+  /** F7 counterpart and the side F8 will close, using their actual kind and optional counterpart session id. */
+  navigation(): { readonly counterpart: 'primary' | 'btw' | 'subagent', readonly counterpartSessionId?: string, readonly close: 'btw' | 'subagent' } | undefined {
     const counterpart = this.recent[1]
     if (counterpart === undefined) return undefined
     const other = this.views.get(counterpart)
     // Recency always contains the primary plus retained side descriptors; if
     // a counterpart exists, either the displayed or counterpart view is a side.
     const target = (this.selected() ?? other)!
-    return { counterpart: other?.facts.kind ?? 'primary', close: target.facts.kind }
+    return {
+      counterpart: other?.facts.kind ?? 'primary',
+      ...other === undefined ? {} : { counterpartSessionId: String(other.ref.sessionId) },
+      close: target.facts.kind,
+    }
   }
 
   /** F8 closes the displayed side, or the F7 counterpart while the primary is displayed. */

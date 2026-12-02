@@ -68,6 +68,8 @@ Session but suppresses that resource on purpose.
 | `readMcpResource` | session | mcpResources has no Remote face for reading a resource body. |
 | `sandboxStatus` | session | No native Remote reads a Session's cloud sandbox lease state, storage tier, and LayerFS branch status passively. |
 | `sandboxAction` | session | No native Remote dispatches explicit cloud sandbox lifecycle and Import/Export actions. |
+| `swarmStatus` | session | No native Remote reads a Session's Swarm roster, isolated workspaces, and shared message board passively. |
+| `swarmKill` | session | No native Remote terminates a Swarm worker together with its waiters and isolated worktree or LayerFS workspace. |
 
 `statsHistory` requires global Host authorization before any catalog or history
 read, including requests limited to the current workspace. `statsSession`

@@ -63,6 +63,8 @@ export interface MayflyScreenSlot {
 export interface MayflyFocusable extends MayflyComponent {
   /** Whether the component currently holds focus. Managed by the screen. */
   focused: boolean
+  /** Whether the most recent `handleInput` hit a navigation boundary without changing state. */
+  readonly lastInputIdle?: boolean | undefined
   /** Capture the renderer-private semantic control currently holding focus. */
   captureFocusIdentity?(): MayflyFocusIdentity | undefined
   /** Restore a previously captured semantic control when it is still visible. */

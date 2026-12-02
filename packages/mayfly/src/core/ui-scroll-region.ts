@@ -159,6 +159,7 @@ export class ScrollRegion implements Component, UiScrollControl {
   private set away(value: number) { this.memory.away = value }
 
   get viewportHeight(): number { return this.viewport }
+  get scrollTop(): number { return this.offset }
   get scrollChild(): Component { return this.options.child }
   get contentOffset(): number { return this.offset }
   get contentWidth(): number { return this.width }

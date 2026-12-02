@@ -14,6 +14,7 @@ import { mountTeamLocale, readTeamProjection, TEAM_TASK_PREFIX } from '../../int
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import type { RemoteFeatureContext } from '../features.ts'
 import { isRemoteHostConnected, RemoteFeatureLifecycle } from '../features/lifecycle.ts'
+import type { RemoteSwarmSource } from './swarm-source.ts'
 import {
   agentMembers,
   agentsActive,
@@ -33,7 +34,7 @@ const POLL_MS = 1_000
 
 type StopBlocked = NonNullable<Extract<MayflySubagentTreeEntry, { readonly kind: 'child' }>['stopBlocked']>
 
-/** The calls the view shares with `/agents` and `/team`, and the child states it shares with the stream. */
+/** The calls the view shares with `/agents`, `/team`, and Swarm, and the child states it shares with the stream. */
 export interface AgentsViewSeam {
   /** The native tree, absent when no Session is selected. */
   tree(signal: AbortSignal): Promise<readonly MayflySubagentTreeEntry[] | undefined>
@@ -44,6 +45,8 @@ export interface AgentsViewSeam {
   blocked(reason: StopBlocked): string
   children(): SpawnedChildren | undefined
   subscribeChildren(listener: () => void): () => void
+  /** Optional shared Swarm snapshot and worker-kill seam. */
+  readonly swarm?: RemoteSwarmSource | undefined
 }
 
 class RemoteAgentsViewController {
@@ -52,6 +55,7 @@ class RemoteAgentsViewController {
   private readonly lifecycle: RemoteFeatureLifecycle
   private readonly pane: MayflyPaneRegistration
   private readonly offChildren: () => void
+  private readonly offSwarm: () => void
   private readonly offViews: () => void
   private readonly offLocale: () => void
   private offProjections: readonly (() => void)[] = []
@@ -75,6 +79,7 @@ class RemoteAgentsViewController {
     this.lifecycle = new RemoteFeatureLifecycle(options, this.attach)
     this.pane = options.ctx.mayflyPanes.register({ id: VIEW_ID, placement: 'views', priority: 11, onEvent: { action: this.act } }, null)
     this.offChildren = seam.subscribeChildren(this.publish)
+    this.offSwarm = seam.swarm?.subscribe(this.publish) ?? (() => {})
     this.offViews = options.screen.views.subscribe(this.followViews)
     this.offLocale = options.subscribeLocale(this.publish)
     this.lifecycle.start()
@@ -88,6 +93,7 @@ class RemoteAgentsViewController {
     this.reads.abort()
     this.releaseProjections()
     this.offChildren()
+    this.offSwarm()
     this.offViews()
     this.offLocale()
     this.stopPolling()
@@ -139,7 +145,9 @@ class RemoteAgentsViewController {
   }
 
   private syncPolling(): void {
-    const wanted = this.entered && agentsLive(this.members)
+    const swarm = this.seam.swarm?.snapshot()
+    const swarmWorking = swarm?.enabled === true && swarm.members.some(member => member.role === 'worker' && member.state === 'working')
+    const wanted = this.entered && (agentsLive(this.members) || swarmWorking)
     if (wanted && this.timer === undefined) {
       this.timer = setInterval(() => { void this.read() }, POLL_MS)
       this.timer.unref()
@@ -195,9 +203,11 @@ class RemoteAgentsViewController {
 
   private readonly publish = (): void => {
     if (this.disposed) return
+    const swarm = this.seam.swarm?.snapshot()
+    const displayedSessionId = this.options.hosts.current()?.ref.sessionId
     this.members = agentMembers(this.calls, this.seam.children())
-    const active = agentsActive(this.members, this.team)
-    const hasItems = this.members.length > 0 || (this.team?.tasks.length ?? 0) > 0
+    const active = agentsActive(this.members, this.team, swarm)
+    const hasItems = swarm?.enabled === true || this.members.length > 0 || (this.team?.tasks.length ?? 0) > 0
     if (active) {
       this.tracking = true
       this.lingering = false
@@ -223,8 +233,8 @@ class RemoteAgentsViewController {
     const receivedAt = this.progressSeen.size === 0
       ? undefined
       : new Map([...this.progressSeen].map(([id, value]) => [id, value.receivedAt]))
-    this.pane.setSummary(visible ? agentsSummary(this.members, this.t, this.team) : null)
-    this.pane.set(visible ? agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT, receivedAt) : null)
+    this.pane.setSummary(visible ? agentsSummary(this.members, this.t, this.team, swarm) : null)
+    this.pane.set(visible ? agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT, swarm, displayedSessionId, receivedAt) : null)
     this.syncPolling()
   }
 
@@ -259,6 +269,16 @@ class RemoteAgentsViewController {
     }
     const id = event.inputs?.selections?.find(selection => selection.controlId === AGENTS_VIEW_LIST_ID)?.selectedIds[0]
     if (id === undefined || id.startsWith(TEAM_TASK_PREFIX)) return { kind: 'completed' }
+    const swarm = this.seam.swarm?.snapshot()
+    if (swarm?.enabled === true && event.actionId === AGENTS_VIEW_STOP_ID) {
+      const member = swarm.members.find(candidate => candidate.sessionId === id)
+      if (member === undefined || member.role === 'coordinator' || member.state === 'killed') {
+        return { kind: 'completed' }
+      }
+      const reply = await this.seam.swarm!.killWorker(member.name, context.signal)
+      if (reply.kind === 'completed') void this.read()
+      return reply
+    }
     const reply = event.actionId === AGENTS_VIEW_INTERRUPT_ID
       ? await this.seam.interrupt(id, context.signal)
       : await this.seam.stop(id, context.signal)

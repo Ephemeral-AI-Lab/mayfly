@@ -105,11 +105,18 @@ describe('MayflyHostService (built artifact)', () => {
     })
     await expect(service.sandboxAction({ sessionId: 'session-1' as never, action: 'wake' }, sig))
       .rejects.toMatchObject({ code: 'mayflyHost/sandbox-unavailable' })
+    expect(await service.swarmStatus({ sessionId: 'session-1' as never }, sig)).toBeNull()
+    await expect(service.swarmKill({ sessionId: 'session-1' as never, workerName: 'w1' }, sig))
+      .rejects.toMatchObject({ code: 'mayflyHost/sandbox-unavailable' })
 
     // With mayflySandbox mounted: paused session bypasses Git probe with zero wake
     const cached = { branch: 'main', dirty: false, ahead: 0, behind: 0, diffAdded: 0, diffDeleted: 0 }
     let bypassed = true
     const cachedRef: { value: unknown } = { value: cached }
+    const swarmSnap = {
+      enabled: true, rootSessionId: 'session-1', title: 'Auth', backend: 'local' as const, headSeq: 1,
+      members: [], messages: [],
+    }
     ctx.provide('mayflySandbox', {
       shouldBypassGitProbe: () => bypassed,
       getCachedGitStatus: () => cachedRef.value,
@@ -119,6 +126,8 @@ describe('MayflyHostService (built artifact)', () => {
         enabled: true, state: 'paused', sandboxId: 'sbx-1', storageTier: 'loop-ext4',
         activeLeases: 0, currentBranch: 'main', publishedLayer: null, lastWakeMs: 400, lastPauseMs: 900, lastError: null,
       }),
+      getSwarmStatus: () => swarmSnap,
+      killSwarmWorker: async () => ({ ...swarmSnap, headSeq: 2 }),
       performAction: async (_id: string, req: { action: string }) => ({
         action: req.action,
         status: {
@@ -132,6 +141,8 @@ describe('MayflyHostService (built artifact)', () => {
     expect(await service.sandboxStatus({ sessionId: 'session-1' as never }, sig)).toMatchObject({
       enabled: true, state: 'paused', sandboxId: 'sbx-1',
     })
+    expect(await service.swarmStatus({ sessionId: 'session-1' as never }, sig)).toEqual(swarmSnap)
+    expect(await service.swarmKill({ sessionId: 'session-1' as never, workerName: 'w1' }, sig)).toEqual({ ...swarmSnap, headSeq: 2 })
     expect(await service.sandboxAction({ sessionId: 'session-1' as never, action: 'wake' }, sig)).toMatchObject({
       action: 'wake', message: 'ok',
     })
