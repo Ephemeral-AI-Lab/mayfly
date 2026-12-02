@@ -36,6 +36,8 @@ test('core E2E suite covers behavioral scenarios while keeping the 99-checkpoint
   assert.ok(SPLIT_CORE_SCENARIOS.includes('network'))
   assert.ok(!SPLIT_CORE_SCENARIOS.includes('theme-catalog'))
   assert.ok(SPLIT_SCENARIOS.questions.steps.some(step => step.text === 'native:question:wizard'))
+  const wizardRouteAt = SPLIT_SCENARIOS.questions.steps.findIndex(step => step.name === 'question-wizard-route')
+  assert.ok(SPLIT_SCENARIOS.questions.steps.slice(0, wizardRouteAt).some(step => step.step === 'until' && step.text === 'First route'))
   assert.ok(SPLIT_SCENARIOS.stats.steps.some(step => step.text === '/stats'))
   assert.equal(SPLIT_SCENARIOS.files.fixture, 'native-files')
   assert.ok(SPLIT_SCENARIOS.files.steps.some(step => step.text === 'Exact preview'))
