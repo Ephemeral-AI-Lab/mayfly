@@ -45,6 +45,8 @@ interface ConversationAssistantEntry extends ConversationEntryBase {
   readonly step: number
   readonly text: string
   readonly streaming: boolean
+  /** On a client's transient overlay only: output progress while composing. Never durable. */
+  readonly outputProgress?: OutputProgress | undefined
   /** Durable message id of the finalized `assistant/message`; absent while streaming. */
   readonly messageId?: string | undefined
 }

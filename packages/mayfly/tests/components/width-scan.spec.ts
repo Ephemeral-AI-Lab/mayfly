@@ -122,14 +122,21 @@ function streamRows(text: string): StreamRow[] {
   ]
 }
 
-/** The activity row of each phase, with the info line, the tip line, both empty, and a tail of counts. */
+/** The activity row of each phase, with structured semantic info, the tip line, both empty, and prioritized tail segments. */
 function activityFacts(text: string): ActivityFacts[] {
   const phases = ['diving', 'thinking', 'writing', 'tool', 'waiting', 'stopping'] as const
   return phases.flatMap((phase): ActivityFacts[] => [
-    { phase, label: text, tail: [text, text] },
-    { phase, label: text, labelTone: 'accent', labelStrong: true, tail: ['8s', '↑30.2k ↓1.1k', '38 tok/s'], info: text },
+    { phase, label: text, tail: [{ text, priority: 1 }, { text, priority: 2 }] },
+    {
+      phase,
+      label: text,
+      labelTone: 'accent',
+      labelStrong: true,
+      tail: [{ text: '8s', priority: 1 }, { text: '↑30.2k ↓1.1k', priority: 2 }, { text: '38 tok/s', priority: 3 }],
+      info: { head: 'Write', detail: text, detailCut: 'middle', suffix: '(+2 more)' },
+    },
     { phase, label: text, tip: text },
-    { phase, label: text, info: '' },
+    { phase, label: text, info: { head: '' } },
   ])
 }
 

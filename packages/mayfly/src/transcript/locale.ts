@@ -225,6 +225,8 @@ export const ACTIVITY_LOCALE = identityCatalog({
   '{count}h ago': '{count} 小时前',
   '{count}d ago': '{count} 天前',
   '+{count} more': '另有 {count} 项',
+  '(+{count} more)': '（另有 {count} 项）',
+  '{count} files': '{count} 个文件',
   'Preparing {count} tool calls': '准备 {count} 个工具调用',
   ...PROCESS_ACTIVE_ZH,
 })

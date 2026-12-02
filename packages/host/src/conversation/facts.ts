@@ -104,14 +104,16 @@ function foldStreamChunks(
   // than inherit its phase or output-rate window.
   const initial = initialAssistantStream()
   const draft = foldAssistantStreamRecords(initial, stream)
-  if (draft.chars === 0 && draft.phase === 'waiting') return { ...state, phase: 'waiting', active: true, turn, currentStep: step, outputProgress: undefined }
+  const preparingChars = (draft.preparing ?? []).reduce((sum, call) => sum + call.characters, 0)
+  const durableChars = draft.chars - preparingChars
+  if (durableChars === 0 && draft.phase === 'waiting') return { ...state, phase: 'waiting', active: true, turn, currentStep: step, outputProgress: undefined }
   return {
     ...state, phase: draft.phase, active: true, turn, currentStep: step,
-    flowDownChars: state.flowDownChars + draft.chars,
+    flowDownChars: state.flowDownChars + durableChars,
     activity: draft.phase === 'waiting'
       ? state.activity
       : draft.phase === 'thinking' ? { kind: 'reasoning' } : { kind: 'text' },
-    outputProgress: draft.outputProgress,
+    outputProgress: draft.phase === 'waiting' ? undefined : draft.outputProgress,
   }
 }
 

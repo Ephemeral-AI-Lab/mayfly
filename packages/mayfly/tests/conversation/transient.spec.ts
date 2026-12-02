@@ -45,7 +45,31 @@ describe('transient assistant conversation', () => {
   ] as readonly (readonly AssistantStreamRecord[])[]).map(stream => ({ stream })))('matches the Host attempt presentation without importing its history fold: $stream', ({ stream }) => {
     const cursor = { seq: 7, time: 30, turn: 2, step: 3 }
     const state = foldConversationProjection(initialConversationState(), { type: 'assistant/attempt', ...cursor, data: { turn: 2, step: 3, stream } } as never)
-    expect(transientAssistantConversation(stream, cursor)).toEqual({ entries: state.entries, streaming: state.active, settledSteps: state.finalizedSteps, turns: state.turns })
+    const transient = transientAssistantConversation(stream, cursor)
+    const durableShape = transient.entries.map(entry => {
+      if (entry.kind !== 'assistant' || !('outputProgress' in entry)) return entry
+      const { outputProgress: _transientOnly, ...rest } = entry
+      return rest
+    })
+    expect({ ...transient, entries: durableShape }).toEqual({ entries: state.entries, streaming: state.active, settledSteps: state.finalizedSteps, turns: state.turns })
+  })
+
+  it('carries outputProgress on streaming assistant entries and clears it when no longer composing', () => {
+    const composing = transientAssistantConversation([
+      { type: 'chunk', time: 100, chunk: { type: 'text-delta', index: 0, text: 'Hello' } },
+      { type: 'chunk', time: 600, chunk: { type: 'text-delta', index: 0, text: ' world!' } },
+    ], { seq: 2, time: 600, turn: 1, step: 0 })
+    expect(composing.entries).toEqual([expect.objectContaining({
+      kind: 'assistant',
+      text: 'Hello world!',
+      streaming: true,
+      outputProgress: { chars: 12, initialChars: 5, startedAt: 100, updatedAt: 600 },
+    })])
+    const sealed = transientAssistantConversation([
+      { type: 'chunk', time: 100, chunk: { type: 'text-delta', index: 0, text: 'Hello' } },
+      { type: 'chunk', time: 600, chunk: { type: 'finish', reason: { kind: 'stop' } } },
+    ], { seq: 2, time: 600, turn: 1, step: 0 })
+    expect(sealed.entries[0]).not.toHaveProperty('outputProgress')
   })
 
   it('keeps reasoning/text ordering and never admits durable history', () => {

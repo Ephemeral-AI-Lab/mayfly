@@ -84,4 +84,6 @@ it('retains named tool preparation through content generation without treating i
   expect(second.preparing).toHaveLength(2)
   const third = foldAssistantStreamChunk(second, { type: 'tool-call-delta', index: 0, id: 'c' as never, argumentsDelta: 'x' }, 5)
   expect(third.preparing?.map(call => call.id)).toEqual(['c', 'd'])
+  expect(third.chars).toBe(12)
+  expect(third.outputProgress).toEqual({ chars: 12, initialChars: 1, startedAt: 2, updatedAt: 5 })
 })

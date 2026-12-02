@@ -9,7 +9,7 @@ import { DEFAULT_TRANSCRIPT_PRESENTATION, PROCESS_POLICIES, type TranscriptPrese
 import type { StreamRow } from '../../src/components/transcript-view.ts'
 import { NO_DISCLOSURE } from '../../src/transcript/disclosure.ts'
 import { StreamFacts, type StreamInputs } from '../../src/transcript/stream-facts.ts'
-import { callsOf, reasonBlocks, runKey, standardRow, verboseRow, FULL_COMMAND_OUTPUT_ROWS, FULL_FILE_ROWS, FULL_TOOL_ROWS, OPEN_BODY_ROWS, SHORT_COMMAND_MAX_CHARS, STANDARD_COMMAND_ERROR_ROWS, STANDARD_COMMAND_LINES, STANDARD_COMMAND_OK_ROWS, STANDARD_GROUP_MAX_ITEMS, STANDARD_INPUT_ROWS, STANDARD_PREVIEW_ROWS, TURN_OPEN_COMMAND_ROWS, TURN_OPEN_FILE_ROWS, TURN_OPEN_TOOL_ROWS, VERBOSE_BODY_ROWS, type Call, type CallExpansion } from '../../src/transcript/tool-calls.ts'
+import { callsOf, flightActivityOf, flightMetadataOf, flightName, flightSummaryOf, reasonBlocks, runKey, standardRow, verboseRow, FULL_COMMAND_OUTPUT_ROWS, FULL_FILE_ROWS, FULL_TOOL_ROWS, OPEN_BODY_ROWS, SHORT_COMMAND_MAX_CHARS, STANDARD_COMMAND_ERROR_ROWS, STANDARD_COMMAND_LINES, STANDARD_COMMAND_OK_ROWS, STANDARD_GROUP_MAX_ITEMS, STANDARD_INPUT_ROWS, STANDARD_PREVIEW_ROWS, TURN_OPEN_COMMAND_ROWS, TURN_OPEN_FILE_ROWS, TURN_OPEN_TOOL_ROWS, VERBOSE_BODY_ROWS, type Call, type CallExpansion } from '../../src/transcript/tool-calls.ts'
 
 const t = interpolateLocaleMessage
 const NOON = Date.UTC(2026, 0, 1, 12, 5)
@@ -1852,5 +1852,162 @@ describe('Wave 2b external, code, orchestration, approval, and generic upgrades'
       kind: 'tools', name: 'Subagent', head: '2/2',
       items: [{ label: '@researcher · explore', detail: 'Audit API' }, { label: 'Review tests' }],
     })
+  })
+
+  it('derives unified semantic flight classification and summaries for every active tool category', () => {
+    const cwd = '/work/mayfly'
+    const pendingTool = (overrides: Record<string, unknown>) => tool({ result: undefined, ...overrides }) as Extract<TranscriptEntryModel, { readonly kind: 'transcript-tool' }>
+    // flightActivityOf classifies str_replace_editor accurately across streaming & settled args.
+    expect(flightActivityOf('str_replace_editor', '{"command":"view"}')).toBe('read')
+    expect(flightActivityOf('str_replace_editor', '{"command":"create"}')).toBe('write')
+    expect(flightActivityOf('str_replace_editor', '{"command":"str_replace"}')).toBe('edit')
+    expect(flightActivityOf('str_replace_editor', '{"command":"insert"}')).toBe('edit')
+    expect(flightActivityOf('str_replace_editor', '{"path":"a.ts"}')).toBe('tools')
+    expect(flightActivityOf('str_replace_editor', undefined, 'read')).toBe('read')
+    expect(flightName('list_mcp_resources', 'github')).toBe('github › list_mcp_resources')
+    expect(flightName('mcp__cut')).toBe('cut')
+
+    // Bash: description, short cmd, long/multiline cmd, preparing description, terminal_send, and blank preparing.
+    expect(flightSummaryOf(pendingTool({ name: 'bash', activity: 'commands', terminal: { command: 'pnpm test', description: 'Run unit tests' } }), cwd, t).summary)
+      .toEqual({ head: 'Bash', detail: 'Run unit tests' })
+    expect(flightSummaryOf(pendingTool({ name: 'bash', activity: 'commands', terminal: { command: 'git status' } }), cwd, t).summary)
+      .toEqual({ head: 'Bash(git status)' })
+    expect(flightSummaryOf(pendingTool({ name: 'bash', activity: 'commands', arguments: JSON.stringify({ command: 'echo first\necho second' }) }), cwd, t).summary)
+      .toEqual({ head: 'Bash', detail: 'echo first …' })
+    expect(flightSummaryOf(pendingTool({ name: 'bash', activity: 'commands', arguments: JSON.stringify({ command: 'pnpm exec vitest run packages/mayfly/tests/app/activity-feature.spec.ts --reporter=verbose' }) }), cwd, t).summary)
+      .toMatchObject({ head: 'Bash', detail: expect.stringContaining('pnpm exec vitest') })
+    expect(flightSummaryOf(pendingTool({ name: 'bash', activity: 'commands', preparing: { characters: 24 }, arguments: '{"description":"Run tests' }), cwd, t).summary)
+      .toEqual({ head: 'Bash', detail: 'Run tests' })
+    expect(flightSummaryOf(pendingTool({ name: 'terminal_send', activity: 'commands', preparing: { characters: 10 }, arguments: '{"text":"ls"}' }), cwd, t).summary)
+      .toEqual({ head: 'TerminalSend(ls)' })
+    expect(flightSummaryOf(pendingTool({ name: 'bash', activity: 'commands', preparing: { characters: 1 }, arguments: '{' }), cwd, t).summary).toBeUndefined()
+
+    // File tools & ApplyPatch (1 file middle-elided vs multi-file count) & str_replace_editor.
+    expect(flightSummaryOf(pendingTool({ name: 'write', activity: 'write', arguments: JSON.stringify({ file_path: '/work/mayfly/src/a.ts' }) }), cwd, t).summary)
+      .toEqual({ head: 'Write', detail: 'src/a.ts', detailCut: 'middle' })
+    expect(flightSummaryOf(pendingTool({ name: 'read', activity: 'read', detail: 'src/detail.ts', arguments: '{}' }), cwd, t).summary)
+      .toEqual({ head: 'Read', detail: 'src/detail.ts', detailCut: 'middle' })
+    expect(flightSummaryOf(pendingTool({ name: 'read', activity: 'read', detail: '', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+    expect(flightSummaryOf(pendingTool({ name: 'str_replace_editor', activity: 'tools', preparing: { characters: 40 }, arguments: '{"command":"create","path":"/work/mayfly/src/new.ts"' }), cwd, t))
+      .toMatchObject({ activity: 'write', summary: { head: 'StrReplaceEditor', detail: 'src/new.ts', detailCut: 'middle' } })
+    expect(flightSummaryOf(pendingTool({ name: 'apply_patch', activity: 'edit', arguments: JSON.stringify({ input: '*** Begin Patch\n*** Update File: /work/mayfly/src/x.ts\n@@\n-a\n+b\n*** End Patch' }) }), cwd, t).summary)
+      .toEqual({ head: 'ApplyPatch', detail: 'src/x.ts', detailCut: 'middle' })
+    expect(flightSummaryOf(pendingTool({ name: 'apply_patch', activity: 'edit', arguments: JSON.stringify({ input: '*** Begin Patch\n*** Add File: a.ts\n+1\n*** Add File: b.ts\n+2\n*** End Patch' }) }), cwd, t).summary)
+      .toEqual({ head: 'ApplyPatch', detail: '2 files' })
+    expect(flightSummaryOf(pendingTool({ name: 'apply_patch', activity: 'edit', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+
+    // Preparing Grep & Glob (with and without pattern).
+    expect(flightSummaryOf(pendingTool({ name: 'grep', activity: 'search', preparing: { characters: 20 }, arguments: '{"pattern":"remoteOutputRate"' }), cwd, t).summary)
+      .toEqual({ head: 'Grep', detail: '"remoteOutputRate"' })
+    expect(flightSummaryOf(pendingTool({ name: 'glob', activity: 'search', preparing: { characters: 20 }, arguments: '{"pattern":"**/*.ts"' }), cwd, t).summary)
+      .toEqual({ head: 'Glob', detail: '**/*.ts' })
+    expect(flightSummaryOf(pendingTool({ name: 'grep', activity: 'search', preparing: { characters: 2 }, arguments: '{}' }), cwd, t).summary).toBeUndefined()
+
+    // MCP tools & built-in MCP resource tools (settled & preparing).
+    expect(flightSummaryOf(pendingTool({ name: 'mcp__github__get_issue', activity: 'mcp', arguments: JSON.stringify({ repo: 'acme/mayfly', id: 42 }) }), cwd, t))
+      .toMatchObject({ activity: 'mcp', server: 'github', displayName: 'github › get_issue', summary: { head: 'github › get_issue', detail: 'repo=acme/mayfly, id=42' } })
+    expect(flightSummaryOf(pendingTool({ name: 'list_mcp_resources', activity: 'mcp', arguments: JSON.stringify({ server: 'github' }) }), cwd, t))
+      .toMatchObject({ activity: 'mcp', server: 'github', displayName: 'github › list_mcp_resources', summary: { head: 'github › list_mcp_resources' } })
+    expect(flightSummaryOf(pendingTool({ name: 'read_mcp_resource', activity: 'mcp', preparing: { characters: 30 }, arguments: '{"server":"docs","uri":"a"' }), cwd, t))
+      .toMatchObject({ activity: 'mcp', server: 'docs', displayName: 'docs › read_mcp_resource', summary: { head: 'docs › read_mcp_resource', detail: 'a' } })
+    expect(flightSummaryOf(pendingTool({ name: 'mcp__cut', activity: 'mcp', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+
+    // WebSearch (queries array, streaming partial array, query fallback, empty) & WebFetch (web model, url arg, detail, empty).
+    expect(flightSummaryOf(pendingTool({ name: 'web_search', activity: 'webSearch', arguments: JSON.stringify({ queries: ['vitest coverage', 'pi-tui'] }) }), cwd, t).summary)
+      .toEqual({ head: 'WebSearch', detail: '"vitest coverage", "pi-tui"' })
+    expect(flightSummaryOf(pendingTool({ name: 'web_search', activity: 'webSearch', preparing: { characters: 30 }, arguments: '{"queries":["streaming query"' }), cwd, t).summary)
+      .toEqual({ head: 'WebSearch', detail: '"streaming query"' })
+    expect(flightSummaryOf(pendingTool({ name: 'web_search', activity: 'webSearch', preparing: { characters: 20 }, arguments: '{"query":"mayfly"' }), cwd, t).summary)
+      .toEqual({ head: 'WebSearch', detail: '"mayfly"' })
+    expect(flightSummaryOf(pendingTool({ name: 'web_search', activity: 'webSearch', detail: '', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+    expect(flightSummaryOf(pendingTool({ name: 'web_fetch', activity: 'webFetch', web: { kind: 'fetch', url: 'https://a.test/x' }, arguments: '{}' }), cwd, t).summary)
+      .toEqual({ head: 'WebFetch', detail: 'a.test/x' })
+    expect(flightSummaryOf(pendingTool({ name: 'web_fetch', activity: 'webFetch', arguments: JSON.stringify({ url: 'https://docs.example.com/guide' }) }), cwd, t).summary)
+      .toEqual({ head: 'WebFetch', detail: 'docs.example.com/guide' })
+    expect(flightSummaryOf(pendingTool({ name: 'web_fetch', activity: 'webFetch', detail: '', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+
+    // RunCode (generic title, description, detail, empty), Subagents (name+desc, preparing label, empty), Generic/Coordination/Plan, ANSI sanitization.
+    expect(flightSummaryOf(pendingTool({ name: 'run_code', activity: 'code', generic: { callTitle: 'Plot trend' }, arguments: '{}' }), cwd, t).summary)
+      .toEqual({ head: 'RunCode', detail: 'Plot trend' })
+    expect(flightSummaryOf(pendingTool({ name: 'run_code', activity: 'code', arguments: JSON.stringify({ description: 'Compute metrics' }) }), cwd, t).summary)
+      .toEqual({ head: 'RunCode', detail: 'Compute metrics' })
+    expect(flightSummaryOf(pendingTool({ name: 'run_code', activity: 'code', detail: 'run script', arguments: '{}' }), cwd, t).summary)
+      .toEqual({ head: 'RunCode', detail: 'run script' })
+    expect(flightSummaryOf(pendingTool({ name: 'run_code', activity: 'code', detail: '', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+    expect(flightSummaryOf(pendingTool({ name: 'subagent', activity: 'subagents', arguments: JSON.stringify({ name: 'qa', description: 'Verify snapshots' }) }), cwd, t).summary)
+      .toEqual({ head: 'Subagent', detail: '@qa · Verify snapshots' })
+    expect(flightSummaryOf(pendingTool({ name: 'subagent', activity: 'subagents', preparing: { characters: 20 }, arguments: '{"label":"Audit"' }), cwd, t).summary)
+      .toEqual({ head: 'Subagent', detail: 'Audit' })
+    expect(flightSummaryOf(pendingTool({ name: 'subagent', activity: 'subagents', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+    expect(flightSummaryOf(pendingTool({ name: 'branch_merge', activity: 'tools', detail: '', generic: { callTitle: 'Merge \x1b[31mfeat\x1b[0m -> main' } }), cwd, t).summary)
+      .toEqual({ head: 'BranchMerge', detail: 'Merge feat -> main' })
+    expect(flightSummaryOf(pendingTool({ name: 'send_message', activity: 'tools', detail: '', arguments: JSON.stringify({ to: 'qa', message: 'Ready' }) }), cwd, t).summary)
+      .toEqual({ head: 'SendMessage', detail: '@qa · Ready' })
+    expect(flightSummaryOf(pendingTool({ name: 'exit_plan_mode', activity: 'tools', detail: '', arguments: JSON.stringify({ plan: '# Rollout\n- step' }) }), cwd, t).summary)
+      .toEqual({ head: 'ExitPlanMode', detail: 'Rollout' })
+    expect(flightSummaryOf(pendingTool({ name: 'workflow', activity: 'workflow', detail: '', arguments: JSON.stringify({ meta: { name: 'release' } }) }), cwd, t).summary)
+      .toEqual({ head: 'Workflow', detail: 'release' })
+    expect(flightSummaryOf(pendingTool({ name: 'cordis_inspect_query', activity: 'search', detail: '', arguments: JSON.stringify({ provider: 'auth', method: 'verify' }) }), cwd, t).summary)
+      .toEqual({ head: 'CordisInspectQuery', detail: 'auth.verify' })
+    expect(flightSummaryOf(pendingTool({ name: 'custom_probe', activity: 'tools', detail: 'custom-arg', arguments: '{}' }), cwd, t).summary)
+      .toEqual({ head: 'CustomProbe', detail: 'custom-arg' })
+    expect(flightSummaryOf(pendingTool({ name: 'custom_probe', activity: 'tools', preparing: { characters: 10 }, detail: '', arguments: '{"target":"x"' }), cwd, t).summary)
+      .toEqual({ head: 'CustomProbe', detail: 'x' })
+    expect(flightSummaryOf(pendingTool({ name: 'custom_probe', activity: 'tools', detail: '', arguments: '{}' }), cwd, t).summary).toBeUndefined()
+
+    // flightMetadataOf indexes pending command, read, search, and live preparing calls while skipping settled, non-transcript, and duplicate calls.
+    expect(flightMetadataOf(undefined, cwd, t).size).toBe(0)
+    const model = createTranscriptModel('flight', [
+      { ...base(1), id: 'u1', kind: 'transcript-user', text: 'hi', attachments: [] },
+      tool({ callId: 'settled-tool' }),
+      {
+        ...base(1), id: 'cg1', kind: 'transcript-command-group', step: 0,
+        commands: [
+          { callId: 'cmd-done', activity: 'commands', detail: 'ls', name: 'bash', command: 'ls', startedAt: 1, state: 'ok', seq: 1, updatedSeq: 1, turn: 1, step: 0 },
+          { callId: 'cmd-live', activity: 'commands', detail: 'pnpm test', name: 'bash', command: 'pnpm test', description: 'Run suite', startedAt: 10, state: 'pending', seq: 2, updatedSeq: 2, turn: 1, step: 0 },
+          { callId: 'cmd-empty', activity: 'commands', detail: '', name: 'bash', command: '   ', startedAt: 11, state: 'pending', seq: 3, updatedSeq: 3, turn: 1, step: 0 },
+        ],
+      },
+      readGroup({ callId: 'read-done', state: 'ok', path: '/work/mayfly/packages/done.ts', endedAt: 10 }),
+      readGroup({ callId: 'read-live', state: 'pending', path: '/work/mayfly/packages/a.ts', endedAt: undefined }),
+      readGroup({ callId: 'read-label', state: 'pending', path: undefined, label: 'job_id: 7', endedAt: undefined }),
+      readGroup({ callId: 'read-empty', state: 'pending', path: undefined, label: 'read', endedAt: undefined }),
+      {
+        ...base(1), id: 'sg1', kind: 'transcript-search-group', step: 0,
+        searches: [
+          { callId: 'grep-done', activity: 'search', detail: '', name: 'grep', pattern: 'old', startedAt: 19, state: 'ok', endedAt: 20, seq: 3, updatedSeq: 3, turn: 1, step: 0 },
+          { callId: 'grep-live', activity: 'search', detail: '', name: 'grep', pattern: 'foo', startedAt: 20, state: 'pending', seq: 4, updatedSeq: 4, turn: 1, step: 0 },
+          { callId: 'glob-live', activity: 'search', detail: '', name: 'glob', pattern: '*.ts', startedAt: 21, state: 'pending', seq: 5, updatedSeq: 5, turn: 1, step: 0 },
+          { callId: 'search-detail', activity: 'search', detail: 'fallback-query', name: 'grep', startedAt: 22, state: 'pending', seq: 6, updatedSeq: 6, turn: 1, step: 0 },
+          { callId: 'search-empty', activity: 'search', detail: '', name: 'grep', startedAt: 23, state: 'pending', seq: 7, updatedSeq: 7, turn: 1, step: 0 },
+        ],
+      },
+    ])
+    const withLive: TranscriptModel = {
+      ...model,
+      live: {
+        turn: 1,
+        step: 1,
+        entries: [
+          pendingTool({ callId: 'prep-1', name: 'write', activity: 'write', preparing: { characters: 30 }, arguments: '{"file_path":"/work/mayfly/src/z.ts"' }),
+          pendingTool({ callId: 'prep-1', name: 'write', activity: 'write', preparing: { characters: 40 }, arguments: '{"file_path":"/work/mayfly/src/ignored.ts"' }),
+        ],
+      },
+    }
+    const meta = flightMetadataOf(withLive, cwd, t)
+    expect(meta.has('settled-tool')).toBe(false)
+    expect(meta.has('cmd-done')).toBe(false)
+    expect(meta.has('read-done')).toBe(false)
+    expect(meta.has('grep-done')).toBe(false)
+    expect(meta.get('cmd-live')?.summary).toEqual({ head: 'Bash', detail: 'Run suite' })
+    expect(meta.get('cmd-empty')?.summary).toBeUndefined()
+    expect(meta.get('read-live')?.summary).toEqual({ head: 'Read', detail: 'packages/a.ts', detailCut: 'middle' })
+    expect(meta.get('read-label')?.summary).toEqual({ head: 'Read', detail: 'job_id: 7' })
+    expect(meta.get('read-empty')?.summary).toBeUndefined()
+    expect(meta.get('grep-live')?.summary).toEqual({ head: 'Grep', detail: '"foo"' })
+    expect(meta.get('glob-live')?.summary).toEqual({ head: 'Glob', detail: '*.ts' })
+    expect(meta.get('search-detail')?.summary).toEqual({ head: 'Grep', detail: 'fallback-query' })
+    expect(meta.get('search-empty')?.summary).toBeUndefined()
+    expect(meta.get('prep-1')?.summary).toEqual({ head: 'Write', detail: 'src/z.ts', detailCut: 'middle' })
   })
 })

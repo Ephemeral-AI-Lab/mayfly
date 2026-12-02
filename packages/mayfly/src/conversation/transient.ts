@@ -27,6 +27,7 @@ export function transientAssistantProjection(draft: AssistantStreamDraft, cursor
   if (draft.text !== '') entries.push({
     ...base, kind: 'assistant', id: `assistant:${String(turn)}:${String(step)}`,
     text: draft.text, streaming: draft.phase === 'composing',
+    ...(draft.phase === 'composing' ? { outputProgress: draft.outputProgress } : {}),
   })
   for (const call of draft.preparing ?? []) entries.push({
     ...base, kind: 'tool', id: toolEntryId(call.id), callId: call.id, name: call.name, arguments: call.arguments,

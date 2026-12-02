@@ -14,7 +14,7 @@ import { createTranscriptModel } from './transcript-model.ts'
 import type { ToolPresentationSource } from './present.ts'
 import type { MayflyWorkCounters } from '../core/ui-work-counters.ts'
 import type { HostKey, SessionRef } from '../client/types.ts'
-import { LiveConversationFold, type RemoteLiveConversation } from '../conversation/live.ts'
+import { LiveConversationFold, type RemoteLiveActivity, type RemoteLiveConversation } from '../conversation/live.ts'
 import {
   RemoteSessionFactsSource,
   type RemotePresentationSelection,
@@ -119,6 +119,12 @@ export class RemoteConversationModelSource {
   /** Return the latest mapped Transcript model. */
   snapshot(): TranscriptModel {
     return this.model
+  }
+
+  /** Return the active unsettled attempt's live activity facts, if any. */
+  liveActivity(): RemoteLiveActivity | undefined {
+    const live = this.liveFold.liveActivity()
+    return live === undefined || !isLiveCurrent(this.durable, live) ? undefined : live
   }
 
   /** Defer hidden transcript conversion until the view is displayed again. */
@@ -384,6 +390,11 @@ export class RemoteConversationModelSource {
   }
 }
 
+function isLiveCurrent(durable: ConversationProjection, live: { readonly turn: number, readonly step: number }): boolean {
+  if (durable.settledSteps.includes(`${String(live.turn)}:${String(live.step)}`)) return false
+  return !durable.turns.some(turn => turn.turn > live.turn || (turn.turn === live.turn && turn.endedAt !== undefined))
+}
+
 function withLiveOverlay(
   durableModel: TranscriptModel,
   durable: ConversationProjection,
@@ -393,9 +404,7 @@ function withLiveOverlay(
   toolsRevision: number,
   counters: MayflyWorkCounters | undefined,
 ): TranscriptModel {
-  if (live === undefined || durable.settledSteps.includes(`${String(live.turn)}:${String(live.step)}`)) return durableModel
-  const staleTurn = durable.turns.some(turn => turn.turn > live.turn || (turn.turn === live.turn && turn.endedAt !== undefined))
-  if (staleTurn) return durableModel
+  if (live === undefined || !isLiveCurrent(durable, live)) return durableModel
   const liveModel = conversationTranscriptModel(
     live.projection,
     tools,

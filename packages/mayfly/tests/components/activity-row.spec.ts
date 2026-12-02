@@ -1,15 +1,22 @@
 /**
  * Decision tests of the activity row: the three rows every phase draws (a blank row, the header, the line under it),
  * the glyph and label of each phase and where the motion sits, the thinking label's tone and weight, the line under
- * the header (the calls in flight, else the tip, the `⎿` from 40 columns), the tail that sheds first and the label that
- * never does, and every row fitting the width it is drawn at.
+ * the header (structured semantic tool summaries with middle-elided paths and `(+N more)` suffixes, else the tip, the
+ * `⎿` from 40 columns), progressive priority shedding (`tok/s` → `↑/↓` → elapsed/count → label), and every row fitting
+ * every scan width `[1, 8, 20, 39, 40, 80, 120]`.
  * @module components-activity-row
  */
 
 import { describe, expect, it } from 'vitest'
 import type { MayflySemanticColors } from '../../src/core/types.ts'
 import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
-import { ActivityRow, DETAIL_CONNECTOR_MIN_WIDTH, type ActivityFacts, type ActivityPhase } from '../../src/components/activity-row.ts'
+import {
+  ActivityRow,
+  DETAIL_CONNECTOR_MIN_WIDTH,
+  type ActivityFacts,
+  type ActivityPhase,
+  type ActivityTailSegment,
+} from '../../src/components/activity-row.ts'
 import { ADVERSARIAL, expectLinesFit } from '../core/width-scan.ts'
 import { fakeMayflyComponents } from '../transcript/helpers.ts'
 import { COLORS } from '../transcript/status-fakes.ts'
@@ -45,11 +52,12 @@ const LABELS: Record<ActivityPhase, string> = {
   diving: 'Deep diving', thinking: 'Pondering', writing: 'Writing', tool: 'Running commands', waiting: 'Waiting for your approval', stopping: 'interrupting…',
 }
 const facts = (phase: ActivityPhase, more: Partial<ActivityFacts> = {}): ActivityFacts => ({ phase, label: LABELS[phase], ...more })
+const seg = (text: string, priority = 1): ActivityTailSegment => ({ text, priority })
 
 describe('ActivityRow', () => {
   it('draws three rows in every phase, with or without a line under the header', () => {
     for (const phase of PHASES) {
-      for (const more of [{}, { tip: 'Tip: read the docs' }, { info: 'npm test' }, { tail: ['8s'], tip: 'Tip: x' }]) {
+      for (const more of [{}, { tip: 'Tip: read the docs' }, { info: { head: 'Bash', detail: 'npm test' } }, { tail: [seg('8s')], tip: 'Tip: x' }]) {
         const lines = render(ActivityRow(facts(phase, more)), 120)
         expect(lines, `${phase} ${JSON.stringify(more)}`).toHaveLength(3)
         expect(lines[0]).toBe('')
@@ -63,16 +71,16 @@ describe('ActivityRow', () => {
     expect(lines[2]).toBe('')
   })
 
-  it('draws a running tool as a still dot over its label and the calls in flight under it', () => {
-    expect(render(ActivityRow(facts('tool', { tail: ['8s'], info: 'npm test · ls -la', tip: 'Tip: ignored' })), 120)).toEqual([
+  it('draws a running tool as a still dot over its label and its semantic summary under it', () => {
+    expect(render(ActivityRow(facts('tool', { tail: [seg('8s', 1), seg('↑30.2k ↓640', 2)], info: { head: 'Bash', detail: 'Run unit tests' }, tip: 'Tip: ignored' })), 120)).toEqual([
       '',
-      '  ● Running commands · 8s',
-      '    ⎿ npm test · ls -la',
+      '  ● Running commands · 8s · ↑30.2k ↓640',
+      '    ⎿ Bash · Run unit tests',
     ])
   })
 
-  it('gives the calls in flight the line over a tip, and the tip the line when no call runs', () => {
-    expect(render(ActivityRow(facts('tool', { info: 'npm test', tip: 'Tip: hidden by the call' })), 120)[2]).toBe('    ⎿ npm test')
+  it('gives the tool info the line over a tip, and the tip the line when no info is set', () => {
+    expect(render(ActivityRow(facts('tool', { info: { head: 'Bash(git status)' }, tip: 'Tip: hidden by the call' })), 120)[2]).toBe('    ⎿ Bash(git status)')
     expect(render(ActivityRow(facts('thinking', { tip: 'Tip: read the docs' })), 120)[2]).toBe('    ⎿ Tip: read the docs')
   })
 
@@ -81,26 +89,52 @@ describe('ActivityRow', () => {
     expect(render(ActivityRow(facts('stopping')), 40)).toEqual(['', '  ■ interrupting…', ''])
   })
 
-  it('shows the thinking tail as the elapsed time, the counters, and the rate, and drops the tail first when narrow', () => {
-    const thinking = facts('thinking', { tail: ['8s', '↑30.2k ↓1.1k', '38 tok/s'], tip: 'Tip: x' })
+  it('sheds tail segments progressively by priority: tok/s → ↑/↓ → elapsed → label', () => {
+    const thinking = facts('thinking', {
+      tail: [seg('8s', 1), seg('↑30.2k ↓1.1k', 2), seg('38 tok/s', 3)],
+      tip: 'Tip: x',
+    })
     expect(bodyOf(render(ActivityRow(thinking), 120)[1]!)).toBe('Pondering · 8s · ↑30.2k ↓1.1k · 38 tok/s')
-    // At 40 columns the tail is gone and the label stays whole.
-    expect(bodyOf(render(ActivityRow(thinking), 40)[1]!)).toBe('Pondering')
+    // At 40 cols: tok/s drops first while elapsed + tokens survive.
+    expect(bodyOf(render(ActivityRow(thinking), 40)[1]!)).toBe('Pondering · 8s · ↑30.2k ↓1.1k')
+    // At 25 cols: tokens drop next (and tok/s cannot sneak back in), keeping elapsed.
+    expect(bodyOf(render(ActivityRow(thinking), 25)[1]!)).toBe('Pondering · 8s')
+    // At 15 cols: elapsed drops next, keeping the label whole.
+    expect(bodyOf(render(ActivityRow(thinking), 15)[1]!)).toBe('Pondering')
   })
 
-  it('keeps the label at the narrowest width and drops the connector below the detail width', () => {
-    const waiting = facts('waiting', { tail: ['2m 4s'], tip: 'Tip: wait' })
-    const narrow = render(ActivityRow(waiting), 28)
-    // The tail goes; the label is cut only at the row's end.
+  it('middle-elides long file paths on Line 2 while keeping (+N more) intact and drops clean at ultra-narrow widths', () => {
+    const writeInfo = facts('tool', {
+      info: { head: 'Write', detail: 'packages/mayfly/src/transcript/tool-calls.ts', detailCut: 'middle', suffix: '(+2 more)' },
+    })
+    expect(render(ActivityRow(writeInfo), 120)[2]).toBe('    ⎿ Write · packages/mayfly/src/transcript/tool-calls.ts (+2 more)')
+    const mid = render(ActivityRow(writeInfo), 54)[2]!
+    expect(mid).toContain('Write · ')
+    expect(mid).toContain('…')
+    expect(mid).toContain('tool-calls.ts')
+    expect(mid).toContain('(+2 more)')
+    expectLinesFit('ActivityRow middle-elided@48', render(ActivityRow(writeInfo), 48), 48)
+    // At 20 cols (< 40, no ⎿), elastic detail drops cleanly without dangling separator.
+    const narrow = render(ActivityRow(writeInfo), 20)[2]!
+    expect(narrow).toBe('    Write (+2 more)')
+  })
+
+  it('preserves exact three-row height across [1, 8, 20, 39, 40, 80, 120] and drops the connector below detail width', () => {
+    const waiting = facts('waiting', { tail: [seg('2m 4s', 1), seg('1/3', 1)], info: { head: 'Bash', detail: 'Remove build outputs' }, tip: 'Tip: wait' })
+    for (const width of [1, 8, 20, 39, 40, 80, 120]) {
+      const lines = render(ActivityRow(waiting), width)
+      expect(lines, `width ${width}`).toHaveLength(3)
+      expectLinesFit(`ActivityRow waiting@${width}`, lines, width)
+    }
+    const narrow = render(ActivityRow(facts('waiting', { tail: [seg('2m 4s', 1)], tip: 'Tip: wait' })), 28)
     expect(bodyOf(narrow[1]!)).toBe('Waiting for your appro…')
     expect(narrow[2]).not.toContain('⎿')
-    // The connector is drawn from the detail width on, and not one column below it.
     expect(render(ActivityRow(facts('thinking', { tip: 'Tip: x' })), DETAIL_CONNECTOR_MIN_WIDTH)[2]).toBe('    ⎿ Tip: x')
     expect(render(ActivityRow(facts('thinking', { tip: 'Tip: x' })), DETAIL_CONNECTOR_MIN_WIDTH - 1)[2]).toBe('    Tip: x')
   })
 
   it('keeps the tail beside the label while the row is wide enough for both', () => {
-    expect(bodyOf(render(ActivityRow(facts('writing', { tail: ['12s'] })), 60)[1]!)).toBe('Writing · 12s')
+    expect(bodyOf(render(ActivityRow(facts('writing', { tail: [seg('12s', 1), seg('', 2)] })), 60)[1]!)).toBe('Writing · 12s')
   })
 
   it('marks the thinking label with the tone and weight of its stage', () => {
@@ -117,17 +151,22 @@ describe('ActivityRow', () => {
     expect(motionOf('thinking')).toEqual(['loader'])
     expect(motionOf('writing')).toEqual(['loader'])
     expect(motionOf('waiting')).toEqual(['loader'])
-    // The tool row keeps a still dot and shimmers its label; the stop is static.
     expect(spansOf(ActivityRow(facts('tool'))).find(span => span.motion === 'shimmer')?.text).toBe(LABELS.tool)
     expect(motionOf('stopping')).toEqual([])
   })
 
-  it('fits every phase, with the adversarial texts in the line under the header, at each width', () => {
+  it('fits every phase, with adversarial texts in tail and structured info, at every width', () => {
     for (const phase of PHASES) {
       for (const { name, text } of ADVERSARIAL) {
-        for (const width of [120, 60, 40, 28, 20, 10]) {
-          const node = ActivityRow(facts(phase, { tail: [text, '8s'], info: text, tip: text }))
-          expectLinesFit(`ActivityRow ${phase}/${name}`, render(node, width), width)
+        for (const width of [120, 60, 40, 28, 20, 10, 8, 1]) {
+          const node = ActivityRow(facts(phase, {
+            tail: [seg(text, 1), seg('8s', 2), seg('38 tok/s', 3)],
+            info: { head: text, detail: text, detailCut: 'middle', suffix: '(+2 more)' },
+            tip: text,
+          }))
+          const lines = render(node, width)
+          expect(lines).toHaveLength(3)
+          expectLinesFit(`ActivityRow ${phase}/${name}`, lines, width)
         }
       }
     }

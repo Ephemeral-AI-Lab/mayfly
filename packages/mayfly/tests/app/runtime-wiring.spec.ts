@@ -53,6 +53,10 @@ const wiring = vi.hoisted(() => ({
   binding: undefined as RemoteSideSelection['binding'] | undefined,
   side: undefined as RemoteSideSelection | undefined,
   sideFacts: undefined as RemotePresentationFacts | undefined,
+  sideModel: undefined as ReturnType<typeof import('../../src/transcript/remote-model.ts').RemoteConversationModelSource.prototype.snapshot> | undefined,
+  primaryLive: undefined as ReturnType<typeof import('../../src/transcript/remote-model.ts').RemoteConversationModelSource.prototype.liveActivity>,
+  sideLive: undefined as ReturnType<typeof import('../../src/transcript/remote-model.ts').RemoteConversationModelSource.prototype.liveActivity>,
+  onConversationPublish: undefined as ((model: unknown) => void) | undefined,
   sideStatus: undefined as { values: Record<string, unknown> } | undefined,
   navigation: undefined as { counterpart: 'primary' | 'btw' | 'subagent', close: 'subagent' | 'btw' } | undefined,
   currentSide: undefined as SessionRef | undefined,
@@ -107,8 +111,10 @@ vi.mock('../../src/app/app.ts', () => ({ RemoteApp: class {
   }
 } }))
 vi.mock('../../src/transcript/remote-model.ts', () => ({ RemoteConversationModelSource: class {
+  constructor(_tools: unknown, publish: (model: unknown) => void) { wiring.onConversationPublish = publish }
   presentation() { return wiring.defaultFacts }
-  snapshot() { return {} }
+  snapshot() { return { kind: 'transcript', id: 'primary', generation: 1, entries: [] } }
+  liveActivity() { return wiring.primaryLive }
   sessionFacts() { return wiring.primaryFacts }
   imageAttachment() { return wiring.primaryImage }
   readonly getModelCatalog = wiring.getModelCatalog
@@ -130,6 +136,8 @@ vi.mock('../../src/app/editor.ts', () => ({ mountRemoteEditor: vi.fn((_ctx, _scr
 vi.mock('../../src/app/side-views.ts', () => ({ RemoteSideViews: class {
   constructor(_transcript: unknown, _tools: unknown, _screen: unknown, options: RemoteSideViewOptions) { wiring.sideOptions = options }
   presentation() { return wiring.sideFacts }
+  snapshot() { return wiring.sideModel }
+  liveActivity() { return wiring.sideLive }
   selected() { return wiring.side }
   current() { return wiring.currentSide }
   sessionFacts() { return wiring.sideStatus }
@@ -250,7 +258,7 @@ let running: Promise<void> | undefined
 beforeEach(() => {
   vi.clearAllMocks()
   wiring.client = client; wiring.ref = ref; wiring.binding = binding
-  wiring.side = undefined; wiring.sideFacts = undefined; wiring.sideStatus = undefined; wiring.navigation = undefined
+  wiring.side = undefined; wiring.sideFacts = undefined; wiring.sideModel = undefined; wiring.primaryLive = undefined; wiring.sideLive = undefined; wiring.onConversationPublish = undefined; wiring.sideStatus = undefined; wiring.navigation = undefined
   wiring.currentSide = undefined; wiring.closeTarget = undefined; wiring.back = false; wiring.references = []
   wiring.primaryImage = undefined; wiring.sideImage = undefined; wiring.generation = 1; wiring.early = undefined
   wiring.onEditorMount = undefined
@@ -514,6 +522,24 @@ describe('standalone Remote runtime wiring', () => {
     for (const listener of wiring.sideListeners) listener()
     expect(changed).toHaveBeenCalledTimes(2); off()
     wiring.sideOptions!.changed!(); expect(wiring.refreshStatus).toHaveBeenCalled(); expect(wiring.refreshEditor).toHaveBeenCalled()
+    // Displayed activity seam bridges primary and side-view live activity with throttled structural wakeups.
+    const activity = wiring.features!.activity!
+    expect(activity.model()).toMatchObject({ id: 'primary' })
+    expect(activity.liveActivity()).toBeUndefined()
+    expect(activity.cwd()).toBeUndefined()
+    const onActivity = vi.fn()
+    const offActivity = activity.subscribe(onActivity)
+    wiring.primaryLive = { attemptId: 'a1', turn: 1, step: 0, phase: 'thinking', chars: 10, receivedAt: 1, preparing: [] }
+    wiring.onConversationPublish!({})
+    expect(onActivity).toHaveBeenCalledOnce()
+    expect(activity.liveActivity()).toEqual(wiring.primaryLive)
+    wiring.sideModel = { kind: 'transcript', id: 'side', generation: 1, entries: [] } as never
+    wiring.sideLive = { attemptId: 'a2', turn: 1, step: 0, phase: 'composing', chars: 20, receivedAt: 2, preparing: [] }
+    wiring.sideOptions!.onModel!()
+    expect(onActivity).toHaveBeenCalledTimes(2)
+    expect(activity.model()).toBe(wiring.sideModel)
+    expect(activity.liveActivity()).toBe(wiring.sideLive)
+    offActivity()
     wiring.sideOptions!.evicted!(child); expect(wiring.closeChild).toHaveBeenCalledWith(child)
     wiring.sideOptions!.retainOnly!([child]); expect(wiring.retainOnly).toHaveBeenCalledWith([child])
     wiring.sideOptions!.primaryVisible!(false); expect(wiring.setVisible).toHaveBeenCalledWith(false)

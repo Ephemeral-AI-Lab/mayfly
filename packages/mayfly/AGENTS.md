@@ -457,11 +457,15 @@ account methods; API-key balance credentials stay entirely on Host.
   coalesce bursts under their fixed budget and publish immediately when a
   step settles or turn closes. Timers animate labels; domain progress comes
   from native timestamps and projections.
-- The activity row owns live phase, elapsed time, action, and throughput.
-  Its labels come from `transcript/tool-kinds.ts`. It hears of calls the attempt
-  still writes through `mayfly/preparing-calls`, which fires only when that set
-  changes, because a model is published per streamed chunk. The attempt's
-  overlay carries those calls under their durable id, so the durable row wins.
+- The activity row owns live phase, elapsed time, action, token counts, and throughput.
+  Its labels come from `transcript/tool-kinds.ts` and its `⎿` semantic summaries come from
+  the displayed `TranscriptModel` (`transcript/tool-calls.ts`). It bridges live attempt
+  facts (`phase`, `chars`, `outputProgress`, `receivedAt`, `preparing`) through the
+  runtime's throttled `activity` seam (`liveActivityAnnouncer`), which wakes immediately on
+  structural changes (phase, attempt/turn/step, preparing set, or active tool semantic
+  summary) while pure chunk growth rides the periodic tick without bottom-lane
+  recompilation. The attempt's overlay carries preparing calls under their durable id, so
+  the durable row wins.
 - A tool's `placement` and `owner` in `tool-kinds.ts` decide where its calls are
   drawn: the stream records a call, the views own what outlives one. A failed
   call or one waiting on the user is drawn whatever its placement. A field the

@@ -533,4 +533,49 @@ describe('the Agents view owner', () => {
     f.stop()
     expect(f.agentTeam.listeners.size).toBe(0)
   })
+
+  it('keeps subagent TPS alive across clock skew using local progressReceivedAt and clears stale or absent progress', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(100_000)
+    const f = await fixture()
+    f.spawn([call('a', 'Explore', {})])
+    f.setChildren(known({ a: { state: 'running' } }))
+    // Remote Host clock lags 30 seconds behind local clock: updatedAt=70_000 vs now=100_000.
+    f.seam.tree.mockResolvedValueOnce([
+      child('child-a', { outputProgress: { chars: 8_000, initialChars: 400, startedAt: 68_000, updatedAt: 70_000 } }),
+      { kind: 'diagnostic', id: 'diag' as never, parentId: 'session' as never, depth: 1, reason: 'unavailable' },
+    ])
+    await f.enter()
+    await tick()
+    expect(JSON.stringify(f.pane()?.node)).toContain('950 tok/s')
+
+    // Unchanged updatedAt for > 2s clears stale TPS; clearing outputProgress removes tracking.
+    f.seam.tree.mockResolvedValueOnce([
+      child('child-a', { outputProgress: { chars: 8_000, initialChars: 400, startedAt: 68_000, updatedAt: 70_000 } }),
+    ])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await tick()
+    expect(JSON.stringify(f.pane()?.node)).toContain('950 tok/s')
+
+    f.seam.tree.mockResolvedValueOnce([
+      child('child-a', { outputProgress: { chars: 8_000, initialChars: 400, startedAt: 68_000, updatedAt: 70_000 } }),
+    ])
+    await vi.advanceTimersByTimeAsync(2_000)
+    await tick()
+    expect(JSON.stringify(f.pane()?.node)).not.toContain('tok/s')
+
+    f.seam.tree.mockResolvedValueOnce([
+      child('child-a'),
+      child('child-b', { outputProgress: { chars: 2_000, initialChars: 0, startedAt: 69_000, updatedAt: 70_000 } }),
+    ])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await tick()
+    expect(JSON.stringify(f.pane()?.node)).not.toContain('tok/s')
+
+    // Dropping child-b from the tree prunes its tracked progressSeen entry cleanly.
+    f.seam.tree.mockResolvedValueOnce([])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await tick()
+    f.stop()
+  })
 })

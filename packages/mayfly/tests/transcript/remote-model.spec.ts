@@ -213,7 +213,7 @@ function assistant(text: string, turn: number, seq: number, file = false): Sessi
   }
 }
 
-function live(text: string, turn: number, seq: number, index: number) {
+function live(text: string, turn: number, seq: number, index: number, attemptId = 'attempt-1') {
   return {
     type: 'transient' as const,
     event: {
@@ -221,7 +221,7 @@ function live(text: string, turn: number, seq: number, index: number) {
       seq,
       time: Math.round(seq * 10),
       data: {
-        attemptId: 'attempt-1' as LlmAttemptId,
+        attemptId: attemptId as LlmAttemptId,
         turn,
         step: 0,
         chunk: { type: 'text-delta' as const, index, text },
@@ -756,9 +756,13 @@ describe('RemoteConversationModelSource', () => {
     events.append(turn(2, 1))
     events.append(live('late previous turn', 1, 2, 0))
     expect(source.snapshot().live).toBeUndefined()
+    expect(source.liveActivity()).toBeUndefined()
+    events.append(live('active turn', 2, 2.5, 0, 'attempt-2'))
+    expect(source.liveActivity()).toMatchObject({ attemptId: 'attempt-2', turn: 2, step: 0, phase: 'composing', chars: 11 })
     events.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(3), time: 30, data: { turn: 2, reason: { kind: 'completed' } } } })
     events.append(live('late completed turn', 2, 4, 0))
     expect(source.snapshot().live).toBeUndefined()
+    expect(source.liveActivity()).toBeUndefined()
     source.dispose()
   })
 

@@ -14,7 +14,7 @@ import { alignDiffLines, diffModel, trimContext } from '../core/diff-align.ts'
 import { sanitizePluginText } from '../core/plugin-view.ts'
 import { argumentDetail } from '@ephemeral-ai/mayfly-host/conversation'
 import type { MayflyTranslate } from '../frontend/locale.ts'
-import { isCancelled, type CommandCallModel, type ProcessActivity, type ReadCallModel, type SearchCallModel, type ToolInterruption, type TranscriptEntryModel, type TranscriptPatchFileModel } from '../frontend/models.ts'
+import { isCancelled, type CommandCallModel, type ProcessActivity, type ReadCallModel, type SearchCallModel, type ToolInterruption, type TranscriptEntryModel, type TranscriptModel, type TranscriptPatchFileModel } from '../frontend/models.ts'
 import type { StreamRow } from '../components/transcript-view.ts'
 import type { ToolBodyRow, ToolCodeFacts, ToolCommandFacts, ToolDiffHunk, ToolFieldRow, ToolImageFacts, ToolLineState, ToolOutputFacts, ToolPatchFile, ToolSectionBlock, ToolStat } from '../components/tool-line.ts'
 import { compactElapsedMs } from './agent-presentation.ts'
@@ -295,12 +295,57 @@ function nameOf(name: string): string {
 /**
  * A tool's name as the activity row says it, where nothing else names its server.
  * @param name - the name as the model requested it.
+ * @param serverArg - optional `server` argument for built-in MCP resource tools.
  * @returns `Read`, or `github › get_issue`.
  */
-export function flightName(name: string): string {
+export function flightName(name: string, serverArg?: string): string {
   if (toolActivity(name) !== 'mcp') return nameOf(name)
-  const { server, tool } = mcpNameOf(name)
+  const { server, tool } = mcpNameOf(name, serverArg)
   return server === undefined ? tool : `${server} › ${tool}`
+}
+
+/** Semantic summary of one in-flight, preparing, or waiting tool call for the activity row's `⎿` line. */
+export interface FlightSummary {
+  /** Leading tool label (`Bash`, `Write`, `github › get_issue`, or `Bash(git status)`). */
+  readonly head: string
+  /** Optional semantic detail after ` · ` (description, path, pattern, query, host/path, salient arg). */
+  readonly detail?: string
+  /** Where `detail` elides on narrow rows (`'middle'` for file paths, `'end'` otherwise). */
+  readonly detailCut?: 'end' | 'middle'
+}
+
+/** Semantic classification and summary of one active tool call read from the displayed `TranscriptModel`. */
+export interface FlightCallMetadata {
+  readonly callId: string
+  readonly name: string
+  readonly activity: ProcessActivity
+  /** MCP server name (from `mcp__server__tool` or `server` arg on `*_mcp_resource*`). */
+  readonly server?: string
+  /** Display name for mixed-tool lists (`Bash`, `Read`, `github › get_issue`). */
+  readonly displayName: string
+  /** Concise semantic summary for the `⎿` line, absent when no semantic target/detail is available yet. */
+  readonly summary?: FlightSummary
+  readonly preparing: boolean
+  readonly startedAt?: number
+}
+
+/**
+ * Classify one tool call for the activity header, accounting for `str_replace_editor` commands (both streaming and
+ * complete) as well as presenter-resolved activity categories.
+ * @param name - tool name exactly as the model requested it.
+ * @param args - raw JSON (or partial streaming JSON) arguments, when available.
+ * @param resolved - presenter-resolved activity from `TranscriptModel`, when available.
+ * @returns the process activity the call counts under.
+ */
+export function flightActivityOf(name: string, args?: string, resolved?: ProcessActivity): ProcessActivity {
+  if (name === 'str_replace_editor') {
+    if (resolved !== undefined && resolved !== 'tools') return resolved
+    const command = args === undefined ? undefined : partialStrings(args).fields['command']
+    if (command === 'view') return 'read'
+    if (command === 'create') return 'write'
+    if (command !== undefined) return 'edit'
+  }
+  return resolved ?? toolActivity(name)
 }
 
 const NO_ROWS: Body = { rows: [], total: 0 }
@@ -2537,4 +2582,164 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
       }
     }),
   }
+}
+
+/** Semantic summary for one Bash/shell command (`Bash · <description>`, `Bash(<short cmd>)`, or `Bash · <first line>`). */
+function bashFlightSummary(displayName: string, rawCommand: string | undefined, rawDescription: string | undefined): FlightSummary | undefined {
+  const description = rawDescription === undefined ? undefined : flat(rawDescription, DESCRIPTION_MAX_CHARS)
+  if (description !== undefined) return { head: displayName, detail: description }
+  const cmd = cleanCommand(rawCommand)
+  if (cmd === undefined) return undefined
+  if (cmd.short) return { head: `${displayName}(${cmd.full.trim()})` }
+  return { head: displayName, detail: ellipsize(`${cmd.lines[0]!}${cmd.lines.length > 1 ? ' …' : ''}`, TARGET_MAX_CHARS) }
+}
+
+/** Resolve semantic classification and `⎿` summary for one lone `TranscriptToolModel` (preparing, running, or waiting). */
+export function flightSummaryOf(entry: ToolEntry, cwd: string | undefined, t: MayflyTranslate): FlightCallMetadata {
+  const activity = flightActivityOf(entry.name, entry.arguments, entry.activity)
+  const partial = partialStrings(entry.arguments)
+  const fields = partial.fields
+  const parsed = entry.preparing === undefined ? parseJsonObject(entry.arguments) : undefined
+  const baseName = nameOf(entry.name)
+  const base = { callId: entry.callId, name: entry.name, activity, preparing: entry.preparing !== undefined, startedAt: entry.startedAt }
+
+  if (activity === 'mcp') {
+    const isResource = isMcpResourceTool(entry.name)
+    const serverArg = isResource ? readStringField(parsed, 'server') ?? fields['server'] : undefined
+    const { server } = mcpNameOf(entry.name, serverArg)
+    const head = flightName(entry.name, serverArg)
+    const argTarget = mcpArguments(entry.arguments, isResource ? MCP_RESOURCE_OMIT_SERVER : undefined).target
+    const detail = argTarget === undefined ? undefined : sanitizePluginText(argTarget)
+    const summary: FlightSummary | undefined = server === undefined && detail === undefined
+      ? undefined
+      : { head, ...(detail === undefined ? {} : { detail }) }
+    return { ...base, ...(server === undefined ? {} : { server }), displayName: head, ...(summary === undefined ? {} : { summary }) }
+  }
+
+  let summary: FlightSummary | undefined
+  if (activity === 'commands') {
+    const rawDesc = entry.terminal?.description ?? entry.execute?.note ?? fields['description']
+    const rawCmd = entry.terminal?.command ?? entry.execute?.input ?? fields['command'] ?? (entry.name === 'terminal_send' ? fields['text'] : undefined)
+    summary = bashFlightSummary(baseName, rawCmd, rawDesc)
+  } else if (entry.name === 'apply_patch') {
+    const files = entry.change?.files ?? patchFiles(fields['input'] ?? '')
+    if (files.length === 1) summary = { head: baseName, detail: sanitizePluginText(underCwd(files[0]!.path, cwd)), detailCut: 'middle' }
+    else if (files.length > 1) summary = { head: baseName, detail: t('{count} files', { count: files.length }) }
+  } else if (activity === 'read' || activity === 'readImage' || activity === 'write' || activity === 'edit') {
+    const rawPath = entry.change?.path ?? fields['file_path'] ?? fields['path'] ?? (entry.detail !== '' && entry.detail !== entry.name ? entry.detail : undefined)
+    if (rawPath !== undefined) summary = { head: baseName, detail: sanitizePluginText(underCwd(rawPath, cwd)), detailCut: 'middle' }
+  } else if (activity === 'search' && !isInspectTool(entry.name)) {
+    const pattern = fields['pattern']
+    if (pattern !== undefined && pattern !== '') {
+      const raw = entry.name === 'glob' ? pattern : `"${pattern}"`
+      summary = { head: baseName, detail: ellipsize(sanitizePluginText(raw), TARGET_MAX_CHARS) }
+    }
+  } else if (activity === 'webSearch') {
+    const queries = Array.isArray(parsed?.['queries'])
+      ? parsed['queries'].filter((q): q is string => typeof q === 'string' && q.trim() !== '')
+      : partial.arrays?.['queries']?.filter(q => q.trim() !== '')
+    const fallbackQuery = fields['query'] ?? (entry.detail !== '' && entry.detail !== entry.name ? entry.detail : undefined)
+    const detail = queries !== undefined && queries.length > 0
+      ? ellipsize(queries.map(q => `"${sanitizePluginText(q.trim())}"`).join(', '), TARGET_MAX_CHARS)
+      : fallbackQuery === undefined ? undefined : ellipsize(`"${sanitizePluginText(fallbackQuery)}"`, TARGET_MAX_CHARS)
+    if (detail !== undefined) summary = { head: baseName, detail }
+  } else if (activity === 'webFetch') {
+    const url = entry.web?.kind === 'fetch' ? entry.web.url : fields['url'] ?? (entry.detail !== '' && entry.detail !== entry.name ? entry.detail : undefined)
+    if (url !== undefined) summary = { head: baseName, detail: ellipsize(sanitizePluginText(shortUrl(url)), TARGET_MAX_CHARS) }
+  } else if (activity === 'code') {
+    const rawTitle = entry.generic?.callTitle
+    const title = rawTitle !== undefined && rawTitle !== entry.name && rawTitle !== baseName ? flat(rawTitle, DESCRIPTION_MAX_CHARS) : undefined
+    const desc = title ?? (fields['description'] === undefined ? undefined : flat(fields['description'], DESCRIPTION_MAX_CHARS))
+      ?? (entry.detail !== '' && entry.detail !== entry.name ? ellipsize(sanitizePluginText(entry.detail), DESCRIPTION_MAX_CHARS) : undefined)
+    if (desc !== undefined) summary = { head: baseName, detail: desc }
+  } else if (activity === 'subagents') {
+    const subName = readStringField(parsed, 'name') ?? fields['name']
+    const subDesc = readStringField(parsed, 'description') ?? fields['description'] ?? readStringField(parsed, 'label') ?? fields['label']
+    const detail = [
+      subName === undefined ? undefined : `@${sanitizePluginText(subName)}`,
+      subDesc === undefined ? undefined : flat(subDesc, DESCRIPTION_MAX_CHARS),
+    ].filter((part): part is string => part !== undefined).join(' · ')
+    if (detail !== '') summary = { head: baseName, detail }
+  } else {
+    const rawTitle = entry.generic?.callTitle ?? entry.title
+    const genericTitle = rawTitle !== undefined && rawTitle !== entry.name && rawTitle !== baseName
+      ? ellipsize(sanitizePluginText(rawTitle), DESCRIPTION_MAX_CHARS)
+      : undefined
+    const coord = activity === 'tools' ? coordinationPresentation(entry, parsed, fields, cwd, t) : undefined
+    const coordDetail = coord === undefined ? undefined : [coord.target, coord.description].filter((part): part is string => part !== undefined).join(' · ') || undefined
+    const planTitle = entry.name === 'exit_plan_mode' ? planHeading(entry, fields['plan']) : undefined
+    const salientRaw = entry.preparing === undefined ? entry.detail : argumentDetail(fields)
+    const salient = salientRaw !== '' && salientRaw !== entry.name && salientRaw !== baseName ? ellipsize(sanitizePluginText(salientRaw), TARGET_MAX_CHARS) : undefined
+    const detail = ownedTarget(entry)
+      ?? (isInspectTool(entry.name) ? inspectTarget(entry, fields) : undefined)
+      ?? coordDetail
+      ?? planTitle
+      ?? genericTitle
+      ?? salient
+    if (detail !== undefined) summary = { head: baseName, detail: sanitizePluginText(detail) }
+  }
+
+  return { ...base, displayName: baseName, ...(summary === undefined ? {} : { summary }) }
+}
+
+/** Index semantic metadata for every unsettled (pending or preparing) call in the displayed `TranscriptModel`. */
+export function flightMetadataOf(
+  model: TranscriptModel | undefined,
+  cwd: string | undefined,
+  t: MayflyTranslate,
+): ReadonlyMap<string, FlightCallMetadata> {
+  const map = new Map<string, FlightCallMetadata>()
+  if (model === undefined) return map
+  const record = (entry: TranscriptEntryModel): void => {
+    if (entry.kind === 'transcript-tool') {
+      if (entry.result !== undefined) return
+      if (!map.has(entry.callId)) map.set(entry.callId, flightSummaryOf(entry, cwd, t))
+      return
+    }
+    if (entry.kind === 'transcript-command-group') {
+      for (const call of entry.commands) {
+        if (call.state !== 'pending' || map.has(call.callId)) continue
+        const displayName = nameOf(call.name)
+        const summary = bashFlightSummary(displayName, call.command, call.description)
+        map.set(call.callId, {
+          callId: call.callId, name: call.name, activity: call.activity, displayName,
+          ...(summary === undefined ? {} : { summary }), preparing: false, startedAt: call.startedAt,
+        })
+      }
+      return
+    }
+    if (entry.kind === 'transcript-read-group') {
+      for (const call of entry.reads) {
+        if (call.state !== 'pending' || map.has(call.callId)) continue
+        const displayName = nameOf(call.name)
+        const detail = call.path !== undefined
+          ? sanitizePluginText(underCwd(call.path, cwd))
+          : call.label !== undefined && call.label !== call.name ? ellipsize(sanitizePluginText(call.label), TARGET_MAX_CHARS) : undefined
+        map.set(call.callId, {
+          callId: call.callId, name: call.name, activity: call.activity, displayName,
+          ...(detail === undefined ? {} : { summary: { head: displayName, detail, ...(call.path !== undefined ? { detailCut: 'middle' as const } : {}) } }),
+          preparing: false, startedAt: call.startedAt,
+        })
+      }
+      return
+    }
+    if (entry.kind === 'transcript-search-group') {
+      for (const call of entry.searches) {
+        if (call.state !== 'pending' || map.has(call.callId)) continue
+        const displayName = nameOf(call.name)
+        const raw = call.pattern !== undefined
+          ? call.name === 'glob' ? call.pattern : `"${call.pattern}"`
+          : call.detail !== '' && call.detail !== call.name ? call.detail : undefined
+        const detail = raw === undefined ? undefined : ellipsize(sanitizePluginText(raw), TARGET_MAX_CHARS)
+        map.set(call.callId, {
+          callId: call.callId, name: call.name, activity: call.activity, displayName,
+          ...(detail === undefined ? {} : { summary: { head: displayName, detail } }),
+          preparing: false, startedAt: call.startedAt,
+        })
+      }
+    }
+  }
+  for (const entry of model.entries) if ('kind' in entry && entry.kind.startsWith('transcript-')) record(entry as TranscriptEntryModel)
+  for (const entry of model.live?.entries ?? []) record(entry)
+  return map
 }

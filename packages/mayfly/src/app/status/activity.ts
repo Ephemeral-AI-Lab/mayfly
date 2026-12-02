@@ -1,35 +1,54 @@
 /**
- * Presentation-only activity derivation from official Facts, Conversation, and Session snapshots.
+ * Presentation-only activity derivation from official Facts, Conversation, live-attempt, and Transcript snapshots.
  * @module @ephemeral-ai/mayfly/app/status/activity
  */
 
-import type { ConversationFacts, ConversationProjection, OutputProgress } from '@ephemeral-ai/mayfly-host/types'
+import type { ConversationEntry, ConversationFacts, ConversationProjection, OutputProgress } from '@ephemeral-ai/mayfly-host/types'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
-import type { TranscriptModel } from '../../frontend/models.ts'
+import type { ActivityInfo, ActivityTailSegment } from '../../components/activity-row.ts'
+import type { RemoteLiveActivity } from '../../conversation/live.ts'
+import { interpolateLocaleMessage } from '../../frontend/locale.ts'
+import type { ProcessActivity, TranscriptModel } from '../../frontend/models.ts'
 import { toolActivity } from '../../transcript/process-activity.ts'
 import { formatTokens } from '../../transcript/status-context-model.ts'
-import { flightName } from '../../transcript/tool-calls.ts'
+import { flightMetadataOf, flightName, type FlightCallMetadata, type FlightSummary } from '../../transcript/tool-calls.ts'
 import { mcpNameOf } from '../../transcript/tool-calls-mcp.ts'
 import { kindOf } from '../../transcript/tool-kinds.ts'
 
-/** One in-flight tool used by the activity label and detail line. */
+/** One in-flight or preparing tool used by the activity label and `⎿` semantic summary line. */
 export interface RemoteActivityCall {
   readonly callId: string
   readonly name: string
-  /** When it started; a call whose arguments still stream has not. */
+  /** Resolved process category (accounting for `str_replace_editor` commands, presenters, and MCP resource tools). */
+  readonly activity?: ProcessActivity
+  /** Resolved MCP server name (including `server` arg on `*_mcp_resource*`). */
+  readonly server?: string
+  /** Display name for mixed-tool summaries (`Bash`, `Read`, `github › get_issue`). */
+  readonly displayName?: string
+  /** Concise semantic summary for the `⎿` line (`head` + optional `detail`). */
+  readonly summary?: FlightSummary
+  /** When the call started (or first streamed delta arrived). */
   readonly startedAt?: number
   readonly preparing: boolean
 }
 
-/** Read-only activity facts derived anew from each official projection snapshot. */
+/** Read-only activity facts derived anew from each official projection and active live attempt. */
 export interface RemoteActivitySnapshot {
   readonly active: boolean
   readonly phase: 'idle' | 'diving' | 'thinking' | 'writing' | 'tool'
   readonly turn: number
   readonly turnStartedAt?: number
   readonly outputProgress?: OutputProgress
+  /** Local wall-clock time (`Date.now()`) when live `outputProgress` last updated, for clock-skew-safe staleness. */
+  readonly outputReceivedAt?: number
   readonly flowDownChars: number
+  /** Turn cumulative settled total tokens (`facts.epochTokens`), when reported. */
+  readonly epochTokens?: number
+  /** Turn cumulative settled output tokens (`facts.epochOutputTokens`), when reported. */
+  readonly epochOutputTokens?: number
+  /** Active unsettled attempt's streamed character total. */
+  readonly liveChars?: number
   readonly inFlight: readonly RemoteActivityCall[]
   readonly latestOutcome?: string
 }
@@ -62,6 +81,8 @@ export function deriveRemoteActivity(
       ...facts.turnStartedAt === undefined ? {} : { turnStartedAt: facts.turnStartedAt },
       ...facts.outputProgress === undefined ? {} : { outputProgress: facts.outputProgress },
       flowDownChars: facts.flowDownChars,
+      ...facts.epochTokens === undefined ? {} : { epochTokens: facts.epochTokens },
+      ...facts.epochOutputTokens === undefined ? {} : { epochOutputTokens: facts.epochOutputTokens },
       inFlight: [
         ...(facts.inFlight ?? []).map(call => ({ callId: call.callId, name: call.name, startedAt: call.startedAt, preparing: false })),
         // A spawn is in flight until the Harness acknowledges it; after that the Agents view has it.
@@ -82,7 +103,10 @@ export function deriveRemoteActivity(
       preparing: false,
     }]
   })
-  const streaming = entries.findLast(entry => (entry.kind === 'assistant' || entry.kind === 'thinking') && entry.streaming)
+  const streaming = entries.findLast(
+    (entry): entry is Extract<ConversationEntry, { readonly kind: 'assistant' | 'thinking' }> =>
+      (entry.kind === 'assistant' || entry.kind === 'thinking') && entry.streaming,
+  )
   const active = session?.running === true || (turn !== undefined && turn.endedAt === undefined && projection?.streaming === true)
   const phase = !active ? 'idle' as const
     : inFlight.length > 0 ? 'tool' as const
@@ -94,11 +118,78 @@ export function deriveRemoteActivity(
     phase,
     turn: turnId,
     ...turn?.startedAt === undefined ? {} : { turnStartedAt: turn.startedAt },
-    ...streaming?.kind === 'thinking' && streaming.outputProgress !== undefined ? { outputProgress: streaming.outputProgress } : {},
+    ...streaming?.outputProgress === undefined ? {} : { outputProgress: streaming.outputProgress },
     flowDownChars: entries.reduce((sum, entry) => sum + (entry.kind === 'assistant' ? entry.text.length : 0), 0),
     inFlight,
     ...turn?.outcome === undefined ? {} : { latestOutcome: turn.outcome },
   }
+}
+
+/**
+ * Merge transient live-attempt activity over durable facts when the live attempt belongs to the active turn and an
+ * unsettled step, never resurrecting a completed turn or double-counting a settled step.
+ */
+export function mergeLiveActivity(
+  base: RemoteActivitySnapshot,
+  live: RemoteLiveActivity | undefined,
+  projection: ConversationProjection | undefined,
+): RemoteActivitySnapshot {
+  if (live === undefined) return base
+  if (base.turn > 0 && live.turn < base.turn) return base
+  if (live.turn === base.turn && !base.active && base.latestOutcome !== undefined) return base
+  if (projection?.settledSteps.includes(`${String(live.turn)}:${String(live.step)}`) === true) return base
+  if (projection?.turns.some(turn => turn.turn > live.turn || (turn.turn === live.turn && turn.endedAt !== undefined)) === true) return base
+  const sameTurn = base.turn === 0 || live.turn === base.turn
+  const durableInFlight = sameTurn ? base.inFlight : []
+  const durableIds = new Set(durableInFlight.map(call => call.callId))
+  const preparing: RemoteActivityCall[] = live.preparing
+    .filter(call => !durableIds.has(call.callId))
+    .map(call => ({ callId: call.callId, name: call.name, startedAt: call.startedAt, preparing: true }))
+  const inFlight = [...durableInFlight, ...preparing]
+  const phase: RemoteActivitySnapshot['phase'] = inFlight.length > 0
+    ? 'tool'
+    : live.phase === 'thinking'
+      ? 'thinking'
+      : live.phase === 'composing'
+        ? 'writing'
+        : base.phase === 'idle' ? 'diving' : base.phase
+  const hasRunningDurable = durableInFlight.length > 0 && preparing.length === 0
+  const outputProgress = live.outputProgress !== undefined && !hasRunningDurable
+    ? live.outputProgress
+    : hasRunningDurable ? undefined : sameTurn ? base.outputProgress : undefined
+  return {
+    active: true,
+    phase,
+    turn: Math.max(base.turn, live.turn),
+    ...(sameTurn && base.turnStartedAt !== undefined ? { turnStartedAt: base.turnStartedAt } : {}),
+    ...(outputProgress === undefined ? {} : { outputProgress }),
+    ...(live.outputProgress !== undefined && !hasRunningDurable ? { outputReceivedAt: live.receivedAt } : {}),
+    flowDownChars: sameTurn ? base.flowDownChars : 0,
+    ...(sameTurn && base.epochTokens !== undefined ? { epochTokens: base.epochTokens } : {}),
+    ...(sameTurn && base.epochOutputTokens !== undefined ? { epochOutputTokens: base.epochOutputTokens } : {}),
+    liveChars: live.chars,
+    inFlight,
+  }
+}
+
+/** Enrich in-flight and preparing calls with semantic metadata resolved from the displayed `TranscriptModel`. */
+export function enrichActivityCalls(
+  calls: readonly RemoteActivityCall[],
+  metadata: ReadonlyMap<string, FlightCallMetadata>,
+): readonly RemoteActivityCall[] {
+  if (metadata.size === 0) return calls
+  return calls.map(call => {
+    const meta = metadata.get(call.callId)
+    if (meta === undefined) return call
+    return {
+      ...call,
+      activity: meta.activity,
+      ...(meta.server === undefined ? {} : { server: meta.server }),
+      displayName: meta.displayName,
+      ...(meta.summary === undefined ? {} : { summary: meta.summary }),
+      ...(call.startedAt === undefined && meta.startedAt !== undefined ? { startedAt: meta.startedAt } : {}),
+    }
+  })
 }
 
 /** Compact non-negative elapsed milliseconds. */
@@ -109,15 +200,38 @@ export function remoteCompactElapsedMs(ms: number): string {
   return `${String(Math.floor(seconds / 3_600))}h ${String(Math.floor((seconds % 3_600) / 60))}m ${String(seconds % 60)}s`
 }
 
-/** Approximate output tokens from streamed characters. */
-export function remoteOutputCounter(chars: number): string {
-  const tokens = Math.floor(chars / 4)
-  return tokens > 0 ? `↓${formatTokens(tokens)}` : ''
+/**
+ * Turn cumulative input (`↑`) and output (`↓`) tokens matching the Agents panel:
+ * `↑` counts settled input tokens (`epochTokens - epochOutputTokens`); `↓` sums settled `epochOutputTokens` with live
+ * streamed estimate (`Math.floor(liveChars / 4)`), falling back to `flowDownChars` when `epochOutputTokens` is absent.
+ */
+export function remoteTokenCounter(
+  snapshot: Pick<RemoteActivitySnapshot, 'epochTokens' | 'epochOutputTokens' | 'liveChars' | 'flowDownChars'>,
+): string {
+  const inputTokens = snapshot.epochTokens === undefined
+    ? 0
+    : Math.max(0, snapshot.epochTokens - (snapshot.epochOutputTokens ?? 0))
+  const liveOut = snapshot.liveChars !== undefined
+    ? Math.floor(snapshot.liveChars / 4)
+    : snapshot.epochOutputTokens === undefined || snapshot.epochOutputTokens === 0
+      ? Math.floor(snapshot.flowDownChars / 4)
+      : 0
+  const outputTokens = (snapshot.epochOutputTokens ?? 0) + liveOut
+  const parts = [
+    ...inputTokens > 0 ? [`↑${formatTokens(inputTokens)}`] : [],
+    ...outputTokens > 0 ? [`↓${formatTokens(outputTokens)}`] : [],
+  ]
+  return parts.join(' ')
 }
 
-/** Current output rate while the stream is active; no synthetic rate for missing progress. */
-export function remoteOutputRate(progress: OutputProgress | undefined, now: number): string {
-  if (progress === undefined || now - progress.updatedAt > 2_000) return ''
+/**
+ * Current output rate while the stream is active; no synthetic rate for missing progress.
+ * Uses local `receivedAt` (when supplied) for the 2-second staleness check while computing throughput on producer
+ * timestamps (`updatedAt - startedAt >= 250ms`), avoiding cross-host clock-skew dropouts.
+ * `'tok/s'` stays untranslated across all locales.
+ */
+export function remoteOutputRate(progress: OutputProgress | undefined, now: number, receivedAt?: number): string {
+  if (progress === undefined || now - (receivedAt ?? progress.updatedAt) > 2_000) return ''
   const elapsed = progress.updatedAt - progress.startedAt
   if (elapsed < 250) return ''
   return `${String(Math.round((progress.chars - progress.initialChars) / 4 * 1_000 / elapsed))} tok/s`
@@ -126,10 +240,19 @@ export function remoteOutputRate(progress: OutputProgress | undefined, now: numb
 /** How long the oldest of several calls must have run before the row says so. */
 const OLDEST_SHOWN_MS = 10_000
 
+function flightActivity(call: RemoteActivityCall): ProcessActivity {
+  return call.activity ?? toolActivity(call.name)
+}
+
+function flightServer(call: RemoteActivityCall, activity: ProcessActivity): string | undefined {
+  if (activity !== 'mcp') return undefined
+  return call.server ?? mcpNameOf(call.name).server
+}
+
 /** What a call's label is shared with: its category, or for an MCP tool its server. */
-function flightKey(name: string): string {
-  const activity = toolActivity(name)
-  return activity === 'mcp' ? `mcp:${mcpNameOf(name).server ?? ''}` : activity
+function flightKey(call: RemoteActivityCall): string {
+  const activity = flightActivity(call)
+  return activity === 'mcp' ? `mcp:${flightServer(call, activity) ?? ''}` : activity
 }
 
 /**
@@ -141,57 +264,109 @@ export function remoteFlightLabel(calls: readonly RemoteActivityCall[]): { reado
   const first = calls[0]
   if (first === undefined) return { key: 'Deep diving' }
   const preparing = calls.every(call => call.preparing)
-  if (new Set(calls.map(call => flightKey(call.name))).size > 1) {
+  if (new Set(calls.map(flightKey)).size > 1) {
     return { key: preparing ? 'Preparing {count} tool calls' : 'Running {count} tools', values: { count: calls.length } }
   }
-  const activity = toolActivity(first.name)
-  const server = activity === 'mcp' ? mcpNameOf(first.name).server : undefined
+  const activity = flightActivity(first)
+  const server = flightServer(first, activity)
   if (server !== undefined) return { key: preparing ? 'Preparing to call {server}' : 'Calling {server}', values: { server } }
   return { key: kindOf(activity)[preparing ? 'preparing' : 'running'] }
 }
 
 /**
- * What the row adds to that label: how many of one tool are in flight and how long the oldest has run, and under it the names
- * of different tools. The stream's own lines say each call's arguments.
- * @param calls - the calls in flight.
- * @param now - the time.
- * @param t - translator of the activity namespace.
- * @returns the muted tail, and the line under the header when the tools differ.
+ * Priority-1 header tail and `⎿` semantic summary for calls in flight:
+ * - Single call: call (or turn) elapsed + its semantic summary (`Bash · <desc>`, `Write · <path>`, `server › tool · args`).
+ * - Multiple calls of one kind: `{count} in flight` + `oldest {elapsed}` (>= 10s, or preparing elapsed) + first call's
+ *   summary with `(+N more)` (or distinct tool names when no summary is available).
+ * - Mixed calls: `oldest {elapsed}` (>= 10s) + bounded distinct tool names (`Bash · Read · github › get_issue`).
  */
-export function remoteFlightDetail(calls: readonly RemoteActivityCall[], now: number, t: MayflyTranslate): { readonly tail: readonly string[], readonly info?: string } {
-  const names = [...new Set(calls.map(call => flightName(call.name)))]
+export function remoteFlightDetail(
+  calls: readonly RemoteActivityCall[],
+  now: number,
+  t: MayflyTranslate,
+  turnStartedAt?: number,
+): { readonly tail: readonly ActivityTailSegment[], readonly info?: ActivityInfo } {
+  if (calls.length === 0) return { tail: [] }
+  const allPreparing = calls.every(call => call.preparing)
+  const sameKind = new Set(calls.map(flightKey)).size <= 1
+  const names = [...new Set(calls.map(call => call.displayName ?? flightName(call.name, call.server)))]
   const starts = calls.flatMap(call => call.startedAt === undefined ? [] : [call.startedAt])
-  const oldest = starts.length === 0 ? 0 : now - Math.min(...starts)
-  const tail = calls.length < 2 ? [] : [
-    ...names.length === 1 ? [t('{count} in flight', { count: calls.length })] : [],
-    ...oldest >= OLDEST_SHOWN_MS ? [t('oldest {elapsed}', { elapsed: remoteCompactElapsedMs(oldest) })] : [],
-  ]
-  if (names.length < 2) return { tail }
-  return { tail, info: `${names.slice(0, 3).join(' · ')}${names.length > 3 ? ` ${t('+{count} more', { count: names.length - 3 })}` : ''}` }
+  const tail: ActivityTailSegment[] = []
+
+  if (calls.length === 1) {
+    const since = starts[0] ?? turnStartedAt
+    if (since !== undefined) tail.push({ text: remoteCompactElapsedMs(Math.max(0, now - since)), priority: 1 })
+    const summary = calls[0]!.summary
+    return { tail, ...(summary === undefined ? {} : { info: summary }) }
+  }
+
+  if (sameKind) tail.push({ text: t('{count} in flight', { count: calls.length }), priority: 1 })
+  if (allPreparing) {
+    const since = starts.length > 0 ? Math.min(...starts) : turnStartedAt
+    if (since !== undefined) tail.push({ text: remoteCompactElapsedMs(Math.max(0, now - since)), priority: 1 })
+  } else if (starts.length > 0) {
+    const oldest = Math.max(0, now - Math.min(...starts))
+    if (oldest >= OLDEST_SHOWN_MS) tail.push({ text: t('oldest {elapsed}', { elapsed: remoteCompactElapsedMs(oldest) }), priority: 1 })
+  }
+
+  if (sameKind) {
+    const primary = calls.find(call => call.summary !== undefined)?.summary
+    if (primary !== undefined) {
+      return { tail, info: { ...primary, suffix: t('(+{count} more)', { count: calls.length - 1 }) } }
+    }
+    if (names.length < 2) return { tail }
+  }
+  return {
+    tail,
+    info: {
+      head: names.slice(0, 3).join(' · '),
+      ...(names.length > 3 ? { suffix: t('+{count} more', { count: names.length - 3 }) } : {}),
+    },
+  }
 }
 
 /**
- * The calls whose arguments still stream, read from the attempt's overlay.
- * @param model - the displayed conversation.
- * @returns each call's id and name.
+ * Compact structural signature of live activity for throttled notifications: changes on phase, attempt/turn/step,
+ * preparing call set, or any active tool's semantic summary — never on pure character/token growth.
  */
-export function preparingCalls(model: TranscriptModel): readonly { readonly callId: string, readonly name: string }[] {
-  return (model.live?.entries ?? []).flatMap(entry => entry.kind === 'transcript-tool' && entry.preparing !== undefined ? [{ callId: entry.callId, name: entry.name }] : [])
+export function liveActivitySignature(
+  live: RemoteLiveActivity | undefined,
+  model: TranscriptModel | undefined,
+  cwd: string | undefined,
+  t: MayflyTranslate = interpolateLocaleMessage,
+): string {
+  const meta = flightMetadataOf(model, cwd, t)
+  const calls = [...meta.values()].map(item => [
+    item.callId,
+    item.activity,
+    item.server ?? '',
+    item.preparing ? '1' : '0',
+    item.summary?.head ?? '',
+    item.summary?.detail ?? '',
+  ])
+  return JSON.stringify([
+    live?.attemptId ?? '',
+    live?.turn ?? -1,
+    live?.step ?? -1,
+    live?.phase ?? '',
+    live?.preparing.map(call => call.callId) ?? [],
+    calls,
+  ])
 }
 
 /**
- * Tell the activity row which calls are being prepared, only when that changes: a model is published per streamed chunk, and
- * the row's label does not move with the characters.
- * @param emit - where to announce them.
- * @returns what to call with each published model.
+ * Notify the activity controller only when live structural state changes (phase, attempt, preparing calls, or active
+ * tool semantic summaries), keeping pure character/token chunks on the periodic tick without bottom-lane recompilation.
  */
-export function preparingAnnouncer(emit: (calls: ReturnType<typeof preparingCalls>) => void): (model: TranscriptModel) => void {
-  let shown = ''
-  return (model) => {
-    const calls = preparingCalls(model)
-    const shape = calls.map(call => call.callId).join('\0')
-    if (shape === shown) return
-    shown = shape
-    emit(calls)
+export function liveActivityAnnouncer(
+  emit: () => void,
+  t: MayflyTranslate = interpolateLocaleMessage,
+): (live: RemoteLiveActivity | undefined, model: TranscriptModel | undefined, cwd: string | undefined) => void {
+  let shown = liveActivitySignature(undefined, undefined, undefined, t)
+  return (live, model, cwd) => {
+    const next = liveActivitySignature(live, model, cwd, t)
+    if (next === shown) return
+    shown = next
+    emit()
   }
 }
