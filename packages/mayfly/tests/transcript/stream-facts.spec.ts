@@ -775,3 +775,45 @@ describe('running Bash command identity across ticks', () => {
     expect(g2).not.toBe(g1)
   })
 })
+
+describe('read_image references and large read/search group folding', () => {
+  it('registers read_image attachments into imageRefs and folds >8-item Read groups until opened', () => {
+    const imageRefs = new Map<string, { readonly attachmentId: string, readonly mediaType: string }>()
+    const imgGroup: TranscriptEntryModel = {
+      ...base(1), id: 'rg:img', kind: 'transcript-read-group', step: 0,
+      reads: [{
+        callId: 'ri-1', activity: 'readImage', detail: 'shot.png', seq: 1, updatedSeq: 1, turn: 1, step: 0,
+        name: 'read_image', startedAt: 0, endedAt: 100, state: 'ok', path: 'shot.png',
+        image: { attachmentId: 'att-tool-1', mediaType: 'image/png', width: 640, height: 480, bytes: 2048 },
+      }],
+    }
+    const manyReads: TranscriptEntryModel = {
+      ...base(1), id: 'rg:many', kind: 'transcript-read-group', step: 1,
+      reads: Array.from({ length: 12 }, (_, index) => ({
+        callId: `r-${String(index)}`, activity: 'read' as const, detail: `src/f${String(index)}.ts`,
+        seq: 10 + index, updatedSeq: 10 + index, turn: 1, step: 1, name: 'read', startedAt: 0, endedAt: 50,
+        state: 'ok' as const, path: `src/f${String(index)}.ts`, range: { first: 1, last: 5 }, totalLines: 5,
+        previewLines: [{ number: 1, text: `export const v${String(index)} = ${String(index)}` }],
+      })),
+    }
+    const stream = new StreamFacts()
+    const stdPolicy = { ...DEFAULT_TRANSCRIPT_PRESENTATION, process: PROCESS_POLICIES.standard }
+    const stored = model([user(1, 'inspect'), imgGroup, manyReads], [{ turn: 1, startedAt: NOON, endedAt: NOON + 1_000, outcome: 'completed' }])
+    const foldedFacts = stream.build(stored, inputs({ policy: stdPolicy, imageRefs }))
+    expect(imageRefs.get('att-tool-1')).toEqual({ attachmentId: 'att-tool-1', mediaType: 'image/png' })
+    const readRun = rowsOf(foldedFacts.turns[0]).find(row => row.kind === 'tools' && row.name === 'Read') as Extract<StreamRow, { kind: 'tools' }>
+    expect(readRun.items).toHaveLength(8)
+    expect(readRun.folded).toEqual({ after: 6, more: '… +4 more · Enter' })
+    expect(readRun.items[6]!.index).toBe(10)
+    expect(readRun.items[7]!.index).toBe(11)
+    const listItems = TranscriptView(foldedFacts).items
+    expect(listItems.some(item => item.id === `${readRun.id}.more` && item.label.includes('… +4 more · Enter'))).toBe(true)
+    expect(listItems.some(item => item.id === `${readRun.id}.item.10`)).toBe(true)
+    // Pressing Enter on the group head unfolds all 12 items.
+    const openedFacts = stream.build(stored, inputs({ policy: stdPolicy, disclosure: { ...NO_DISCLOSURE, groups: new Set([readRun.id]) }, imageRefs }))
+    const unfoldedRun = rowsOf(openedFacts.turns[0]).find(row => row.kind === 'tools' && row.name === 'Read') as Extract<StreamRow, { kind: 'tools' }>
+    expect(unfoldedRun.items).toHaveLength(12)
+    expect(unfoldedRun).not.toHaveProperty('folded')
+    expect(unfoldedRun.items[0]!.code).toMatchObject({ text: 'export const v0 = 0', language: 'typescript', start: 1, numbered: true })
+  })
+})

@@ -707,6 +707,48 @@ describe('RemoteConversationModelSource', () => {
     expect(source.imageAttachment('native-image')).toBeUndefined()
   })
 
+  it('resolves image attachments returned inside tool results and ignores malformed blocks', () => {
+    const events = new TestEventSource()
+    const toolImage = { attachmentId: 'tool-img-1', mediaType: 'image/png', bytes: 2048, width: 640, height: 480, name: 'diagram.png', originalDimensions: { width: 1280, height: 960 } } as const
+    const minimalImage = { attachmentId: 'tool-img-2', mediaType: 'image/jpeg', bytes: 512, width: 100, height: 80 } as const
+    const conversation = projection<unknown>({
+      entries: [
+        {
+          kind: 'tool', id: 'tool:1', seq: 1, updatedSeq: 1, turn: 1, step: 0, callId: 'c1', name: 'read_image',
+          arguments: '{"file_path":"diagram.png"}', startedAt: 10, channel: 'transcript',
+          result: {
+            text: 'image read',
+            isError: false,
+            endedAt: 20,
+            content: [
+              'not-an-object',
+              { type: 'text', text: 'skip' },
+              { type: 'image', attachment: { attachmentId: 'bad-mime', mediaType: 'application/pdf', bytes: 10, width: 1, height: 1 } },
+              { type: 'image', attachment: { attachmentId: 'bad-dims', mediaType: 'image/png', bytes: '10', width: 1, height: 1 } },
+              { type: 'image', attachment: toolImage },
+              { type: 'image', attachment: minimalImage },
+            ],
+          },
+        },
+        {
+          kind: 'tool', id: 'tool:2', seq: 2, updatedSeq: 2, turn: 1, step: 0, callId: 'c2', name: 'read_image',
+          arguments: '{}', startedAt: 25, channel: 'transcript',
+        },
+      ],
+      streaming: false,
+      settledSteps: [],
+      turns: [{ turn: 1, startedAt: 10, endedAt: 30, outcome: 'completed' }],
+    })
+    const source = new RemoteConversationModelSource(tools, vi.fn())
+    source.attach(events.binding({ mayflyConversation: conversation }))
+    expect(source.imageAttachment('tool-img-1')).toEqual(toolImage)
+    expect(source.imageAttachment('tool-img-2')).toEqual(minimalImage)
+    expect(source.imageAttachment('bad-mime')).toBeUndefined()
+    expect(source.imageAttachment('bad-dims')).toBeUndefined()
+    expect(source.imageAttachment('absent')).toBeUndefined()
+    source.dispose()
+  })
+
   it('rejects stale live attempts after a later or completed native turn without requiring a settled step row', () => {
     const events = new TestEventSource()
     const source = new RemoteConversationModelSource(tools, vi.fn())

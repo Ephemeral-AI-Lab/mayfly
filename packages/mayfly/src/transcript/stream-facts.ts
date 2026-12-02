@@ -314,7 +314,17 @@ export class StreamFacts {
     const reach = new Set(turnNumbers.slice(-policy.expandTurns))
     this.reached = reach
     const runnable = new Set<string>()
-    for (const entry of entries) if (isSemantic(entry) && isToolLike(entry) && !isUnmerged(entry)) runnable.add(entry.id)
+    for (const entry of [...entries, ...liveEntries]) {
+      if (!isSemantic(entry)) continue
+      if (isToolLike(entry) && !isUnmerged(entry)) runnable.add(entry.id)
+      if (inputs.imageRefs !== undefined && entry.kind === 'transcript-read-group') {
+        for (const read of entry.reads) {
+          if (read.image?.attachmentId !== undefined) {
+            inputs.imageRefs.set(read.image.attachmentId, { attachmentId: read.image.attachmentId, mediaType: read.image.mediaType })
+          }
+        }
+      }
+    }
     const asked = { ...requestOf(inputs.requests, inputs.approvals, inputs.children), ...inputs.cwd === undefined ? {} : { cwd: inputs.cwd } }
     const display = buildDisplay({
       entries: [...entries, ...liveEntries],
@@ -501,7 +511,10 @@ export class StreamFacts {
   }
 
   private rowsOf(item: DisplayItem | RunUnit, inputs: StreamInputs, position: number, asked: CallFacts): readonly StreamRow[] {
-    if (item.kind === 'run') return [standardRow(item.calls, inputs.t, inputs.now, openedOf(item.calls, inputs.disclosure), inputs.cwd)]
+    if (item.kind === 'run') {
+      const groupOpen = inputs.disclosure.groups.has(item.calls[0]!.id)
+      return [standardRow(item.calls, inputs.t, inputs.now, openedOf(item.calls, inputs.disclosure), inputs.cwd, groupOpen)]
+    }
     if (item.kind === 'turn-header') return [headerRow(item, inputs.t)]
     if (item.kind === 'process-title') return [titleRow(item, inputs.t)]
     // A hand-built model may carry canonical nodes between its entries: their text is all the stream keeps.

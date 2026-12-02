@@ -89,14 +89,20 @@ function streamRows(text: string): StreamRow[] {
     { kind: 'tool', id: 'tl5', state: 'returned', name: 'Edit', target: text },
     { kind: 'tool', id: 'tl6', state: 'pending', name: text, target: text, description: text, command: { text, more: text }, body: [{ text, tone: 'warning' }] },
     { kind: 'tool', id: 'tl7', state: 'pending', name: 'Read' },
-    // The edit's diff: a stat with its bar in each direction, hunks with a tail, and a write's numbered code.
-    { kind: 'tool', id: 'ed1', state: 'ok', name: 'Edit', target: text, stat: { added: 4, removed: 2 }, diff: [{ before: text, after: `${text}\n${text}`, language: 'ts', start: 10, maxRows: 2, tail: text }, { before: 'x', after: text, start: 90 }] },
-    { kind: 'tool', id: 'ed2', state: 'ok', name: 'Edit', target: text, stat: { added: 0, removed: 9 } },
-    { kind: 'tool', id: 'ed3', state: 'ok', name: 'Edit', target: text, stat: { added: 9, removed: 0 } },
-    { kind: 'tool', id: 'wr1', state: 'ok', name: 'Write', target: text, stat: { added: 3, removed: 0 }, code: { text: `${text}\n${text}`, language: 'ts', start: 1 } },
+    // The edit's diff: a stat with its bar in each direction, hunks with a tail, honest unnumbered hunks, patch headers, and code/image/search rows.
+    { kind: 'tool', id: 'ed1', state: 'ok', name: 'Edit', target: text, targetCut: 'middle', stat: { added: 4, removed: 2 }, diff: [{ before: text, after: `${text}\n${text}`, language: 'ts', numbered: false, maxRows: 2, tail: text }, { before: 'x', after: text, numbered: false, header: text }] },
+    { kind: 'tool', id: 'ed2', state: 'ok', name: 'Edit', target: text, targetCut: 'middle', stat: { added: 0, removed: 9 } },
+    { kind: 'tool', id: 'ed3', state: 'ok', name: 'Edit', target: text, targetCut: 'middle', stat: { added: 9, removed: 0 } },
+    { kind: 'tool', id: 'pa1', state: 'ok', name: 'ApplyPatch', stat: { added: 2, removed: 1 }, filesTree: false, files: [{ kind: 'M', path: text, stat: { added: 2, removed: 1 }, diff: [{ before: text, after: `${text}2`, numbered: false, header: text }] }] },
+    { kind: 'tool', id: 'wr1', state: 'ok', name: 'Write', target: text, targetCut: 'middle', stat: { added: 3, removed: 0 }, code: { text: `${text}\n${text}`, language: 'ts', start: 1 } },
+    { kind: 'tool', id: 'rd1', state: 'ok', name: 'Read', target: text, targetCut: 'middle', outcome: '10-20 of 50 · 50 KB cap', code: { text: `${text}\n${text}`, language: 'ts', start: 10, numbered: true }, more: text },
+    { kind: 'tool', id: 'ri1', state: 'ok', name: 'ReadImage', target: text, targetCut: 'middle', outcome: 'png · 800×600', image: { attachmentId: 'img-read-1', alt: `[image] · ${text}` } },
+    { kind: 'tool', id: 'gr1', state: 'ok', name: 'Grep', target: `"${text}" · *.ts`, outcome: '2 of 40 matches in 2+ files (truncated)', output: { text: `${text} (1)\n  12  ${text}`, lead: 'indent' } },
+    { kind: 'tool', id: 'in1', state: 'ok', name: 'CordisInspectQuery', target: text, code: { text: `{"data": "${text}"}`, language: 'json', numbered: false } },
     { kind: 'tool', id: 'md1', state: 'ok', name: 'ExitPlanMode', markdown: `${text}\n\n- ${text}` },
-    // The standard tier: a run's head in each state, its calls, an opened call's command/output/body, and its `… +N more`.
+    // The standard tier: a run's head in each state, its calls, an opened call's command/output/code/image/body, folded large runs, and `… +N more`.
     { kind: 'tools', id: 'g1', state: 'ok', name: text, head: text, items: [{ state: 'ok', label: text, labelTone: 'default', detail: text, outcome: text, command: { text: `${text}\n${text}`, more: text }, output: { text: `${text}\n${text}`, moreBefore: text }, body: [{ text, tone: 'muted' }], more: text }, { state: 'ok', label: text, output: { text } }] },
+    { kind: 'tools', id: 'g1f', state: 'ok', name: 'Read', head: '12 files', folded: { after: 1, more: '… +10 more · Enter' }, items: [{ index: 0, state: 'ok', label: text, labelCut: 'middle', outcome: '10 lines', moreBefore: text, code: { text: `${text}\n${text}`, language: 'ts', start: 5, numbered: true }, output: { text, lead: 'indent' }, image: { attachmentId: 'img-run-1', alt: `[image] · ${text}` }, more: text }, { index: 11, state: 'ok', label: text, labelCut: 'middle', outcome: '2 lines' }] },
     { kind: 'tools', id: 'g2', state: 'partial', name: text, head: text, failed: `⚠ ${text}`, items: [{ state: 'error', label: text, labelTone: 'default', outcome: text, output: { text: `${text}\n${text}`, moreBefore: text } }, { state: 'ok', label: text, body: [{ lead: '3', text }] }] },
     { kind: 'tools', id: 'g3', state: 'pending', name: text, head: text, items: [{ state: 'pending', label: text, labelTone: 'default', command: { text: `${text}\n${text}`, more: text } }, { state: 'waiting', label: text, outcome: text }, { state: 'returned', label: text }, { state: 'cancelled', label: text, detail: text }] },
     { kind: 'tools', id: 'g4', state: 'error', name: text, head: '', failed: text, items: [{ state: 'error', label: text }] },

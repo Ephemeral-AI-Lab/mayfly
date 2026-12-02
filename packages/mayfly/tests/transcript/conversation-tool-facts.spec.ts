@@ -116,10 +116,12 @@ describe('the change of a patch', () => {
     expect(modelOf('apply_patch', {}, {}, {})).not.toHaveProperty('change')
   })
 
-  it('reads a stopped patch as failed, with no change to claim', () => {
+  it('reads a stopped patch as failed while retaining its parsed file operations', () => {
     const stopped = modelOf('apply_patch', { input: PATCH }, { meta: { stopped: true }, text: 'Patch stopped after 1 of 4 operations.' }, { result: APPLIED })
-    expect(stopped).toMatchObject({ result: { isError: true, text: 'Patch stopped after 1 of 4 operations.' } })
-    expect(stopped).not.toHaveProperty('change')
+    expect(stopped).toMatchObject({
+      result: { isError: true, text: 'Patch stopped after 1 of 4 operations.' },
+      change: { files: [{ kind: 'A', path: 'src/a.ts' }, { kind: 'D', path: 'src/old.ts' }, { kind: 'D', path: 'src/unknown.ts' }, { kind: 'R', path: 'src/n.ts', from: 'src/m.ts' }] },
+    })
     expect(modelOf('apply_patch', { input: PATCH }, { meta: { stopped: false } }, { result: APPLIED })).toMatchObject({ result: { isError: false } })
     // The flag means this only for a patch.
     expect(modelOf('edit', { file_path: 'a' }, { meta: { stopped: true } }, { result: CHANGE })).toMatchObject({ result: { isError: false } })

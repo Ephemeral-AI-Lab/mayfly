@@ -120,7 +120,7 @@ describe('tool line glyphs and spans', () => {
     expect(text(ToolPatchFileRow({ kind: 'R', path: 'a.ts → b.ts', stat: { added: 0, removed: 0 } }, 'last'))).toBe('  └ R a.ts → b.ts')
     expect(text(ToolPatchFileRow({ kind: 'A', path: 'a.ts' }))).toBe('  A a.ts')
     expect(ToolPatchFileRow({ kind: 'D', path: 'a.ts' })[1]).toMatchObject({ tone: 'danger' })
-    expect(ToolPatchFileRow({ kind: 'A', path: 'a.ts' })[2]).toMatchObject({ elastic: true })
+    expect(ToolPatchFileRow({ kind: 'A', path: 'a.ts' })[2]).toMatchObject({ elastic: 'middle' })
   })
 
   it('draws a block\'s args, and a patch\'s files with their diffs behind a lead, as rows of their own', () => {
@@ -456,5 +456,67 @@ describe('interrupted tool calls', () => {
     expect(narrow).toContain('  ⊘ Bash(sleep 9) · interrupted · 4.2s')
     // The target gives way before the reason: nothing clips the outcome.
     expect(narrow.find(row => row.startsWith('  ✗'))).toMatch(/^ {2}✗ Bash(\(.+…\))? · outcome unknown · 4\.2s$/u)
+  })
+})
+
+describe('file & search rich tool rendering', () => {
+  it('applies middle elision on path targets/labels and renders patch headers, unnumbered JSON code, inline images, indent outputs, and folded runs', () => {
+    const pathLine = ToolLine({ state: 'ok', name: 'Read', target: 'packages/mayfly/src/transcript/tool-calls.ts', targetCut: 'middle', outcome: '50 lines' })
+    expect(pathLine[3]).toEqual({ text: 'packages/mayfly/src/transcript/tool-calls.ts', tone: 'accent', elastic: 'middle' })
+    const groupItem = ToolGroupItem({ state: 'ok', label: 'packages/mayfly/src/a.ts', labelCut: 'middle', outcome: '10 lines' }, true)
+    expect(groupItem[1]).toEqual({ text: 'packages/mayfly/src/a.ts', tone: 'accent', elastic: 'middle' })
+    const view = TranscriptView({
+      queued: [],
+      turns: [{
+        id: 'turn:1',
+        number: 1,
+        rows: [
+          {
+            kind: 'tool', id: 'patch-h', state: 'ok', name: 'ApplyPatch', filesTree: false,
+            files: [{ kind: 'M', path: 'src/a.ts', diff: [{ before: 'a', after: 'b', numbered: false, header: 'fn alpha()' }, { before: 'c', after: 'd', numbered: false, header: 'fn beta()' }] }],
+          },
+          {
+            kind: 'tool', id: 'inspect-j', state: 'ok', name: 'CordisInspectQuery', target: 'host Service.list',
+            code: { text: '{\n  "ok": true\n}', language: 'json', numbered: false },
+          },
+          {
+            kind: 'tool', id: 'img-lone', state: 'ok', name: 'ReadImage', target: 'shot.png', targetCut: 'middle',
+            image: { attachmentId: 'att-1', alt: '[image] · shot.png · png · 100×80 · 1 KB' },
+          },
+          {
+            kind: 'tool', id: 'grep-out', state: 'ok', name: 'Grep', target: '"foo" · *.ts',
+            output: { text: 'src/a.ts (1)\n  1  foo()', lead: 'indent' },
+          },
+          {
+            kind: 'tools', id: 'run-rich', state: 'ok', name: 'Read', head: '10 files',
+            folded: { after: 1, more: '… +8 more · Enter' },
+            items: [
+              {
+                index: 0, state: 'ok', label: 'src/a.ts', labelCut: 'middle', outcome: '20 lines',
+                moreBefore: '… +2 earlier',
+                code: { text: 'const x = 1', language: 'typescript', start: 3, numbered: true },
+                output: { text: 'extra', lead: 'indent' },
+                image: { attachmentId: 'att-2', alt: '[image] · shot2.png' },
+                more: '… +5 more · Ctrl+O',
+              },
+              { index: 9, state: 'ok', label: 'src/z.ts', labelCut: 'middle', outcome: '5 lines' },
+            ],
+          },
+        ],
+      }],
+    })
+    const ids = view.items.map(item => item.id)
+    expect(ids).toEqual(expect.arrayContaining([
+      'patch-h.file.0.diff.0.header', 'patch-h.file.0.diff.1.gap',
+      'inspect-j.code', 'img-lone.image', 'grep-out.output',
+      'run-rich.item.0', 'run-rich.item.0.before', 'run-rich.item.0.code', 'run-rich.item.0.output', 'run-rich.item.0.image', 'run-rich.item.0.more',
+      'run-rich.more', 'run-rich.item.9',
+    ]))
+    expect(view.items.find(item => item.id === 'patch-h.file.0.diff.0.header')?.label).toBe('    ⋯ @@ fn alpha()')
+    expect(view.items.find(item => item.id === 'patch-h.file.0.diff.1.gap')?.label).toBe('    ⋯ @@ fn beta()')
+    for (const width of [120, 40, 20]) {
+      const rows = drawn({ queued: [], turns: [{ id: 'turn:1', number: 1, rows: [{ kind: 'tool', id: 'w1', state: 'ok', name: 'Read', target: 'packages/mayfly/src/transcript/very/long/path/tool-calls.ts', targetCut: 'middle', code: { text: 'const veryLongIdentifierName = 1234567890', language: 'typescript', start: 42, numbered: true } }] }] }, width)
+      for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width)
+    }
   })
 })

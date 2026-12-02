@@ -155,6 +155,38 @@ describe('partText in text mode', () => {
   it('gives a compaction its detail, summary, and error', () => {
     expect(text(entry({ ...base, id: 'compaction:1', kind: 'transcript-compaction', state: 'error', trigger: 'auto', startedAt: 0, detail: 'context full', summary: 'kept 中', error: 'failed' } as TranscriptEntryModel))).toBe('context full\nkept 中\nfailed')
   })
+
+  it('copies patch hunk headers, write(update) real diffs, read_image specs, directory views, and search scope/include', () => {
+    const patch = tool({
+      name: 'apply_patch',
+      change: {
+        path: 'src/a.ts', added: 1, removed: 1, hiddenLines: 0,
+        hunks: [{ before: 'a', after: 'b', header: 'function run()' }],
+        files: [{ kind: 'M', path: 'src/a.ts', added: 1, removed: 1, hiddenLines: 0, hunks: [{ before: 'a', after: 'b', header: 'function run()' }] }],
+      },
+    })
+    expect(text(entry(patch))).toBe('--- src/a.ts\n+++ src/a.ts\n@@ function run()\n-a\n+b')
+    const writeUpdate = tool({
+      name: 'write', activity: 'write',
+      change: { path: 'src/u.ts', added: 1, removed: 1, hiddenLines: 0, hunks: [{ before: 'old', after: 'new' }], write: { bytes: 3, lines: 1, head: ['new'], created: false } },
+    })
+    expect(text(entry(writeUpdate))).toBe('--- src/u.ts\n+++ src/u.ts\n@@\n-old\n+new')
+    const emptyCreate = tool({
+      name: 'write', activity: 'write',
+      change: { path: 'src/empty.ts', added: 0, removed: 0, hiddenLines: 0, hunks: [], write: { bytes: 0, lines: 0, head: [], created: true } },
+    })
+    expect(text(entry(emptyCreate))).toBe('--- /dev/null\n+++ src/empty.ts')
+    const imgRead = { callId: 'img1', activity: 'readImage', detail: 'shot.png', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'read_image', startedAt: 0, state: 'ok', path: 'shot.png', image: { attachmentId: 'att-1', mediaType: 'image/png', width: 800, height: 600, bytes: 1024, originalDimensions: { width: 1600, height: 1200 } } }
+    const sameImg = { ...imgRead, callId: 'img2', image: { mediaType: 'image/webp', width: 400, height: 300, bytes: 512, originalDimensions: { width: 400, height: 300 } } }
+    const dirRead = { callId: 'd1', activity: 'read', detail: 'src', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'str_replace_editor', startedAt: 0, state: 'ok', path: 'src', rawText: 'd\tsrc\nf\tsrc/a.ts' }
+    const readGroup = { ...base, id: 'read:2', kind: 'transcript-read-group', step: 0, reads: [imgRead, sameImg, dirRead] } as unknown as TranscriptEntryModel
+    expect(partText({ entry: readGroup, call: imgRead as never }, 'text')).toBe('shot.png\n[image image/png 800×600 (from 1600×1200) 1024 B]')
+    expect(partText({ entry: readGroup, call: sameImg as never }, 'text')).toBe('shot.png\n[image image/webp 400×300 512 B]')
+    expect(partText({ entry: readGroup, call: dirRead as never }, 'text')).toBe('src\nd\tsrc\nf\tsrc/a.ts')
+    const scopedSearch = { callId: 's2', activity: 'search', detail: 'foo', seq: 1, updatedSeq: 1, turn: 1, step: 0, name: 'grep', startedAt: 0, state: 'ok', shape: 'matches', pattern: 'foo', scope: 'packages/mayfly', include: '*.ts', files: [{ path: 'a.ts', count: 1, previews: [{ lineNumber: 2, line: 'foo' }] }] }
+    const searchGroup = { ...base, id: 'search:2', kind: 'transcript-search-group', step: 0, searches: [scopedSearch] } as unknown as TranscriptEntryModel
+    expect(partText({ entry: searchGroup, call: scopedSearch as never }, 'text')).toBe('foo in packages/mayfly · *.ts\na.ts\n  2: foo')
+  })
 })
 
 describe('partText in raw mode', () => {

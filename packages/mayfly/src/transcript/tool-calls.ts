@@ -16,9 +16,8 @@ import { argumentDetail } from '@ephemeral-ai/mayfly-host/conversation'
 import type { MayflyTranslate } from '../frontend/locale.ts'
 import { isCancelled, type CommandCallModel, type ProcessActivity, type ReadCallModel, type SearchCallModel, type ToolInterruption, type TranscriptEntryModel, type TranscriptPatchFileModel } from '../frontend/models.ts'
 import type { StreamRow } from '../components/transcript-view.ts'
-import type { ToolBodyRow, ToolCommandFacts, ToolDiffHunk, ToolLineState, ToolOutputFacts, ToolPatchFile, ToolStat } from '../components/tool-line.ts'
+import type { ToolBodyRow, ToolCodeFacts, ToolCommandFacts, ToolDiffHunk, ToolImageFacts, ToolLineState, ToolOutputFacts, ToolPatchFile, ToolStat } from '../components/tool-line.ts'
 import { compactElapsedMs } from './agent-presentation.ts'
-import { WRITE_HEAD_LINES } from './conversation-model.ts'
 import { elapsedText, toolActivity } from './process-activity.ts'
 import { partialStrings } from './partial-json.ts'
 import { patchFiles } from './patch-files.ts'
@@ -30,7 +29,7 @@ import { mcpArguments, mcpNameOf, mcpResultRows } from './tool-calls-mcp.ts'
 /** Rows a verbose block's body shows. */
 export const VERBOSE_BODY_ROWS = 6
 
-/** Rows a verbose block's body shows once Ctrl+O opens the turn: every row the facts carry. */
+/** Rows a generic verbose block's body shows once Ctrl+O opens the turn. */
 export const OPEN_BODY_ROWS = 40
 
 /** Rows of a file change's body at the Standard tier, settled or being generated. */
@@ -57,10 +56,22 @@ export const TURN_OPEN_COMMAND_ROWS = 150
 /** Maximum output lines rendered for a single Bash call opened by Enter. */
 export const FULL_COMMAND_OUTPUT_ROWS = 2000
 
-/** Lines of a file change's input the facts keep while it is generated: the same bound a settled change keeps. */
-const LIVE_CHANGE_LINES = 60
+/** Rows shown for a File/Search/Inspect block opened by turn-level Ctrl+O. */
+export const TURN_OPEN_FILE_ROWS = 150
 
-/** Rows of a file change's body at the Verbose tier; Ctrl+O lifts it to {@link OPEN_BODY_ROWS}. */
+/** Maximum rows rendered for a single File/Search/Inspect block opened by Enter. */
+export const FULL_FILE_ROWS = 2000
+
+/** Largest Read/Search run drawn unfolded in Standard before folding middle items. */
+export const STANDARD_GROUP_MAX_ITEMS = 8
+
+/** Leading items kept before the fold divider in a large Read/Search run. */
+const STANDARD_GROUP_HEAD_ITEMS = 6
+
+/** Trailing items kept after the fold divider in a large Read/Search run. */
+const STANDARD_GROUP_TAIL_ITEMS = 2
+
+/** Rows of a file change's body at the Verbose tier; Ctrl+O lifts it to {@link TURN_OPEN_FILE_ROWS}. */
 export const VERBOSE_CHANGE_ROWS = 12
 
 /** Characters of a salient argument kept on a row. */
@@ -103,13 +114,37 @@ interface Body {
   readonly tail?: boolean
 }
 
-/** The body of a file change: an edit's hunks, or the head of a write's code. */
+/** The body of a file change: an edit's hunks, or the lines of a write's code. */
 type ChangeBody =
   // A patch: its body is its files (`Call.patch`), not one change.
   | { readonly kind: 'patch' }
   // `tail`: the change is still being written, so its last rows are what a block shows (a settled one shows its first).
-  | { readonly kind: 'diff', readonly language?: string, readonly hunks: readonly { readonly before: string, readonly after: string, readonly rows: number, readonly digits: number }[], readonly hidden: number, readonly tail?: boolean }
+  | {
+    readonly kind: 'diff'
+    readonly language?: string
+    readonly numbered?: boolean
+    readonly hunks: readonly { readonly before: string, readonly after: string, readonly header?: string, readonly rows: number, readonly digits: number }[]
+    readonly hidden: number
+    readonly tail?: boolean
+  }
   | { readonly kind: 'code', readonly head: readonly string[], readonly total: number, readonly language?: string, readonly tail?: boolean }
+
+/** Lazy syntax-highlighted code body for Read and structured JSON Inspect calls. */
+interface CodeBodyFacts {
+  readonly lines: readonly string[]
+  readonly total: number
+  readonly language?: string
+  readonly start?: number
+  readonly numbered?: boolean
+}
+
+/** Lazy wrapping text body for Search, Read directory, and multi-line error diagnostics. */
+interface OutputBodyFacts {
+  readonly lines: readonly string[]
+  readonly total: number
+  readonly lead?: 'output' | 'indent'
+  readonly tone?: ToolOutputFacts['tone']
+}
 
 /** Where a call is: its arguments still stream, it runs, or it has settled (or was cut off). */
 export type CallPhase = 'preparing' | 'running' | 'settled'
@@ -129,16 +164,22 @@ export interface Call {
   /** The MCP server the tool is on, which a line names before the tool and a run of its calls names as its head. */
   readonly server?: string
   readonly target?: string
+  /** Where an over-wide target shortens: `'middle'` for file paths so directory prefix and filename survive. */
+  readonly targetCut?: 'end' | 'middle' | 'start'
   /** First-class description of what the call is for, shown in the header across all phases. */
   readonly description?: string
   /** What a line of a standard block calls it: the description or target, or the name and target of a tool the head does not name. */
   readonly label: string
   /** Tone of `label` in a standard group item; defaults to `accent`. */
   readonly labelTone?: 'default' | 'accent' | 'muted'
+  /** Where an over-wide group item label shortens: `'middle'` for file paths. */
+  readonly labelCut?: 'end' | 'middle' | 'start'
   /** Secondary short command shown after `·` beside a description label in a standard group item. */
   readonly labelDetail?: string
   /** Compact-tier single-line target fallback for a long/multi-line command without a description. */
   readonly compactTarget?: string
+  /** Static context kept in a pending call's outcome (e.g. requested read line range). */
+  readonly pendingNote?: string
   readonly outcome: readonly (string | undefined)[]
   readonly startedAt: number
   readonly endedAt?: number
@@ -147,7 +188,15 @@ export interface Call {
   /** Matches a search found, for the sum a standard block reports. */
   readonly matches?: number
   readonly body: () => Body
-  /** What else the model said about the call, the muted row a block starts with: a command's directory, a search's filter. */
+  /** Virtualized syntax-highlighted code body for Read and Inspect JSON calls. */
+  readonly codeBody?: () => CodeBodyFacts
+  /** Virtualized wrapping text body for Search, Read directory, and multi-line/long error diagnostics. */
+  readonly outputBody?: () => OutputBodyFacts
+  /** Inline image preview facts for an expanded `read_image` call. */
+  readonly image?: ToolImageFacts
+  /** Whether an edit replaces every occurrence (`replace_all: true`), for its approval warning. */
+  readonly replaceAll?: boolean
+  /** What else the model said about the call, the muted row a block starts with: a command's directory, an MCP tool's args. */
   readonly args?: string
   /** A block's body when it comes in parts: a code run's code and what it printed. */
   readonly sections?: () => readonly CallSection[]
@@ -263,11 +312,32 @@ function flat(text: string, max: number): string | undefined {
   return line === undefined ? undefined : ellipsize(sanitizePluginText(line.trim()), max)
 }
 
+/** Strip `Error: ` prefix and the Session directory prefix from an error message. */
+function cleanErrorText(message: string | undefined, cwd: string | undefined): string | undefined {
+  if (message === undefined) return undefined
+  const stripped = message.replace(/^Error: /u, '').trim()
+  if (stripped === '') return undefined
+  const base = cwd?.replace(/[/\\]+$/u, '')
+  return base !== undefined && base !== '' ? stripped.replaceAll(`${base}/`, '').replaceAll(`${base}\\`, '') : stripped
+}
+
 /** Why a call failed, in the words a line has room for: without the thrower's prefix, and with the Session's directory left out of any path. */
 function reason(message: string | undefined, cwd: string | undefined): string | undefined {
-  if (message === undefined) return undefined
-  const text = message.replace(/^Error: /u, '')
-  return flat(cwd === undefined || cwd === '' ? text : text.replaceAll(`${cwd}/`, ''), REASON_MAX_CHARS)
+  const cleaned = cleanErrorText(message, cwd)
+  return cleaned === undefined ? undefined : flat(cleaned, REASON_MAX_CHARS)
+}
+
+/** Multi-line or over-long error diagnostic body shown under a failed call when expanded or verbose; absent when the header line already says it all. */
+function errorOutput(message: string | undefined, cwd: string | undefined): OutputBodyFacts | undefined {
+  const cleaned = cleanErrorText(message, cwd)
+  if (cleaned === undefined || (!cleaned.includes('\n') && cleaned.length <= REASON_MAX_CHARS)) return undefined
+  const lines = cleaned.split('\n').map(line => sanitizePluginText(line.replace(/\t/gu, '  ').trimEnd()))
+  return { lines, total: lines.length, lead: 'output', tone: 'danger' }
+}
+
+/** Tiered overflow suffix matching the Bash expansion model: Ctrl+O → Enter → Ctrl+G. */
+function expansionHint(expansion: CallExpansion, t: MayflyTranslate): string {
+  return expansion === 'closed' ? t(' · Ctrl+O') : expansion === 'turn' ? t(' · Enter for full output') : t(' · Ctrl+G')
 }
 
 function exitText(exitCode: number | undefined, signal: string | undefined, t: MayflyTranslate): string | undefined {
@@ -298,14 +368,26 @@ function headOf(text: string, max: number): Body {
   return { rows, total }
 }
 
-/** A path as a line shows it: the part under the Session's directory, or the whole of one elsewhere. */
+/** A path as a line shows it: relative to the Session's directory when under it (`.` when equal, without `./` noise), or whole elsewhere. */
 function underCwd(path: string, cwd: string | undefined): string {
-  return cwd !== undefined && cwd !== '' && (path.startsWith(`${cwd}/`) || path.startsWith(`${cwd}\\`)) ? path.slice(cwd.length + 1) : path
+  if (cwd !== undefined && cwd !== '') {
+    const base = cwd.replace(/[/\\]+$/u, '')
+    if (base !== '') {
+      if (path === base) return '.'
+      if (path.startsWith(`${base}/`) || path.startsWith(`${base}\\`)) return path.slice(base.length + 1)
+    }
+  }
+  return path.startsWith('./') && path.length > 2 ? path.slice(2) : path
 }
 
-/** What an image read returned: its format, its size in pixels, and its size in bytes. */
-function imageFacts(image: NonNullable<ReadCallModel['image']>): readonly string[] {
-  return [image.mediaType.replace(/^image\//u, ''), `${String(image.width)}×${String(image.height)}`, sizeText(image.bytes)]
+/** What an image read returned: its format, its size in pixels (with original dimensions when downscaled), and its size in bytes. */
+function imageFacts(image: NonNullable<ReadCallModel['image']>, t: MayflyTranslate): readonly string[] {
+  const dims = `${String(image.width)}×${String(image.height)}`
+  const orig = image.originalDimensions
+  const resized = orig !== undefined && (orig.width !== image.width || orig.height !== image.height)
+    ? `${dims} (${t('from {width}×{height}', { width: orig.width, height: orig.height })})`
+    : dims
+  return [image.mediaType.replace(/^image\//u, ''), resized, sizeText(image.bytes)]
 }
 
 /** Lines under their numbers, in one column as wide as the last. */
@@ -314,13 +396,59 @@ function numberedRows(preview: readonly { readonly number: number, readonly text
   return preview.map(line => bodyRow(line.text, String(line.number).padStart(width)))
 }
 
+function requestedRangeText(range: NonNullable<ReadCallModel['requestedRange']>, t: MayflyTranslate): string {
+  return range.last === undefined
+    ? t('from line {first}', { first: range.first })
+    : t('lines {first}-{last}', { first: range.first, last: range.last })
+}
+
 function readCall(groupId: string, call: ReadCallModel, t: MayflyTranslate, cwd: string | undefined): Call {
   const state = stateOf(call.state, call.interruption)
   const shown = call.range === undefined ? undefined : call.range.last - call.range.first + 1
-  const lines = shown === undefined ? undefined
-    : call.totalLines !== undefined && shown < call.totalLines ? t('{first}-{last} of {total}', { first: call.range!.first, last: call.range!.last, total: call.totalLines })
-    : t(shown === 1 ? '{count} line' : '{count} lines', { count: shown })
+  const elapsed = took(call.startedAt, call.endedAt)
+  const rangeNote = call.requestedRange === undefined ? undefined : requestedRangeText(call.requestedRange, t)
   const target = call.path === undefined ? call.label : underCwd(call.path, cwd)
+  const lang = languageForRead(call.lang, call.path)
+  const errDiag = state === 'error' && call.interruption === undefined ? errorOutput(call.error, cwd) : undefined
+  let outcome: (string | undefined)[]
+  if (call.interruption !== undefined) {
+    outcome = [interruptionText(call.interruption, t)]
+  } else if (state === 'error') {
+    outcome = [
+      ...(rangeNote === undefined ? [] : [rangeNote]),
+      reason(call.error, cwd),
+      ...(elapsed === undefined ? [] : [elapsed]),
+    ]
+  } else if (call.image !== undefined && state === 'ok') {
+    outcome = [...imageFacts(call.image, t), ...(elapsed === undefined ? [] : [elapsed])]
+  } else if (state === 'ok') {
+    if (call.totalLines === 0 && (call.previewLines?.length ?? 0) === 0) {
+      outcome = [t('empty file'), ...(elapsed === undefined ? [] : [elapsed])]
+    } else if (shown !== undefined) {
+      const lineLabel = call.totalLines !== undefined && shown < call.totalLines
+        ? t('{first}-{last} of {total}', { first: call.range!.first, last: call.range!.last, total: call.totalLines })
+        : t(shown === 1 ? '{count} line' : '{count} lines', { count: shown })
+      outcome = [
+        lineLabel,
+        ...(call.truncatedByBytes === true ? [t('50 KB cap')] : []),
+        ...(elapsed === undefined ? [] : [elapsed]),
+      ]
+    } else if (call.rawText !== undefined) {
+      const count = call.rawText.split('\n').filter(line => line.trim() !== '').length
+      outcome = [t(count === 1 ? '{count} item' : '{count} items', { count }), ...(elapsed === undefined ? [] : [elapsed])]
+    } else {
+      outcome = elapsed === undefined ? [undefined] : [elapsed]
+    }
+  } else {
+    outcome = [undefined]
+  }
+  const hasPreview = state === 'ok' && call.previewLines !== undefined && call.previewLines.length > 0
+  const image: ToolImageFacts | undefined = state === 'ok' && call.image?.attachmentId !== undefined
+    ? {
+        attachmentId: call.image.attachmentId,
+        alt: [t('[image]'), target ?? call.image.name, ...imageFacts(call.image, t)].filter((part): part is string => part !== undefined && part !== '').join(' · '),
+      }
+    : undefined
   return {
     id: `${groupId}:${call.callId}`,
     callId: call.callId,
@@ -329,38 +457,85 @@ function readCall(groupId: string, call: ReadCallModel, t: MayflyTranslate, cwd:
     phase: phaseOf(state, false),
     name: nameOf(call.name),
     ...(target === undefined ? {} : { target }),
+    ...(call.path === undefined ? {} : { targetCut: 'middle' as const, labelCut: 'middle' as const }),
     label: target ?? nameOf(call.name),
+    ...(rangeNote === undefined ? {} : { pendingNote: rangeNote }),
     ...(call.interruption === undefined ? {} : { interruption: call.interruption }),
-    outcome: call.image !== undefined && state === 'ok' ? imageFacts(call.image) : [interruptionText(call.interruption, t) ?? (state === 'error' ? reason(call.error, cwd) : lines)],
+    outcome,
     startedAt: call.startedAt,
     ...(call.endedAt === undefined ? {} : { endedAt: call.endedAt }),
     ...(shown === undefined ? {} : { lines: shown }),
     input: noRows,
     body: () => {
+      if (state !== 'ok') return NO_ROWS
       const preview = call.previewLines ?? []
       return { rows: numberedRows(preview), total: shown ?? preview.length }
     },
+    ...(hasPreview ? {
+      codeBody: (): CodeBodyFacts => {
+        const preview = call.previewLines!
+        return {
+          lines: preview.map(line => sanitizePluginText(line.text.replace(/\t/gu, '  ').trimEnd())),
+          total: shown ?? preview.length,
+          start: preview[0]!.number,
+          numbered: true,
+          ...(lang === undefined ? {} : { language: lang }),
+        }
+      },
+    } : {}),
+    ...(state === 'ok' && !hasPreview && call.rawText !== undefined ? {
+      outputBody: (): OutputBodyFacts => {
+        const rawLines = call.rawText!.split('\n').map(line => sanitizePluginText(line.replace(/\t/gu, '  ').trimEnd()))
+        return { lines: rawLines, total: rawLines.length, lead: 'indent' }
+      },
+    } : errDiag === undefined ? {} : { outputBody: (): OutputBodyFacts => errDiag }),
+    ...(image === undefined ? {} : { image }),
   }
 }
 
 function searchCall(groupId: string, call: SearchCallModel, t: MayflyTranslate, cwd: string | undefined): Call {
   const state = stateOf(call.state, call.interruption)
+  const elapsed = took(call.startedAt, call.endedAt)
   let found: string | undefined
   let matches: number | undefined
   if (call.shape === 'paths') {
-    const paths = call.pathsTotal ?? call.paths?.length ?? 0
-    found = paths === 0 ? t('no matches') : t(paths === 1 ? '{count} path' : '{count} paths', { count: paths })
+    const shownCount = call.paths?.length ?? 0
+    const paths = call.pathsTotal ?? shownCount
+    if (paths === 0) found = t('no matches')
+    else if (call.truncated === true) {
+      found = paths > shownCount && shownCount > 0
+        ? t('{shown} of {total} paths (sampled)', { shown: shownCount, total: paths })
+        : t('{count} paths (truncated)', { count: paths })
+    } else {
+      found = t(paths === 1 ? '{count} path' : '{count} paths', { count: paths })
+    }
   } else if (call.shape === 'matches') {
     const files = call.files ?? []
-    matches = call.total ?? files.reduce((sum, file) => sum + file.count, 0)
-    found = matches === 0 ? t('no matches') : t('{matches} in {files}', {
-      matches: t(matches === 1 ? '{count} match' : '{count} matches', { count: matches }),
-      files: t(files.length === 1 ? '{count} file' : '{count} files', { count: files.length }),
-    })
+    const shownMatches = files.reduce((sum, file) => sum + file.count, 0)
+    matches = call.total ?? shownMatches
+    if (matches === 0) found = t('no matches')
+    else if (call.truncated === true) {
+      found = matches > shownMatches && shownMatches > 0
+        ? t('{shown} of {total} matches in {files} files (truncated)', { shown: shownMatches, total: matches, files: `${String(files.length)}+` })
+        : t('{matches} in {files} (truncated)', {
+            matches: t(matches === 1 ? '{count} match' : '{count} matches', { count: matches }),
+            files: t(files.length === 1 ? '{count} file' : '{count} files', { count: files.length }),
+          })
+    } else {
+      found = t('{matches} in {files}', {
+        matches: t(matches === 1 ? '{count} match' : '{count} matches', { count: matches }),
+        files: t(files.length === 1 ? '{count} file' : '{count} files', { count: files.length }),
+      })
+    }
   }
-  // A path glob is its own quoting; a pattern reads as the text it looks for.
+  // A path glob is its own quoting; a pattern reads as the text it looks for. Include filter rides in the main target.
   const sought = call.pattern === undefined ? call.detail : call.name === 'glob' ? call.pattern : `"${call.pattern}"`
-  const target = call.scope === undefined ? sought : t('{pattern} in {path}', { pattern: sought, path: underCwd(call.scope, cwd) })
+  const scoped = call.scope === undefined ? sought : t('{pattern} in {path}', { pattern: sought, path: underCwd(call.scope, cwd) })
+  const target = call.include === undefined ? scoped : `${scoped} · ${call.include}`
+  const errDiag = state === 'error' && call.interruption === undefined ? errorOutput(call.error, cwd) : undefined
+  const outcome = call.interruption !== undefined
+    ? [interruptionText(call.interruption, t)]
+    : [state === 'error' ? reason(call.error, cwd) : found, ...(elapsed === undefined ? [] : [elapsed])]
   return {
     id: `${groupId}:${call.callId}`,
     callId: call.callId,
@@ -371,13 +546,13 @@ function searchCall(groupId: string, call: SearchCallModel, t: MayflyTranslate, 
     target,
     label: target,
     ...(call.interruption === undefined ? {} : { interruption: call.interruption }),
-    outcome: [interruptionText(call.interruption, t) ?? (state === 'error' ? reason(call.error, cwd) : found)],
+    outcome,
     startedAt: call.startedAt,
     ...(call.endedAt === undefined ? {} : { endedAt: call.endedAt }),
     ...(matches === undefined ? {} : { matches }),
-    ...(call.include === undefined ? {} : { args: t('include {glob}', { glob: call.include }) }),
     input: () => NO_ROWS,
     body: () => {
+      if (state !== 'ok') return NO_ROWS
       if (call.shape === 'paths') {
         const paths = call.paths ?? []
         return { rows: paths.map(path => bodyRow(path)), total: call.pathsTotal ?? paths.length }
@@ -385,6 +560,27 @@ function searchCall(groupId: string, call: SearchCallModel, t: MayflyTranslate, 
       const rows = (call.files ?? []).flatMap(file => file.previews.map(match => bodyRow(match.line.trim(), `${file.path}:${String(match.lineNumber)}`)))
       return { rows, total: Math.max(rows.length, call.total ?? 0) }
     },
+    ...(state === 'ok' && (call.shape === 'paths' || call.shape === 'matches') ? {
+      outputBody: (): OutputBodyFacts => {
+        if (call.shape === 'paths') {
+          const paths = (call.paths ?? []).map(path => sanitizePluginText(underCwd(path, cwd)))
+          return { lines: paths, total: Math.max(paths.length, call.pathsTotal ?? 0), lead: 'indent' }
+        }
+        const grouped: string[] = []
+        let shownCount = 0
+        for (const file of call.files ?? []) {
+          if (file.previews.length === 0) continue
+          grouped.push(`${sanitizePluginText(underCwd(file.path, cwd))} (${String(file.count)})`)
+          const digits = String(file.previews.at(-1)?.lineNumber ?? 0).length
+          for (const match of file.previews) {
+            shownCount += 1
+            grouped.push(`  ${String(match.lineNumber).padStart(digits)}  ${sanitizePluginText(match.line.replace(/\t/gu, '  ').trim())}`)
+          }
+        }
+        const hidden = Math.max(0, (call.total ?? shownCount) - shownCount)
+        return { lines: grouped, total: grouped.length + hidden, lead: 'indent' }
+      },
+    } : errDiag === undefined ? {} : { outputBody: (): OutputBodyFacts => errDiag }),
   }
 }
 
@@ -511,16 +707,48 @@ function commandCall(groupId: string, call: CommandCallModel, t: MayflyTranslate
   }
 }
 
-/** Highlight languages by file extension; anything else is plain code. */
+/** Highlight languages by file extension or Harness short `lang` id; aligned with `dsh-util-code-language` and `cli-highlight`. */
 const LANGUAGES: Readonly<Record<string, string>> = {
-  ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-  json: 'json', md: 'markdown', py: 'python', rs: 'rust', go: 'go', rb: 'ruby', java: 'java', sh: 'bash', bash: 'bash', zsh: 'bash',
-  css: 'css', html: 'xml', xml: 'xml', yml: 'yaml', yaml: 'yaml', toml: 'ini', sql: 'sql', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp',
+  ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
+  js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  json: 'json', jsonc: 'json', jsonl: 'json', ndjson: 'json', ipynb: 'json',
+  md: 'markdown', markdown: 'markdown', mdx: 'markdown',
+  py: 'python', pyw: 'python', pyi: 'python',
+  rs: 'rust', go: 'go', rb: 'ruby', rake: 'ruby', gemspec: 'ruby', java: 'java',
+  sh: 'bash', bash: 'bash', zsh: 'bash', shellscript: 'bash',
+  css: 'css', scss: 'scss', less: 'less',
+  html: 'xml', htm: 'xml', xhtml: 'xml', xml: 'xml', xsd: 'xml', xsl: 'xml', xslt: 'xml', plist: 'xml', svg: 'xml', vue: 'xml', svelte: 'xml',
+  yml: 'yaml', yaml: 'yaml',
+  toml: 'ini', ini: 'ini', conf: 'ini', cfg: 'ini', env: 'ini', dotenv: 'ini', properties: 'ini',
+  sql: 'sql',
+  c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hh: 'cpp', hpp: 'cpp', hxx: 'cpp',
+  cs: 'csharp', kt: 'kotlin', kts: 'kotlin', swift: 'swift', php: 'php',
+  lua: 'lua', bat: 'dos', cmd: 'dos', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell',
+  r: 'r', jl: 'julia', dart: 'dart', scala: 'scala',
+  clj: 'clojure', cljs: 'clojure', edn: 'clojure', erl: 'erlang', hrl: 'erlang',
+  ex: 'elixir', exs: 'elixir', hs: 'haskell', fs: 'fsharp', fsi: 'fsharp', fsx: 'fsharp',
+  vb: 'vbnet', pl: 'perl', pm: 'perl', v: 'verilog', sv: 'verilog', svh: 'verilog',
+  proto: 'protobuf', nix: 'nix', make: 'makefile', mk: 'makefile', makefile: 'makefile', cmake: 'cmake',
+  groovy: 'groovy', gradle: 'gradle', diff: 'diff', patch: 'diff', http: 'http',
+  tex: 'latex', sty: 'latex', cls: 'latex', adoc: 'asciidoc',
 }
 
 function languageOf(path: string): string | undefined {
-  const extension = /\.([A-Za-z0-9]+)$/u.exec(path)?.[1]?.toLowerCase()
-  return extension === undefined ? undefined : LANGUAGES[extension]
+  const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  const base = path.slice(slash + 1).toLowerCase()
+  if (base === 'makefile' || base === 'gnumakefile') return 'makefile'
+  const dot = base.lastIndexOf('.')
+  if (dot < 0) return undefined
+  return LANGUAGES[base.slice(dot + 1)]
+}
+
+/** Resolve a `cli-highlight` language from the Read presenter's `lang` hint or the file path. */
+function languageForRead(lang: string | undefined, path: string | undefined): string | undefined {
+  if (lang !== undefined && lang !== '') {
+    const lower = lang.toLowerCase()
+    return LANGUAGES[lower] ?? lower
+  }
+  return path === undefined ? undefined : languageOf(path)
 }
 
 /** A size as a line shows it: bytes under a kilobyte, then kilobytes with one decimal. */
@@ -535,43 +763,71 @@ function linesOf(text: string): string[] {
   return lines
 }
 
+function hasReplaceAllArg(rawArgs: string): boolean {
+  try { return (JSON.parse(rawArgs) as { replace_all?: unknown }).replace_all === true } catch { return /"replace_all"\s*:\s*true\b/u.test(rawArgs) }
+}
+
+function insertLineArg(rawArgs: string): number | undefined {
+  try {
+    const value = (JSON.parse(rawArgs) as { insert_line?: unknown }).insert_line
+    return typeof value === 'number' ? value : undefined
+  } catch {
+    const match = /"insert_line"\s*:\s*(\d+)/u.exec(rawArgs)
+    return match === null ? undefined : Number(match[1])
+  }
+}
+
 /**
- * The body of a file change that is still being written: the code of a write so far, or the two sides of an edit so far.
- * Nothing is drawn until the model has written some of it.
+ * The body of a file change that is still being written or awaiting approval: the code of a write/create so far, or the
+ * two sides of an edit/str_replace/insert so far. Nothing is drawn until the model has written some of it.
  */
 function liveChange(entry: ToolEntry, fields: Readonly<Record<string, string>>, path: string | undefined): { readonly content: () => ChangeBody, readonly stat: ToolStat } | undefined {
   const language = path === undefined ? undefined : languageOf(path)
   const styled = language === undefined ? {} : { language }
-  if (entry.activity === 'write') {
-    const content = fields['content']
+  const isEditor = entry.name === 'str_replace_editor'
+  const editorCmd = isEditor ? fields['command'] : undefined
+  if (entry.activity === 'write' || (isEditor && editorCmd === 'create')) {
+    const content = fields['content'] ?? fields['file_text']
     if (content === undefined || content === '') return undefined
     const lines = linesOf(content)
     const streaming = entry.preparing !== undefined
     return {
       stat: { added: lines.length, removed: 0 },
-      content: () => ({ kind: 'code', head: streaming ? lines.slice(-WRITE_HEAD_LINES) : lines.slice(0, WRITE_HEAD_LINES), total: lines.length, ...(streaming ? { tail: true } : {}), ...styled }),
+      content: () => ({ kind: 'code', head: lines, total: lines.length, ...(streaming ? { tail: true } : {}), ...styled }),
     }
   }
-  const before = fields['old_string']
-  const after = fields['new_string']
-  if (before === undefined && after === undefined) return undefined
-  const cut = (text: string): { readonly kept: string, readonly left: number } => {
-    const lines = linesOf(text)
-    return { kept: lines.slice(0, LIVE_CHANGE_LINES).join('\n'), left: Math.max(0, lines.length - LIVE_CHANGE_LINES) }
+  if (isEditor && editorCmd === 'insert') {
+    const after = fields['new_str']
+    if (after === undefined || after === '') return undefined
+    const insertLine = insertLineArg(entry.arguments)
+    const header = insertLine === undefined ? undefined : `after line ${String(insertLine)}`
+    return {
+      stat: { added: linesOf(after).length, removed: 0 },
+      content: () => ({
+        kind: 'diff',
+        numbered: false,
+        ...styled,
+        hunks: [{ before: '', after, ...(header === undefined ? {} : { header }), ...hunkExtent('', after) }],
+        hidden: 0,
+        ...(entry.preparing === undefined ? {} : { tail: true }),
+      }),
+    }
   }
+  const before = fields['old_string'] ?? fields['old_str']
+  const after = fields['new_string'] ?? fields['new_str']
+  if (before === undefined && after === undefined) return undefined
   // The context the change leaves alone is trimmed as a settled change's is, so the rows do not change on settling.
   const trimmed = trimContext(before ?? '', after ?? '', entry.preparing === undefined)
-  const old = cut(trimmed.before)
-  const next = cut(trimmed.after)
   const ops = alignDiffLines(trimmed.before, trimmed.after)
   return {
     // The lines the change adds and removes, not the two sides whole (a request shows this beside the path).
     stat: { added: ops.filter(op => op.type === 'add').length, removed: ops.filter(op => op.type === 'del').length },
     content: () => ({
       kind: 'diff',
+      numbered: false,
       ...styled,
-      hunks: [{ before: old.kept, after: next.kept, ...hunkExtent(old.kept, next.kept) }],
-      hidden: old.left + next.left,
+      hunks: [{ before: trimmed.before, after: trimmed.after, ...hunkExtent(trimmed.before, trimmed.after) }],
+      hidden: 0,
       ...(entry.preparing === undefined ? {} : { tail: true }),
     }),
   }
@@ -604,33 +860,54 @@ function patchCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined
   }
 }
 
-/** The files of a patch as a block shows them: a tree at the Standard tier, each with its diff within `cap` rows once a block opens, and only the names while it is written. */
-function patchLayout(call: Call, files: readonly TranscriptPatchFileModel[], tier: 'verbose' | 'standard' | 'compact', running: boolean, cap: number, open: boolean, cwd: string | undefined, t: MayflyTranslate): { readonly files: readonly ToolPatchFile[], readonly filesTree: boolean, readonly more?: string } | undefined {
-  if (tier === 'compact' && call.state !== 'waiting') return undefined
+/** The files of a patch as a block shows them: a tree for multi-file patches at Standard, a 6-row preview for single-file patches at Standard, diffs within `cap` rows once open or asking, and only names while streaming. */
+function patchLayout(
+  files: readonly TranscriptPatchFileModel[],
+  tier: 'verbose' | 'standard' | 'compact',
+  running: boolean,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  asking: boolean,
+  cwd: string | undefined,
+  t: MayflyTranslate,
+): { readonly files: readonly ToolPatchFile[], readonly filesTree: boolean, readonly more?: string } | undefined {
+  if (tier === 'compact' && !asking) return undefined
   const shownPath = (file: TranscriptPatchFileModel): string => file.from === undefined ? underCwd(file.path, cwd) : `${underCwd(file.from, cwd)} → ${underCwd(file.path, cwd)}`
   const fact = (file: TranscriptPatchFileModel): ToolPatchFile => ({ kind: file.kind, path: sanitizePluginText(shownPath(file)), stat: { added: file.added, removed: file.removed } })
   if (running) return { files: files.map(file => ({ kind: file.kind, path: sanitizePluginText(shownPath(file)) })), filesTree: false }
-  if (tier === 'standard') return { files: files.map(fact), filesTree: true }
-  let room = cap
+  if (tier === 'standard' && expansion === 'closed' && !asking && files.length > 1) return { files: files.map(fact), filesTree: true }
+  let room = cap ?? Number.MAX_SAFE_INTEGER
   let left = 0
   const rows = files.map((file): ToolPatchFile => {
-    room -= 1
+    if (files.length > 1 && cap !== undefined) room -= 1
     const language = languageOf(file.path)
+    const numbered = file.kind === 'A'
     const hunks: ToolDiffHunk[] = []
     left += file.hiddenLines
     for (const hunk of file.hunks) {
       const { rows: drawn, digits } = hunkExtent(hunk.before, hunk.after)
-      const kept = Math.min(drawn, Math.max(0, room))
+      const kept = cap === undefined ? drawn : Math.min(drawn, Math.max(0, room))
       left += drawn - kept
       room -= kept
-      if (kept > 0) hunks.push({ before: hunk.before, after: hunk.after, numberWidth: digits, ...(kept < drawn ? { maxRows: kept } : {}), ...(language === undefined ? {} : { language }) })
+      if (kept > 0) {
+        hunks.push({
+          before: hunk.before,
+          after: hunk.after,
+          numbered,
+          ...(numbered ? { numberWidth: digits } : {}),
+          ...(hunk.header === undefined ? {} : { header: hunk.header }),
+          ...(kept < drawn ? { maxRows: kept } : {}),
+          ...(language === undefined ? {} : { language }),
+        })
+      }
     }
     return { ...fact(file), ...(hunks.length === 0 ? {} : { diff: hunks }) }
   })
-  return { files: rows, filesTree: false, ...(left > 0 ? { more: `${t('… +{count} rows', { count: left })}${open ? '' : t(' · Ctrl+O')}` } : {}) }
+  const suffix = asking ? '' : expansionHint(expansion, t)
+  return { files: rows, filesTree: false, ...(left > 0 ? { more: `${t('… +{count} rows', { count: left })}${suffix}` } : {}) }
 }
 
-/** An edit or write as a call: its tool name and path, the diffstat or the size, and the diff or code as its body. */
+/** An edit, write, or `str_replace_editor` mutation as a call: its tool name and path, the diffstat or size, and the diff or code as its body. */
 function fileCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined): Call {
   const interruption = entry.result?.interruption
   const state = stateOf(entry.result === undefined ? 'pending' : entry.result.isError ? 'error' : 'ok', interruption)
@@ -642,11 +919,27 @@ function fileCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const target = path ?? (entry.detail === '' ? undefined : ellipsize(sanitizePluginText(entry.detail), TARGET_MAX_CHARS))
   const name = nameOf(entry.name)
   const write = change?.write
-  const outcome = interruption !== undefined ? [interruptionText(interruption, t)]
-    : state === 'error' ? [reason(entry.result?.text, cwd)]
-    : write === undefined ? [] : [...write.created ? [t('created')] : [], t(write.lines === 1 ? '{count} line' : '{count} lines', { count: write.lines }), sizeText(write.bytes)]
-  const hasStat = state === 'ok' && change !== undefined && write === undefined
+  const isUpdateWithDiff = write !== undefined && !write.created && change!.hunks.length > 0
+  const replaceAll = change?.replaceAll === true || (entry.name === 'edit' && hasReplaceAllArg(entry.arguments))
+  let outcome: (string | undefined)[]
+  if (interruption !== undefined) {
+    outcome = [interruptionText(interruption, t)]
+  } else if (state === 'error') {
+    outcome = [reason(entry.result?.text, cwd)]
+  } else if (write !== undefined) {
+    if (isUpdateWithDiff) {
+      outcome = [t('updated')]
+    } else if (write.created) {
+      outcome = [t('created'), t(write.lines === 1 ? '{count} line' : '{count} lines', { count: write.lines }), sizeText(write.bytes)]
+    } else {
+      outcome = [t('updated'), ...(write.lines > 0 ? [t(write.lines === 1 ? '{count} line' : '{count} lines', { count: write.lines }), sizeText(write.bytes)] : [])]
+    }
+  } else {
+    outcome = replaceAll ? [t('replace all')] : []
+  }
+  const hasStat = state === 'ok' && change !== undefined && (write === undefined || isUpdateWithDiff || (!write.created && change.added + change.removed > 0))
   const live = state === 'pending' ? liveChange(entry, fields, path) : undefined
+  const errDiag = state === 'error' && interruption === undefined ? errorOutput(entry.result?.text, cwd) : undefined
   return {
     id: entry.id,
     callId: entry.callId,
@@ -654,26 +947,35 @@ function fileCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     state,
     phase: phaseOf(state, entry.preparing !== undefined),
     name,
-    ...(target === undefined ? {} : { target: path === undefined ? target : ellipsize(sanitizePluginText(path), TARGET_MAX_CHARS) }),
+    ...(target === undefined ? {} : { target: sanitizePluginText(target) }),
+    ...(path === undefined ? {} : { targetCut: 'middle' as const, labelCut: 'middle' as const }),
     label: target ?? name,
     ...(interruption === undefined ? {} : { interruption }),
+    ...(replaceAll ? { replaceAll: true } : {}),
     outcome,
     startedAt: entry.startedAt,
     ...(entry.result === undefined ? {} : { endedAt: entry.result.endedAt }),
     input: () => NO_ROWS,
     body: () => NO_ROWS,
+    ...(errDiag === undefined ? {} : { outputBody: (): OutputBodyFacts => errDiag }),
     ...(change === undefined || state !== 'ok' ? live === undefined ? {} : { file: { stat: live.stat, statInLine: false, content: live.content } } : {
       file: {
         stat: { added: change.added, removed: change.removed },
         statInLine: hasStat,
-        content: (): ChangeBody => write !== undefined
-          ? { kind: 'code', head: write.head, total: write.lines, ...(languageOf(change.path) === undefined ? {} : { language: languageOf(change.path)! }) }
-          : {
-              kind: 'diff',
-              ...(languageOf(change.path) === undefined ? {} : { language: languageOf(change.path)! }),
-              hunks: change.hunks.map(hunk => ({ ...hunk, ...hunkExtent(hunk.before, hunk.after) })),
-              hidden: change.hiddenLines,
-            },
+        content: (): ChangeBody => {
+          const lang = languageOf(change.path)
+          if (write !== undefined && !isUpdateWithDiff) {
+            if (write.head.length === 0 && !write.created) return { kind: 'diff', numbered: false, hunks: [], hidden: 0 }
+            return { kind: 'code', head: write.head, total: write.lines, ...(lang === undefined ? {} : { language: lang }) }
+          }
+          return {
+            kind: 'diff',
+            numbered: false,
+            ...(lang === undefined ? {} : { language: lang }),
+            hunks: change.hunks.map(hunk => ({ ...hunk, ...hunkExtent(hunk.before, hunk.after) })),
+            hidden: change.hiddenLines,
+          }
+        },
       },
     }),
   }
@@ -719,10 +1021,52 @@ function ownedTarget(entry: ToolEntry): string | undefined {
 
 /** What came of a call to an MCP tool that worked: its pictures, else how many items a JSON list holds, else its size. */
 function mcpOutcome(images: NonNullable<ToolEntry['images']>, text: string, t: MayflyTranslate): readonly string[] {
-  if (images.length === 1) return imageFacts(images[0]!)
+  if (images.length === 1) return imageFacts(images[0]!, t)
   if (images.length > 1) return [t('{count} images', { count: images.length })]
   const items = mcpResultRows(text)?.items
   return [items === undefined ? sizeText(new TextEncoder().encode(text).length) : t(items === 1 ? '{count} item' : '{count} items', { count: items })]
+}
+
+function isInspectTool(name: string): boolean {
+  return name.startsWith('cordis_inspect_') || name.endsWith('_inspect')
+}
+
+function inspectTarget(entry: ToolEntry, fields: Readonly<Record<string, string>>): string | undefined {
+  const platform = fields['platform']
+  const provider = fields['provider']
+  const method = fields['method']
+  if (platform !== undefined || provider !== undefined || method !== undefined) {
+    const member = provider === undefined ? method : method === undefined ? provider : `${provider}.${method}`
+    const structured = [platform, member].filter((part): part is string => part !== undefined && part !== '').join(' ')
+    if (structured !== '') return structured
+  }
+  return entry.title !== undefined && entry.title !== '' ? entry.title : undefined
+}
+
+function inspectOutcome(text: string, t: MayflyTranslate): string {
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>
+      if (Array.isArray(record['providers'])) {
+        const count = record['providers'].length
+        return t(count === 1 ? '{count} provider' : '{count} providers', { count })
+      }
+      const data = record['data']
+      if (Array.isArray(data)) {
+        const count = data.length
+        return t(count === 1 ? '{count} item' : '{count} items', { count })
+      }
+      if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+        const values = Object.values(data as Record<string, unknown>).filter(Array.isArray)
+        if (values.length === 1) {
+          const count = values[0]!.length
+          return t(count === 1 ? '{count} item' : '{count} items', { count })
+        }
+      }
+    }
+  } catch { /* Non-JSON output falls back to byte size. */ }
+  return sizeText(Buffer.byteLength(text, 'utf8'))
 }
 
 /** A call to an MCP tool's body: a row per picture, then its result, as rows to read when that is JSON. */
@@ -748,9 +1092,12 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const web = entry.web
   const text = entry.result?.text ?? ''
   const mcp = entry.activity === 'mcp' ? { ...mcpNameOf(entry.name), ...mcpArguments(entry.arguments) } : undefined
+  const inspect = isInspectTool(entry.name)
   const images = entry.images ?? []
-  // A call whose arguments still stream names the target as far as they have gone; commands also read description/command fallback.
-  const fields = entry.preparing !== undefined || entry.activity === 'commands' ? partialStrings(entry.arguments).fields : undefined
+  // A call whose arguments still stream names the target as far as they have gone; commands and inspect tools also parse fields.
+  const fields = entry.preparing !== undefined || entry.activity === 'commands' || inspect || entry.activity === 'read' || entry.activity === 'readImage'
+    ? partialStrings(entry.arguments).fields
+    : undefined
   // A command in the background has no terminal: it starts, and a job has it from then on.
   const background = entry.activity === 'commands' && entry.terminal === undefined && entry.execute !== undefined
   const rawCommand = entry.terminal?.command ?? (entry.activity === 'commands' ? entry.execute?.input ?? fields?.['command'] : undefined)
@@ -758,9 +1105,25 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
   const isShellCommand = entry.terminal !== undefined || background || (entry.activity === 'commands' && (rawCommand !== undefined || rawDescription !== undefined))
   // `run_code` is the executor's own transport and no registered tool: it has no presenter, only its arguments.
   const code = entry.activity === 'code' ? partialStrings(entry.arguments).fields['code'] : undefined
+  const isReadPath = entry.activity === 'read' || entry.activity === 'readImage'
+  const rawReadPath = isReadPath ? fields?.['file_path'] ?? fields?.['path'] ?? (entry.detail !== '' ? entry.detail : undefined) : undefined
+  let preparingSearchTarget: string | undefined
+  if (entry.activity === 'search' && !inspect && entry.preparing !== undefined && fields !== undefined) {
+    const pattern = fields['pattern']
+    if (pattern !== undefined && pattern !== '') {
+      const sought = entry.name === 'glob' ? pattern : `"${pattern}"`
+      const scope = fields['path']
+      const scoped = scope === undefined || scope === '' ? sought : t('{pattern} in {path}', { pattern: sought, path: underCwd(scope, cwd) })
+      const include = fields['include']
+      preparingSearchTarget = include === undefined || include === '' ? scoped : `${scoped} · ${include}`
+    }
+  }
   const salient = ownedTarget(entry) ?? ellipsize(sanitizePluginText(entry.preparing === undefined ? entry.detail : argumentDetail(fields!)), TARGET_MAX_CHARS)
-  // The arguments the model gave: a query, an address, else the salient one (not the tool's own name).
+  // The arguments the model gave: a query, an address, a file path, an inspect target, else the salient one (not the tool's own name).
   const target = mcp !== undefined ? mcp.target
+    : inspect ? inspectTarget(entry, fields!) ?? (salient === '' || salient === entry.name ? undefined : salient)
+    : rawReadPath !== undefined ? underCwd(rawReadPath, cwd)
+    : preparingSearchTarget !== undefined ? preparingSearchTarget
     : web?.kind === 'fetch' ? web.url
     : entry.activity === 'webSearch' && salient !== '' ? `"${salient}"`
     : salient === '' || salient === entry.name ? undefined : salient
@@ -770,6 +1133,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     else if (state === 'error') outcome.push(exit ?? reason(text, cwd))
     else if (background) outcome.push(t('background'))
     else if (mcp !== undefined) outcome.push(...mcpOutcome(images, text, t))
+    else if (inspect) outcome.push(inspectOutcome(text, t))
     else if (web?.kind === 'fetch') {
       outcome.push(String(web.statusCode), `${String(Math.max(1, Math.round(text.length / 1024)))} KB`, web.truncated ? t('truncated') : undefined)
     } else if (web?.kind === 'search') {
@@ -818,6 +1182,10 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     }
   }
   if (plan) outcome.splice(0, outcome.length, planSteps(planText, t), sentBack ? `"${flat(revision, REASON_MAX_CHARS)!}"` : undefined)
+  const inspectJson = inspect && state === 'ok' && (text.trimStart().startsWith('{') || text.trimStart().startsWith('['))
+  const inspectErr = inspect && state === 'error' && interruption === undefined ? errorOutput(text, cwd) : undefined
+  const readErr = isReadPath && state === 'error' && interruption === undefined ? errorOutput(text, cwd) : undefined
+  const diag = inspectErr ?? readErr
   return {
     id: entry.id,
     callId: entry.callId,
@@ -828,6 +1196,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     name,
     ...(mcp?.server === undefined ? {} : { server: mcp.server }),
     ...(target === undefined || plan ? {} : { target }),
+    ...(rawReadPath === undefined ? {} : { targetCut: 'middle' as const, labelCut: 'middle' as const }),
     label: plan ? name : kindOf(entry.activity).headed ? target ?? name : `${name}${target === undefined ? '' : `(${target})`}`,
     outcome,
     startedAt: entry.startedAt,
@@ -835,6 +1204,13 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     ...(planText === undefined || planText.trim() === '' ? {} : { plan: sanitizePluginText(planText) }),
     ...(mcp?.args === undefined ? {} : { args: mcp.args }),
     ...(code === undefined || state === 'pending' ? {} : { sections: (): readonly CallSection[] => codeSections(code, text) }),
+    ...(inspectJson ? {
+      codeBody: (): CodeBodyFacts => {
+        const jsonLines = linesOf(text).map(line => sanitizePluginText(line.replace(/\t/gu, '  ').trimEnd()))
+        return { lines: jsonLines, total: jsonLines.length, language: 'json', numbered: false }
+      },
+    } : {}),
+    ...(diag === undefined ? {} : { outputBody: (): OutputBodyFacts => diag }),
     input: () => code !== undefined ? allLines(code) : NO_ROWS,
     body: () => {
       // A decided plan reads as the plan itself (its Markdown), not the tool's one-line answer.
@@ -843,6 +1219,8 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
       if (kindOf(entry.activity).owner !== undefined && state !== 'error') return NO_ROWS
       // A loaded skill's text is the model's.
       if (entry.activity === 'skill' && state !== 'error') return NO_ROWS
+      // A failed read/inspect handles multi-line diagnostics via `outputBody` (short errors stay in the header).
+      if ((isReadPath || inspect) && state === 'error') return NO_ROWS
       if (mcp !== undefined) return state === 'ok' ? mcpBody(images, text) : mcpFailure(text)
       if (web?.kind === 'search') {
         return { rows: web.sources.map(source => bodyRow(source.title === undefined ? source.url : `${source.title} · ${source.url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '')}`)), total: web.sources.length }
@@ -899,7 +1277,10 @@ function pendingElapsed(ms: number): string | undefined {
  */
 function whilePending(call: Call, now: number): Call {
   if (call.state !== 'pending') return call
-  return { ...call, outcome: call.phase === 'preparing' || kindOf(call.activity).owner !== undefined ? [] : [pendingElapsed(Math.max(0, now - call.startedAt))] }
+  const silent = call.phase === 'preparing' || kindOf(call.activity).owner !== undefined
+  const time = silent ? undefined : pendingElapsed(Math.max(0, now - call.startedAt))
+  if (call.pendingNote !== undefined) return { ...call, outcome: time === undefined ? [call.pendingNote] : [call.pendingNote, time] }
+  return { ...call, outcome: silent ? [] : [time] }
 }
 
 /**
@@ -920,7 +1301,12 @@ export function callsOf(entry: TranscriptEntryModel, t: MayflyTranslate, now: nu
     case 'transcript-search-group': for (const call of entry.searches) calls.push(searchCall(entry.id, call, t, requests?.cwd)); break
     case 'transcript-command-group': for (const call of entry.commands) calls.push(commandCall(entry.id, call, t, requests?.cwd)); break
     case 'transcript-tool':
-      calls.push(entry.name === 'apply_patch' ? patchCall(entry, t, requests?.cwd) : entry.change !== undefined || kindOf(entry.activity).streams ? fileCall(entry, t, requests?.cwd) : loneCall(entry, t, requests?.cwd))
+      calls.push(
+        entry.name === 'apply_patch' ? patchCall(entry, t, requests?.cwd)
+        : entry.change !== undefined || kindOf(entry.activity).streams || (entry.name === 'str_replace_editor' && partialStrings(entry.arguments).fields['command'] !== 'view')
+          ? fileCall(entry, t, requests?.cwd)
+          : loneCall(entry, t, requests?.cwd),
+      )
       break
     default: break
   }
@@ -961,6 +1347,9 @@ function awaiting(call: Call, request: CallRequest, entry: TranscriptEntryModel,
   } else if (call.activity === 'commands') {
     // Check the complete, untruncated command for destructive operations; long/multi-line commands render full via `command`.
     if (deletesFiles(call.command?.full ?? call.target ?? '')) rows.push(bodyRow(t('⚠ deletes files'), undefined, 'warning'))
+  } else {
+    if (call.replaceAll === true) rows.push(bodyRow(t('⚠ replaces all occurrences'), undefined, 'warning'))
+    if (call.patch?.some(file => file.kind === 'D') === true) rows.push(bodyRow(t('⚠ deletes files'), undefined, 'warning'))
   }
   // The line of a call to an MCP tool counts what it left out, and the user decides on all of it.
   if (call.activity === 'mcp' && call.args !== undefined) rows.push(bodyRow(call.args, undefined, 'muted'))
@@ -1023,14 +1412,20 @@ function tailHunk(hunk: { readonly before: string, readonly after: string }, cap
   }
 }
 
-/** The diff or code body of a file change within `cap` rows, and the row that says how much is left out (after it, or before it for the end of a change still being written). */
-function changeLayout(call: Call, cap: number, open: boolean, t: MayflyTranslate): { readonly diff?: readonly ToolDiffHunk[], readonly code?: { readonly text: string, readonly language?: string, readonly start?: number }, readonly more?: string, readonly moreBefore?: string } {
+/** The diff or code body of a file change within `cap` rows (unbounded when `cap` is undefined), and the row that says how much is left out. */
+function changeLayout(
+  call: Call,
+  cap: number | undefined,
+  expansion: CallExpansion,
+  asking: boolean,
+  t: MayflyTranslate,
+): { readonly diff?: readonly ToolDiffHunk[], readonly code?: ToolCodeFacts, readonly more?: string, readonly moreBefore?: string } {
   const content = call.file!.content()
   if (content.kind === 'patch') return {}
-  const hint = open ? '' : t(' · Ctrl+O')
+  const hint = asking ? '' : expansionHint(expansion, t)
   const earlier = (count: number): string => `${t('… +{count} earlier', { count })}${hint}`
   if (content.kind === 'code' && content.tail === true) {
-    const rows = content.head.slice(-cap)
+    const rows = cap === undefined ? content.head : content.head.slice(-cap)
     const left = content.total - rows.length
     return {
       code: { text: rows.join('\n'), start: content.total - rows.length + 1, ...(content.language === undefined ? {} : { language: content.language }) },
@@ -1038,37 +1433,51 @@ function changeLayout(call: Call, cap: number, open: boolean, t: MayflyTranslate
     }
   }
   if (content.kind === 'diff' && content.tail === true && content.hunks.length > 0) {
-    const shown = tailHunk(content.hunks[0]!, cap)
+    const firstHunk = content.hunks[0]!
+    const shown = tailHunk(firstHunk, cap ?? Number.MAX_SAFE_INTEGER)
     const left = shown.rows - shown.kept + content.hidden
     return {
-      diff: [{ before: shown.before, after: shown.after, start: shown.start, beforeStart: shown.beforeStart, ...(content.language === undefined ? {} : { language: content.language }) }],
+      diff: [{
+        before: shown.before,
+        after: shown.after,
+        ...(content.numbered === undefined ? {} : { numbered: content.numbered }),
+        ...(content.numbered !== false ? { start: shown.start, beforeStart: shown.beforeStart } : {}),
+        ...(firstHunk.header === undefined ? {} : { header: firstHunk.header }),
+        ...(content.language === undefined ? {} : { language: content.language }),
+      }],
       ...(left > 0 ? { moreBefore: earlier(left) } : {}),
     }
   }
   if (content.kind === 'code') {
-    const rows = content.head.slice(0, cap)
+    const rows = cap === undefined ? content.head : content.head.slice(0, cap)
     const left = content.total - rows.length
     return {
       code: { text: rows.join('\n'), ...(content.language === undefined ? {} : { language: content.language }) },
       ...(left > 0 ? { more: `${t('… +{count} more', { count: left })}${hint}` } : {}),
     }
   }
-  // The hunks of one edit share a gutter as wide as the largest number of any of them, shown or not.
-  const styled = { numberWidth: Math.max(...content.hunks.map(hunk => hunk.digits)), ...(content.language === undefined ? {} : { language: content.language }) }
-  let room = cap
+  if (content.hunks.length === 0) return {}
+  const numbered = content.numbered !== false
+  const styled = {
+    ...(content.numbered === undefined ? {} : { numbered: content.numbered }),
+    ...(numbered ? { numberWidth: Math.max(...content.hunks.map(hunk => hunk.digits)) } : {}),
+    ...(content.language === undefined ? {} : { language: content.language }),
+  }
+  let room = cap ?? Number.MAX_SAFE_INTEGER
   let hidden = content.hidden
   const hunks: ToolDiffHunk[] = []
   let cut = false
   for (const hunk of content.hunks) {
-    // The `⋯` between two hunks takes a row of the budget.
-    if (hunks.length > 0) room -= 1
+    // The `⋯` between two hunks takes a row of the budget when bounded.
+    if (hunks.length > 0 && cap !== undefined) room -= 1
     if (room <= 0) { hidden += hunk.rows; continue }
-    if (hunk.rows <= room) {
-      hunks.push({ before: hunk.before, after: hunk.after, ...styled })
+    const header = hunk.header === undefined ? {} : { header: hunk.header }
+    if (cap === undefined || hunk.rows <= room) {
+      hunks.push({ before: hunk.before, after: hunk.after, ...header, ...styled })
       room -= hunk.rows
     } else {
       // The hunk that does not fit ends with the row that counts everything left out, its own and the hunks after it.
-      hunks.push({ before: hunk.before, after: hunk.after, maxRows: room, ...styled })
+      hunks.push({ before: hunk.before, after: hunk.after, maxRows: room, ...header, ...styled })
       hidden += hunk.rows - room
       cut = true
       room = 0
@@ -1094,8 +1503,8 @@ export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTransl
   const running = call.state === 'pending'
   // A request open on the user shows all it asks about, whatever the tier: the user decides on what they see.
   const asking = call.state === 'waiting'
-  // A call the Harness cut short has no output, only the reason its line gives; and a failed read or search has only its reason, which the line already gives.
-  const quiet = call.interruption !== undefined || (call.state === 'error' && (call.activity === 'read' || call.activity === 'readImage' || call.activity === 'search'))
+  // A call the Harness cut short has no output, only the reason its line gives.
+  const quiet = call.interruption !== undefined
   const cmd = call.command
   if (cmd !== undefined) {
     const compactLine = tier === 'compact' && !asking && !open
@@ -1132,19 +1541,68 @@ export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTransl
     : running
       ? tier === 'compact' ? 0 : tier === 'standard' ? STANDARD_INPUT_ROWS : open ? OPEN_BODY_ROWS : VERBOSE_BODY_ROWS
       : open ? OPEN_BODY_ROWS : VERBOSE_BODY_ROWS
+  const richCap = asking ? undefined
+    : running || quiet ? 0
+    : expansion === 'full' ? FULL_FILE_ROWS
+    : expansion === 'turn' ? TURN_OPEN_FILE_ROWS
+    : tier === 'verbose' ? VERBOSE_BODY_ROWS
+    : 0
+  const fileCap = asking ? undefined
+    : expansion === 'full' ? FULL_FILE_ROWS
+    : expansion === 'turn' ? TURN_OPEN_FILE_ROWS
+    : tier === 'standard' ? STANDARD_DIFF_ROWS
+    : VERBOSE_CHANGE_ROWS
+  let richCode: ToolCodeFacts | undefined
+  let richOutput: ToolOutputFacts | undefined
+  let richMore: string | undefined
+  const usesRichBody = !running && !asking && !quiet && (call.codeBody !== undefined || call.outputBody !== undefined)
+  if (usesRichBody && richCap !== 0) {
+    if (call.codeBody !== undefined) {
+      const data = call.codeBody()
+      const shown = richCap === undefined ? data.lines : data.lines.slice(0, richCap)
+      const left = data.total - shown.length
+      if (shown.length > 0) {
+        richCode = {
+          text: shown.join('\n'),
+          ...(data.language === undefined ? {} : { language: data.language }),
+          ...(data.start === undefined ? {} : { start: data.start }),
+          ...(data.numbered === undefined ? {} : { numbered: data.numbered }),
+        }
+      }
+      if (left > 0) richMore = `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}`
+    } else if (call.outputBody !== undefined) {
+      const data = call.outputBody()
+      const shown = richCap === undefined ? data.lines : data.lines.slice(0, richCap)
+      const left = data.total - shown.length
+      if (shown.length > 0) {
+        richOutput = {
+          text: shown.join('\n'),
+          ...(data.lead === undefined ? {} : { lead: data.lead }),
+          ...(data.tone === undefined ? {} : { tone: data.tone }),
+        }
+      }
+      if (left > 0) richMore = `${t('… +{count} more', { count: left })}${expansionHint(expansion, t)}`
+    }
+  }
+  const image = !running && !asking && !quiet && (tier === 'verbose' || open) ? call.image : undefined
   const hint = open ? '' : t(' · Ctrl+O')
   const sections = tier === 'verbose' && !running && !asking && !quiet ? call.sections?.() : undefined
-  const body: Body = sections !== undefined ? sectionRows(sections, cap, open, hint, t) : asking ? { rows: call.waiting!.rows, total: call.waiting!.rows.length } : quiet ? NO_ROWS : running ? call.input() : tier === 'verbose' ? call.body() : NO_ROWS
+  const body: Body = sections !== undefined ? sectionRows(sections, cap, open, hint, t)
+    : asking ? { rows: call.waiting!.rows, total: call.waiting!.rows.length }
+    : quiet || usesRichBody ? NO_ROWS
+    : running ? call.input()
+    : tier === 'verbose' ? call.body() : NO_ROWS
   const rows = sections !== undefined ? body.rows : body.tail === true ? body.rows.slice(-cap) : body.rows.slice(0, cap)
   const left = body.total - rows.length
   const textMore = left > 0 && cap > 0 ? `${t(body.tail === true ? '… +{count} earlier' : '… +{count} more', { count: left })}${hint}` : undefined
   const change = call.file === undefined || (call.state !== 'ok' && !running && !asking) || (tier === 'compact' && !asking) ? {}
-    : changeLayout(call, asking ? OPEN_BODY_ROWS : tier === 'standard' ? STANDARD_DIFF_ROWS : open ? OPEN_BODY_ROWS : VERBOSE_CHANGE_ROWS, open || asking, t)
-  const patch = call.patch === undefined || call.state === 'error' || call.state === 'cancelled' ? undefined
-    : patchLayout(call, call.patch, tier, running, asking || open ? OPEN_BODY_ROWS : VERBOSE_CHANGE_ROWS, open || asking, cwd, t)
-  const more = textMore ?? change.more ?? patch?.more
+    : changeLayout(call, fileCap, expansion, asking, t)
+  const patch = call.patch === undefined || call.state === 'cancelled' ? undefined
+    : patchLayout(call.patch, tier, running, fileCap, expansion, asking, cwd, t)
+  const more = richMore ?? textMore ?? change.more ?? patch?.more
   const args = tier === 'verbose' && !running && !asking && !quiet ? call.args : undefined
   const moreBefore = body.tail === true ? more : change.moreBefore
+  const code = change.code ?? richCode
   // A plan the user has decided is a line; Ctrl+O (the Verbose tier) reads it again, and the line says so.
   const reading = call.plan !== undefined && tier === 'verbose' ? call.plan : undefined
   const outcome = [outcomeText(call), call.plan !== undefined && tier !== 'verbose' ? t('Ctrl+O to expand') : undefined].filter((part): part is string => part !== undefined).join(' · ') || undefined
@@ -1154,15 +1612,17 @@ export function verboseRow(call: Call, expansion: CallExpansion, t: MayflyTransl
     state: call.state,
     name: sanitizePluginText(call.name),
     ...(call.server === undefined ? {} : { server: sanitizePluginText(call.server) }),
-    ...(call.target === undefined || call.target === '' ? {} : { target: sanitizePluginText(call.target) }),
+    ...(call.target === undefined || call.target === '' ? {} : { target: sanitizePluginText(call.target), ...(call.targetCut === undefined ? {} : { targetCut: call.targetCut }) }),
     ...(call.description === undefined ? {} : { description: sanitizePluginText(call.description) }),
     ...(outcome === undefined ? {} : { outcome }),
     ...((call.file?.statInLine === true && call.state === 'ok') || (asking && call.file !== undefined) ? { stat: call.file!.stat } : {}),
     ...(args === undefined ? {} : { args: sanitizePluginText(args) }),
+    ...(richOutput === undefined ? {} : { output: richOutput }),
     ...(rows.length === 0 ? {} : { body: rows }),
     ...(patch === undefined ? {} : { files: patch.files, filesTree: patch.filesTree }),
     ...(change.diff === undefined || change.diff.length === 0 ? {} : { diff: change.diff }),
-    ...(change.code === undefined ? {} : { code: change.code }),
+    ...(code === undefined ? {} : { code }),
+    ...(image === undefined ? {} : { image }),
     ...(call.waiting?.markdown === undefined && reading === undefined ? {} : { markdown: call.waiting?.markdown ?? reading! }),
     ...(moreBefore === undefined ? {} : { moreBefore }),
     ...(more === undefined || body.tail === true ? {} : { more }),
@@ -1178,21 +1638,23 @@ export function runKey(call: Call): string {
   return call.activity === 'mcp' ? `mcp:${call.server ?? call.name}` : call.activity
 }
 
+/** No call opened. */
+const NONE_OPENED: ReadonlySet<string> = new Set()
+
 /**
  * A run of calls of one kind as a standard block, from the first call on: the tool's name and what the calls count, and a line
  * per call that changes in place as the call runs and settles. A single call is its own line. A fan-out of calls a view
- * owns (spawns) is the head alone: how many have settled, and how they went.
+ * owns (spawns) is the head alone: how many have settled, and how they went. Large Read/Search runs (>8 items) fold middle
+ * items behind `… +K more · Enter` until opened.
  * @param calls - the run's calls, in flight or settled, all of one category.
  * @param t - translator for the transcript namespace.
  * @param now - the time, which a block with a call in flight measures its own against.
  * @param opened - the ids of the calls the reader opened: each shows its body under its own line.
  * @param cwd - the Session's directory, which a patch's paths are shown against.
+ * @param groupOpen - whether the run head itself was opened as a whole via Enter.
  * @returns the run's row.
  */
-/** No call opened. */
-const NONE_OPENED: ReadonlySet<string> = new Set()
-
-export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: number, opened: ReadonlySet<string> = NONE_OPENED, cwd?: string): StreamRow {
+export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: number, opened: ReadonlySet<string> = NONE_OPENED, cwd?: string, groupOpen = false): StreamRow {
   const first = calls[0]!
   if (calls.length === 1) return opened.has(first.id) ? verboseRow(first, 'full', t, 'verbose', cwd) : verboseRow(first, 'closed', t, 'standard', cwd)
   const running = calls.some(call => call.state === 'pending')
@@ -1213,6 +1675,19 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
     matches === undefined || matches === 0 ? undefined : t(matches === 1 ? '{count} match' : '{count} matches', { count: matches }),
     span,
   ].filter((part): part is string => part !== undefined).join(' · ')
+  const foldable = !fanOut
+    && (first.activity === 'read' || first.activity === 'readImage' || first.activity === 'search')
+    && calls.length > STANDARD_GROUP_MAX_ITEMS
+  const middle = foldable ? calls.slice(STANDARD_GROUP_HEAD_ITEMS, calls.length - STANDARD_GROUP_TAIL_ITEMS) : []
+  const shouldFold = foldable && !groupOpen && !middle.some(call => call.state === 'pending' || call.state === 'error' || opened.has(call.id))
+  const visibleEntries: readonly { readonly call: Call, readonly index?: number }[] = fanOut ? []
+    : shouldFold
+      ? [
+          ...calls.slice(0, STANDARD_GROUP_HEAD_ITEMS).map((call, index) => ({ call, index })),
+          ...calls.slice(calls.length - STANDARD_GROUP_TAIL_ITEMS).map((call, offset) => ({ call, index: calls.length - STANDARD_GROUP_TAIL_ITEMS + offset })),
+        ]
+      : calls.map(call => ({ call }))
+  const itemExpansion: CallExpansion = groupOpen ? 'turn' : 'full'
   return {
     kind: 'tools',
     id: first.id,
@@ -1221,32 +1696,44 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
     head: sanitizePluginText(head),
     ...(failed === 0 ? {} : { failed: t('{count} failed', { count: failed }) }),
     ...(interrupted === 0 ? {} : { interrupted: t('{count} interrupted', { count: interrupted }) }),
-    items: fanOut ? [] : calls.map((call) => {
+    ...(shouldFold ? { folded: { after: STANDARD_GROUP_HEAD_ITEMS, more: t('… +{count} more · Enter', { count: middle.length }) } } : {}),
+    items: visibleEntries.map(({ call, index }) => {
       const outcome = outcomeText(call)
       // An opened call shows what its Verbose block would, in place under its line: the block around it stays a run.
-      const open = opened.has(call.id) ? verboseRow(call, 'full', t, 'verbose', cwd) : undefined
+      const open = opened.has(call.id) ? verboseRow(call, itemExpansion, t, 'verbose', cwd) : undefined
       let body: readonly ToolBodyRow[] | undefined
       let command: ToolCommandFacts | undefined
       let output: ToolOutputFacts | undefined
+      let code: ToolCodeFacts | undefined
+      let image: ToolImageFacts | undefined
+      let moreBefore: string | undefined
       let more: string | undefined
       if (open?.kind === 'tool') {
         body = [...open.args === undefined ? [] : [{ text: open.args, tone: 'muted' as const }], ...open.body ?? []]
         command = open.command
         output = open.output
+        code = open.code
+        image = open.image
+        moreBefore = open.moreBefore
         more = open.more
       } else if (call.command !== undefined) {
         if (call.state === 'pending') command = commandBlockLayout(call.command, STANDARD_INPUT_ROWS, t)
         else if (call.state === 'error' && call.interruption === undefined) output = commandOutputLayout(call.command, STANDARD_COMMAND_ERROR_ROWS, 'closed', t)
       }
       return {
+        ...(index === undefined ? {} : { index }),
         state: call.state,
         label: sanitizePluginText(call.label),
         ...(call.labelTone === undefined ? {} : { labelTone: call.labelTone }),
+        ...(call.labelCut === undefined ? {} : { labelCut: call.labelCut }),
         ...(call.labelDetail === undefined ? {} : { detail: sanitizePluginText(call.labelDetail) }),
         ...(outcome === undefined ? {} : { outcome }),
         ...(body === undefined || body.length === 0 ? {} : { body }),
         ...(command === undefined ? {} : { command }),
         ...(output === undefined ? {} : { output }),
+        ...(code === undefined ? {} : { code }),
+        ...(image === undefined ? {} : { image }),
+        ...(moreBefore === undefined ? {} : { moreBefore }),
         ...(more === undefined ? {} : { more }),
       }
     }),

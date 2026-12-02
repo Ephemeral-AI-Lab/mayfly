@@ -9,7 +9,7 @@ import { DEFAULT_TRANSCRIPT_PRESENTATION, PROCESS_POLICIES, type TranscriptPrese
 import type { StreamRow } from '../../src/components/transcript-view.ts'
 import { NO_DISCLOSURE } from '../../src/transcript/disclosure.ts'
 import { StreamFacts, type StreamInputs } from '../../src/transcript/stream-facts.ts'
-import { callsOf, runKey, standardRow, verboseRow, FULL_COMMAND_OUTPUT_ROWS, OPEN_BODY_ROWS, SHORT_COMMAND_MAX_CHARS, STANDARD_COMMAND_ERROR_ROWS, STANDARD_COMMAND_LINES, STANDARD_COMMAND_OK_ROWS, STANDARD_INPUT_ROWS, TURN_OPEN_COMMAND_ROWS, VERBOSE_BODY_ROWS, type Call, type CallExpansion } from '../../src/transcript/tool-calls.ts'
+import { callsOf, runKey, standardRow, verboseRow, FULL_COMMAND_OUTPUT_ROWS, FULL_FILE_ROWS, OPEN_BODY_ROWS, SHORT_COMMAND_MAX_CHARS, STANDARD_COMMAND_ERROR_ROWS, STANDARD_COMMAND_LINES, STANDARD_COMMAND_OK_ROWS, STANDARD_GROUP_MAX_ITEMS, STANDARD_INPUT_ROWS, TURN_OPEN_COMMAND_ROWS, TURN_OPEN_FILE_ROWS, VERBOSE_BODY_ROWS, type Call, type CallExpansion } from '../../src/transcript/tool-calls.ts'
 
 const t = interpolateLocaleMessage
 const NOON = Date.UTC(2026, 0, 1, 12, 5)
@@ -84,12 +84,12 @@ describe('the facts each built-in tool reports', () => {
     expect(callOf(readGroup({ state: 'error' })).outcome).toEqual([undefined])
   })
 
-  it('gives a grep its scope in the target and its filter in the block, and a glob its pattern unquoted', () => {
+  it('gives a grep its scope and include filter in the main target, and a glob its pattern unquoted', () => {
     const grep = under(searchGroup({ name: 'grep', pattern: 'onSelect', scope: '/work/src', include: '*.ts' }))
-    expect(grep).toMatchObject({ target: '"onSelect" in src', args: 'include *.ts' })
-    expect(toolRow(grep, 'closed')).toMatchObject({ args: 'include *.ts' })
+    expect(grep).toMatchObject({ target: '"onSelect" in src · *.ts', label: '"onSelect" in src · *.ts' })
+    expect(toolRow(grep, 'closed')).not.toHaveProperty('args')
     expect(callOf(searchGroup({ name: 'glob', pattern: '**/*.ts' }))).toMatchObject({ target: '**/*.ts' })
-    // A failed search has only its reason.
+    // A failed search with a short reason has no body or args.
     expect(toolRow(callOf(searchGroup({ name: 'grep', pattern: 'x', include: '*.ts', state: 'error', error: 'bad' })), 'closed')).not.toHaveProperty('args')
   })
 
@@ -163,10 +163,10 @@ describe('the facts each built-in tool reports', () => {
     expect(callOf(tool({ name: 'run_code', activity: 'code', family: 'other', detail: 'x', preparing: { characters: 9 }, arguments: '{"code":"a()\\nb(', result: undefined })).input().rows).toEqual([{ text: 'a()' }, { text: 'b(' }])
   })
 
-  it('marks a new file, and a loaded skill has its name and no body until it fails', () => {
+  it('marks a new or updated file, and a loaded skill has its name and no body until it fails', () => {
     const write = (created: boolean) => tool({ name: 'write', activity: 'write', family: 'edit', change: { path: 'a.ts', added: 2, removed: 0, hunks: [], hiddenLines: 0, write: { bytes: 12, lines: 2, head: ['a', 'b'], created } } })
     expect(callOf(write(true))).toMatchObject({ outcome: ['created', '2 lines', '12 B'] })
-    expect(callOf(write(false))).toMatchObject({ outcome: ['2 lines', '12 B'] })
+    expect(callOf(write(false))).toMatchObject({ outcome: ['updated', '2 lines', '12 B'] })
     const skill = callOf(tool({ name: 'skill', activity: 'skill', family: 'other', detail: 'reviewer', result: { text: 'the whole skill', isError: false, endedAt: 300 } }))
     expect(skill).toMatchObject({ name: 'Skill', target: 'reviewer', label: 'reviewer' })
     expect(skill.body()).toEqual({ rows: [], total: 0 })
@@ -209,12 +209,13 @@ describe('a patch', () => {
     expect(closed.files?.[2]?.diff?.[0]).toMatchObject({ before: 'old', after: '', language: 'markdown' })
     // Only the rows that were cut from the patch's hunks are out here.
     expect(closed.more).toBe('… +2 rows · Ctrl+O')
-    const tight = tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', change: { path: 'a', added: 40, removed: 0, hiddenLines: 0, hunks: [], files: [{ kind: 'A', path: 'a', added: 40, removed: 0, hiddenLines: 0, hunks: [{ before: '', after: lines(40) }] }, { kind: 'A', path: 'b', added: 1, removed: 0, hiddenLines: 0, hunks: [{ before: '', after: 'one' }] }] } })
+    const tight = tool({ name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'x', change: { path: 'a', added: 160, removed: 0, hiddenLines: 0, hunks: [], files: [{ kind: 'A', path: 'a', added: 160, removed: 0, hiddenLines: 0, hunks: [{ before: '', after: lines(160) }] }, { kind: 'A', path: 'b', added: 1, removed: 0, hiddenLines: 0, hunks: [{ before: '', after: 'one' }] }] } })
     const cut = verboseRow(callOf(tight), 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
     expect(cut.files?.[0]?.diff?.[0]?.maxRows).toBe(11)
     expect(cut.files?.[1]).not.toHaveProperty('diff')
-    expect(cut.more).toBe('… +30 rows · Ctrl+O')
-    expect((verboseRow(callOf(tight), 'turn', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>).more).toBe('… +2 rows')
+    expect(cut.more).toBe('… +150 rows · Ctrl+O')
+    expect((verboseRow(callOf(tight), 'turn', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>).more).toBe('… +12 rows · Enter for full output')
+    expect((verboseRow(callOf(tight), 'full', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>).more).toBeUndefined()
   })
 
   it('fills in its files while the model writes them, with no counts, and has none at the compact tier', () => {
@@ -269,7 +270,7 @@ describe('tool calls at the three tiers', () => {
 
   it('shows a failed read or search only its reason, and keeps a failed command\'s output tail', () => {
     const failedRead = callOf(readGroup({ state: 'error', error: 'File not found: nope.txt', previewLines: [{ number: 1, text: 'ghost' }] }))
-    expect(toolRow(failedRead, 'closed')).toEqual({ kind: 'tool', id: failedRead.id, state: 'error', name: 'Read', target: 'src/a.ts', outcome: 'File not found: nope.txt' })
+    expect(toolRow(failedRead, 'closed')).toEqual({ kind: 'tool', id: failedRead.id, state: 'error', name: 'Read', target: 'src/a.ts', targetCut: 'middle', outcome: 'File not found: nope.txt' })
     const failedCommand = callOf(commandGroup({ state: 'error', exitCode: 1, output: 'error TS2304\nboom' }))
     expect(toolRow(failedCommand, 'closed')).toMatchObject({ state: 'error', outcome: 'exit 1', output: { text: 'error TS2304\nboom' } })
   })
@@ -380,7 +381,7 @@ describe('read and search calls', () => {
     expect(callOf(searchGroup({ state: 'pending', endedAt: undefined })).input()).toEqual({ rows: [], total: 0 })
     const stopped = callOf(readGroup({ state: 'error', interruption: 'aborted', previewLines: [{ number: 1, text: 'x' }] }))
     expect(stopped).toMatchObject({ state: 'cancelled', interruption: 'aborted', outcome: ['interrupted'] })
-    expect(blockAt(stopped, 'verbose')).toEqual({ kind: 'tool', id: stopped.id, state: 'cancelled', name: 'Read', target: 'src/a.ts', outcome: 'interrupted' })
+    expect(blockAt(stopped, 'verbose')).toEqual({ kind: 'tool', id: stopped.id, state: 'cancelled', name: 'Read', target: 'src/a.ts', targetCut: 'middle', outcome: 'interrupted' })
   })
 
   it('keeps a read in flight without an end, and a failed one with no message without a reason', () => {
@@ -469,13 +470,15 @@ describe('file changes in flight', () => {
   })
 
   it('names the rows of a streaming write that scrolled off, above the code', () => {
-    const content = Array.from({ length: 30 }, (_, index) => `row ${String(index + 1)}`).join('\\n')
+    const content = Array.from({ length: 200 }, (_, index) => `row ${String(index + 1)}`).join('\\n')
     const row = blockAt(callOf(liveFile('write', `{"path":"notes","content":"${content}`)), 'standard')
-    expect(row.code!.start).toBe(25)
+    expect(row.code!.start).toBe(195)
     expect(row.code!.text.split('\n')).toHaveLength(6)
     expect(row.code).not.toHaveProperty('language')
-    expect(row).toMatchObject({ moreBefore: '… +24 earlier · Ctrl+O' })
-    expect(blockAt(callOf(liveFile('write', `{"path":"notes","content":"${content}`)), 'standard', 'turn')).toMatchObject({ moreBefore: '… +24 earlier' })
+    expect(row).toMatchObject({ moreBefore: '… +194 earlier · Ctrl+O' })
+    const turnOpen = blockAt(callOf(liveFile('write', `{"path":"notes","content":"${content}`)), 'standard', 'turn')
+    expect(turnOpen.code!.text.split('\n')).toHaveLength(TURN_OPEN_FILE_ROWS)
+    expect(turnOpen).toMatchObject({ moreBefore: '… +50 earlier · Enter for full output' })
   })
 
   it('draws a write whose arguments are whole from its first rows, with the rest named after them', () => {
@@ -513,11 +516,11 @@ describe('file changes in flight', () => {
     expect(callOf(liveFile('edit', '{"file_path":"a.ts","new_string":"fresh')).file!.stat).toEqual({ added: 1, removed: 0 })
   })
 
-  it('counts the lines a long edit leaves out of its live sides, and settles on the same rows once its arguments are whole', () => {
+  it('keeps full live sides for a long edit so approval views never lose lines', () => {
     const many = (prefix: string) => Array.from({ length: 70 }, (_, index) => `${prefix} ${String(index)}`).join('\\n')
     const args = `{"file_path":"a.txt","old_string":"${many('old')}","new_string":"${many('new')}"}`
     const call = callOf(liveFile('edit', args, { preparing: undefined }))
-    expect(call.file!.content()).toMatchObject({ kind: 'diff', hidden: 20 })
+    expect(call.file!.content()).toMatchObject({ kind: 'diff', hidden: 0, numbered: false })
     expect(call.file!.content()).not.toHaveProperty('tail')
     expect(call.file!.content()).not.toHaveProperty('language')
   })
@@ -541,11 +544,12 @@ describe('file changes that settled', () => {
     name: 'write', family: 'edit', activity: 'write', detail: path, change: { path, added: lines, removed: 0, hunks: [], hiddenLines: 0, write: { bytes, lines, head: ['a'] } }, ...overrides,
   })
 
-  it('gives a write its line count and size, in bytes under a kilobyte and in kilobytes after it, and a file with no known language no highlighting', () => {
-    expect(callOf(settledWrite('Makefile', 1, 12)).outcome).toEqual(['1 line', '12 B'])
-    const big = callOf(settledWrite('Makefile', 40, 2_048))
-    expect(big.outcome).toEqual(['40 lines', '2 KB'])
+  it('gives a write its line count and size, highlights Makefile, and leaves unknown files plain', () => {
+    expect(callOf(settledWrite('NOTES', 1, 12)).outcome).toEqual(['updated', '1 line', '12 B'])
+    const big = callOf(settledWrite('NOTES', 40, 2_048))
+    expect(big.outcome).toEqual(['updated', '40 lines', '2 KB'])
     expect(big.file!.content()).toEqual({ kind: 'code', head: ['a'], total: 40 })
+    expect(callOf(settledWrite('Makefile', 1, 12)).file!.content()).toEqual({ kind: 'code', head: ['a'], total: 1, language: 'makefile' })
   })
 
   it('draws an edit of a file with no known language as plain rows', () => {
@@ -938,22 +942,22 @@ describe('a call as a block at each tier', () => {
 
   it('cuts a streaming edit to the end of it, with the rows before named', () => {
     const side = (prefix: string, count: number): string => Array.from({ length: count }, (_, index) => `${prefix} ${String(index + 1)}`).join('\\n')
-    const call = callOf(liveFile('edit', `{"file_path":"a.ts","old_string":"${side('old', 10)}","new_string":"${side('new', 10)}`))
+    const call = callOf(liveFile('edit', `{"file_path":"a.ts","old_string":"${side('old', 100)}","new_string":"${side('new', 100)}`))
     const row = blockAt(call, 'standard')
     expect(row.diff).toHaveLength(1)
-    expect(row.diff![0]).toMatchObject({ language: 'typescript' })
-    expect(row.diff![0]!.after!.split('\n').at(-1)).toBe('new 10')
-    expect(row.diff![0]!.start).toBeGreaterThan(1)
+    expect(row.diff![0]).toMatchObject({ language: 'typescript', numbered: false })
+    expect(row.diff![0]!.after!.split('\n').at(-1)).toBe('new 100')
+    expect(row.diff![0]!.start).toBeUndefined()
     expect(row.moreBefore).toMatch(/^… \+\d+ earlier · Ctrl\+O$/u)
-    expect(blockAt(call, 'standard', 'turn').moreBefore).toMatch(/^… \+\d+ earlier$/u)
+    expect(blockAt(call, 'standard', 'turn').moreBefore).toMatch(/^… \+\d+ earlier · Enter for full output$/u)
   })
 
-  it('starts the window of a streaming edit on one line of context at most, numbering the rows from where it starts', () => {
+  it('starts the window of a streaming edit on one line of context at most, without fabricated line numbers', () => {
     const keep = Array.from({ length: 5 }, (_, index) => `keep ${String(index + 1)}`)
     const before = ['a1', ...keep, 'z1', 'z2'].join('\\n')
     const after = ['b1', ...keep, 'y1', 'y2'].join('\\n')
     const row = blockAt(callOf(liveFile('edit', `{"file_path":"a.ts","old_string":"${before}","new_string":"${after}`)), 'standard')
-    expect(row.diff).toEqual([{ before: 'keep 5\nz1\nz2', after: 'keep 5\ny1\ny2', start: 6, beforeStart: 6, language: 'typescript' }])
+    expect(row.diff).toEqual([{ before: 'keep 5\nz1\nz2', after: 'keep 5\ny1\ny2', numbered: false, language: 'typescript' }])
     expect(row.moreBefore).toMatch(/^… \+\d+ earlier · Ctrl\+O$/u)
   })
 
@@ -1021,18 +1025,25 @@ describe('a run of calls as a standard block', () => {
     expect(run.items[0]).toMatchObject({ state: 'pending', outcome: '3s' })
   })
 
-  it('opens the calls the reader opened in place under their lines, with the rows left out named', () => {
-    const preview = Array.from({ length: 50 }, (_, index) => ({ number: index + 1, text: `row ${String(index + 1)}` }))
-    const long = readGroup({ path: 'long.ts', range: { first: 1, last: 50 }, totalLines: 50, previewLines: preview })
+  it('opens the calls the reader opened in place under their lines with virtualized code and tiered caps', () => {
+    const preview = Array.from({ length: 200 }, (_, index) => ({ number: index + 1, text: `row ${String(index + 1)}` }))
+    const long = readGroup({ path: 'long.ts', range: { first: 1, last: 200 }, totalLines: 200, previewLines: preview })
     const short = readGroup({ path: 'short.ts', range: { first: 1, last: 1 } })
     const run = calls(long, short)
+    // Single-call Enter opens the full code block (up to FULL_FILE_ROWS).
     const opened = standardRow(run, t, NOW, new Set([run[0]!.id])) as Extract<StreamRow, { kind: 'tools' }>
-    expect(opened.items[0]!.body).toHaveLength(40)
-    expect(opened.items[0]).toMatchObject({ more: '… +10 more' })
-    expect(opened.items[1]).not.toHaveProperty('body')
-    expect(opened.items[1]).not.toHaveProperty('more')
+    expect(opened.items[0]!.code).toMatchObject({ language: 'typescript', start: 1, numbered: true })
+    expect(opened.items[0]!.code!.text.split('\n')).toHaveLength(200)
+    expect(opened.items[0]).not.toHaveProperty('more')
+    expect(opened.items[1]).not.toHaveProperty('code')
+    // Whole-group Enter caps each expanded item at TURN_OPEN_FILE_ROWS with Enter hint.
+    const groupOpened = standardRow(run, t, NOW, new Set([run[0]!.id, run[1]!.id]), undefined, true) as Extract<StreamRow, { kind: 'tools' }>
+    expect(groupOpened.items[0]!.code!.text.split('\n')).toHaveLength(TURN_OPEN_FILE_ROWS)
+    expect(groupOpened.items[0]).toMatchObject({ more: '… +50 more · Enter for full output' })
     // A run of one call that was opened is its Verbose block.
     expect(standardRow([run[0]!], t, NOW, new Set([run[0]!.id]))).toMatchObject({ kind: 'tool', name: 'Read' })
+    expect(FULL_FILE_ROWS).toBe(2000)
+    expect(STANDARD_GROUP_MAX_ITEMS).toBe(8)
   })
 })
 
@@ -1206,5 +1217,234 @@ describe('calls a view owns', () => {
     expect(row).toMatchObject({ kind: 'tools', state: 'pending', name: 'Subagent', head: '1/2', items: [] })
     const failed = standardRow([...spawn('a', { text: 'x', isError: false, endedAt: NOW }), ...spawn('b', { text: 'boom', isError: true, endedAt: NOW })], t, NOW)
     expect(failed).toMatchObject({ state: 'partial', head: '2/2', failed: '1 failed', items: [] })
+  })
+})
+
+describe('Wave 2a file, search, image, str_replace_editor, inspect, and folding upgrades', () => {
+  const cwd = { asked: new Map(), decided: new Map(), cwd: '/work/' }
+  const under = (entry: TranscriptEntryModel) => callsOf(entry, t, NOW, cwd)[0]!
+
+  it('hardens underCwd across trailing slashes, exact cwd, ./ prefixes, and preparing read/search calls', () => {
+    expect(under(readGroup({ path: '/work/src/a.ts' })).target).toBe('src/a.ts')
+    expect(under(readGroup({ path: '/work' })).target).toBe('.')
+    expect(under(readGroup({ path: './src/rel.ts' })).target).toBe('src/rel.ts')
+    expect(under(tool({ name: 'read', activity: 'read', family: 'other', detail: '', preparing: { characters: 10 }, arguments: '{"file_path":"/work/src/live.ts"}', result: undefined }))).toMatchObject({ target: 'src/live.ts', targetCut: 'middle' })
+    expect(under(tool({ name: 'grep', activity: 'search', family: 'other', detail: '', preparing: { characters: 10 }, arguments: '{"pattern":"foo","path":"/work/src","include":"*.ts"}', result: undefined }))).toMatchObject({ target: '"foo" in src · *.ts' })
+    expect(under(tool({ name: 'glob', activity: 'search', family: 'other', detail: '', preparing: { characters: 10 }, arguments: '{"pattern":"**/*.ts","path":"/work/packages"}', result: undefined }))).toMatchObject({ target: '**/*.ts in packages' })
+    expect(under(tool({ name: 'grep', activity: 'search', family: 'other', detail: '', preparing: { characters: 10 }, arguments: '{"pattern":"bar"}', result: undefined }))).toMatchObject({ target: '"bar"' })
+  })
+
+  it('formats Read empty files, 50 KB cap, requestedRange (pending & error), elapsed time, lang highlighting, directory listings, and multi-line errors', () => {
+    expect(callOf(readGroup({ totalLines: 0, endedAt: 300 })).outcome).toEqual(['empty file', '0.3s'])
+    expect(callOf(readGroup({ range: { first: 1, last: 50 }, totalLines: 200, truncatedByBytes: true, endedAt: 200 })).outcome).toEqual(['1-50 of 200', '50 KB cap', '0.2s'])
+    // Pending read preserves requestedRange (both offset+limit and pure offset) beside pending elapsed time.
+    const pendingRange = callOf(readGroup({ state: 'pending', endedAt: undefined, startedAt: NOW - 2_000, requestedRange: { first: 10, last: 30 } }))
+    expect(pendingRange.outcome).toEqual(['lines 10-30', '2s'])
+    const pendingOffset = callOf(readGroup({ state: 'pending', endedAt: undefined, startedAt: NOW, requestedRange: { first: 50 } }))
+    expect(pendingOffset.outcome).toEqual(['from line 50'])
+    // Error read includes requestedRange, elapsed time, and multi-line diagnostic body.
+    const errText = 'Error: /work/src/a.ts out of range\nrequested lines 500-600\nfile has 10 lines'
+    const errRead = under(readGroup({ state: 'error', endedAt: 200, requestedRange: { first: 500, last: 600 }, error: errText }))
+    expect(errRead.outcome).toEqual(['lines 500-600', 'src/a.ts out of range', '0.2s'])
+    expect(toolRow(errRead, 'closed')).toMatchObject({ output: { lead: 'output', tone: 'danger', text: 'src/a.ts out of range\nrequested lines 500-600\nfile has 10 lines' } })
+    expect(errRead.body()).toEqual({ rows: [], total: 0 })
+    // Language resolution from ReadResultView.lang (including aliases like ex -> elixir, proto -> protobuf, canonical kotlin).
+    const exRead = callOf(readGroup({ path: 'lib/a.ex', lang: 'ex', range: { first: 10, last: 11 }, previewLines: [{ number: 10, text: 'def a' }, { number: 11, text: 'end' }] }))
+    expect(toolRow(exRead, 'closed').code).toEqual({ text: 'def a\nend', language: 'elixir', start: 10, numbered: true })
+    const ktRead = callOf(readGroup({ path: 'Main.kt', lang: 'kotlin', range: { first: 1, last: 1 }, previewLines: [{ number: 1, text: 'fun main() {}' }] }))
+    expect(toolRow(ktRead, 'closed').code).toMatchObject({ language: 'kotlin' })
+    // Tiered caps on Read: 6 (verbose) -> 150 (Ctrl+O) -> 2000 (Enter) -> Ctrl+G overflow.
+    const hugeLines = Array.from({ length: FULL_FILE_ROWS + 5 }, (_, index) => ({ number: index + 1, text: `l${String(index + 1)}` }))
+    const hugeRead = callOf(readGroup({ path: 'src/huge.ts', range: { first: 1, last: hugeLines.length }, totalLines: hugeLines.length, previewLines: hugeLines }))
+    expect(toolRow(hugeRead, 'closed')).toMatchObject({ more: `… +${String(hugeLines.length - VERBOSE_BODY_ROWS)} more · Ctrl+O` })
+    expect(toolRow(hugeRead, 'turn')).toMatchObject({ more: `… +${String(hugeLines.length - TURN_OPEN_FILE_ROWS)} more · Enter for full output` })
+    expect(toolRow(hugeRead, 'full')).toMatchObject({ more: '… +5 more · Ctrl+G' })
+    // Directory listing via rawText.
+    const dirRead = callOf(readGroup({ name: 'str_replace_editor', path: 'src', rawText: 'd\tsrc\nf\tsrc/a.ts' }))
+    expect(dirRead.outcome).toEqual(['2 items'])
+    expect(toolRow(dirRead, 'closed')).toMatchObject({ output: { text: 'd  src\nf  src/a.ts', lead: 'indent' } })
+    const oneDir = callOf(readGroup({ name: 'str_replace_editor', path: 'src', rawText: 'd\tsrc' }))
+    expect(oneDir.outcome).toEqual(['1 item'])
+    // Bare elapsed read with no lines/rawText.
+    expect(callOf(readGroup({ path: undefined, label: 'job', endedAt: 300 })).outcome).toEqual(['0.3s'])
+  })
+
+  it('shows resized ReadImage dimensions and renders inline ui.image when expanded alone or inside a run', () => {
+    const img = { attachmentId: 'att-img', mediaType: 'image/png', width: 800, height: 600, bytes: 2048, name: 'ui.png', originalDimensions: { width: 1600, height: 1200 } }
+    const call = callOf(readGroup({ name: 'read_image', activity: 'readImage', path: 'ui.png', endedAt: 200, image: img }))
+    expect(call.outcome).toEqual(['png', '800×600 (from 1600×1200)', '2 KB', '0.2s'])
+    expect(toolRow(call, 'closed').image).toEqual({ attachmentId: 'att-img', alt: '[image] · ui.png · png · 800×600 (from 1600×1200) · 2 KB' })
+    expect(verboseRow(call, 'closed', t, 'standard')).not.toHaveProperty('image')
+    const second = callOf(readGroup({ name: 'read_image', activity: 'readImage', path: 'b.png', image: { ...img, attachmentId: 'att-2', originalDimensions: { width: 800, height: 600 } } }))
+    expect(second.outcome).toEqual(['png', '800×600', '2 KB'])
+    const groupRow = standardRow([call, second], t, NOW, new Set([call.id])) as Extract<StreamRow, { kind: 'tools' }>
+    expect(groupRow.items[0]!.image).toEqual({ attachmentId: 'att-img', alt: '[image] · ui.png · png · 800×600 (from 1600×1200) · 2 KB' })
+  })
+
+  it('renders Write(update) diff, Edit replace_all badge & asking warning, multi-line file errors, and str_replace_editor live previews', () => {
+    const writeUpdate = tool({
+      name: 'write', activity: 'write', family: 'edit', detail: 'src/u.ts',
+      change: { path: 'src/u.ts', added: 2, removed: 1, hunks: [{ before: 'old', after: 'new1\nnew2' }], hiddenLines: 0, write: { bytes: 9, lines: 2, head: ['new1', 'new2'], created: false } },
+    })
+    const wuCall = callOf(writeUpdate)
+    expect(wuCall.outcome).toEqual(['updated'])
+    expect(toolRow(wuCall, 'closed')).toMatchObject({ outcome: 'updated', stat: { added: 2, removed: 1 }, diff: [{ before: 'old', after: 'new1\nnew2', numbered: false, language: 'typescript' }] })
+    // Empty update head with no hunks produces no empty code block.
+    const emptyUpdate = tool({
+      name: 'write', activity: 'write', family: 'edit', detail: 'src/e.ts',
+      change: { path: 'src/e.ts', added: 1, removed: 0, hunks: [], hiddenLines: 0, write: { bytes: 0, lines: 0, head: [], created: false } },
+    })
+    expect(toolRow(callOf(emptyUpdate), 'closed')).not.toHaveProperty('code')
+    // Edit replace_all badge + asking warning (both valid JSON and partial JSON fallback).
+    const replaceAll = tool({
+      name: 'edit', activity: 'edit', family: 'edit', detail: 'src/r.ts',
+      arguments: JSON.stringify({ file_path: 'src/r.ts', old_string: 'foo', new_string: 'bar', replace_all: true }),
+      change: { path: 'src/r.ts', added: 3, removed: 3, hunks: [{ before: 'foo', after: 'bar' }], hiddenLines: 0, replaceAll: true },
+    })
+    expect(toolRow(callOf(replaceAll), 'closed')).toMatchObject({ outcome: 'replace all', stat: { added: 3, removed: 3 } })
+    const askReplace = callsOf(
+      tool({ name: 'edit', activity: 'edit', family: 'edit', callId: 'ask-ra', arguments: '{"file_path":"src/r.ts","old_string":"foo","new_string":"bar","replace_all":true', result: undefined }),
+      t, NOW, { asked: new Map([['ask-ra', { type: 'approval', index: 1, total: 1 }]]), decided: new Map() },
+    )[0]!
+    expect(verboseRow(askReplace, 'closed', t, 'standard')).toMatchObject({ state: 'waiting', body: [{ text: '⚠ replaces all occurrences', tone: 'warning' }] })
+    // Multi-line edit failure shows full error output when verbose.
+    const editErr = callOf(tool({ name: 'edit', activity: 'edit', family: 'edit', detail: 'src/a.ts', result: { text: 'Error: multiple matches found\nline 10: foo\nline 20: foo', isError: true, endedAt: 10 } }))
+    expect(toolRow(editErr, 'closed')).toMatchObject({ outcome: 'multiple matches found', output: { tone: 'danger', lead: 'output', text: 'multiple matches found\nline 10: foo\nline 20: foo' } })
+    // str_replace_editor streaming create / str_replace / insert (with insert_line).
+    const edCreate = callOf(tool({ name: 'str_replace_editor', activity: 'edit', family: 'edit', detail: '', preparing: { characters: 20 }, arguments: '{"command":"create","path":"src/c.py","file_text":"print(1)\\nprint(2)', result: undefined }))
+    expect(blockAt(edCreate, 'standard').code).toEqual({ text: 'print(1)\nprint(2)', start: 1, language: 'python' })
+    const edReplace = callOf(tool({ name: 'str_replace_editor', activity: 'edit', family: 'edit', detail: '', preparing: { characters: 20 }, arguments: '{"command":"str_replace","path":"src/c.ts","old_str":"a","new_str":"b', result: undefined }))
+    expect(blockAt(edReplace, 'standard').diff).toEqual([{ before: 'a', after: 'b', numbered: false, language: 'typescript' }])
+    const edInsert = callOf(tool({ name: 'str_replace_editor', activity: 'edit', family: 'edit', detail: '', arguments: JSON.stringify({ command: 'insert', path: 'src/c.ts', insert_line: 12, new_str: 'added' }), result: undefined }))
+    expect(blockAt(edInsert, 'standard').diff).toEqual([{ before: '', after: 'added', header: 'after line 12', numbered: false, language: 'typescript' }])
+    const edInsertPartial = callOf(tool({ name: 'str_replace_editor', activity: 'edit', family: 'edit', detail: '', preparing: { characters: 10 }, arguments: '{"command":"insert","path":"src/c.ts","insert_line":7,"new_str":"hi', result: undefined }))
+    expect(blockAt(edInsertPartial, 'standard').diff?.[0]).toMatchObject({ header: 'after line 7', after: 'hi' })
+    const edInsertEmpty = callOf(tool({ name: 'str_replace_editor', activity: 'edit', family: 'edit', detail: '', preparing: { characters: 10 }, arguments: '{"command":"insert","path":"src/c.ts"', result: undefined }))
+    expect(edInsertEmpty.file).toBeUndefined()
+  })
+
+  it('shows single-file ApplyPatch 6-row preview in standard, hunk headers, honest numbering, asking delete warning, and stopped-patch files', () => {
+    const singleFile = tool({
+      name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'apply_patch',
+      change: {
+        path: 'src/a.ts', added: 1, removed: 1, hunks: [], hiddenLines: 0,
+        files: [{ kind: 'M', path: 'src/a.ts', added: 1, removed: 1, hunks: [{ before: 'old', after: 'new', header: 'function run()' }], hiddenLines: 0 }],
+      },
+    })
+    const stdSingle = verboseRow(callOf(singleFile), 'closed', t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
+    expect(stdSingle.filesTree).toBe(false)
+    expect(stdSingle.files?.[0]?.diff?.[0]).toEqual({ before: 'old', after: 'new', numbered: false, header: 'function run()', language: 'typescript' })
+    // Deleting patch in asking mode gets ⚠ deletes files warning and full untruncated diff.
+    const askDel = callsOf(
+      tool({ name: 'apply_patch', activity: 'edit', family: 'edit', callId: 'ask-del', arguments: JSON.stringify({ input: '*** Delete File: old.ts\n*** Add File: new.ts\n+one' }), result: undefined }),
+      t, NOW, { asked: new Map([['ask-del', { type: 'approval', index: 1, total: 1 }]]), decided: new Map() },
+    )[0]!
+    const askDelRow = verboseRow(askDel, 'closed', t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
+    expect(askDelRow.body).toEqual([{ text: '⚠ deletes files', tone: 'warning' }])
+    expect(askDelRow.files?.[1]?.diff?.[0]).toMatchObject({ numbered: true, numberWidth: 1 })
+    // Stopped patch keeps parsed files alongside error body.
+    const stoppedPatch = tool({
+      name: 'apply_patch', activity: 'edit', family: 'edit', detail: 'apply_patch',
+      change: { path: 'a.ts', added: 1, removed: 0, hunks: [], hiddenLines: 0, files: [{ kind: 'A', path: 'a.ts', added: 1, removed: 0, hunks: [{ before: '', after: 'x' }], hiddenLines: 0 }] },
+      result: { text: 'Patch stopped after 1 of 2 operations.\nCompleted:\nA a.ts', isError: true, endedAt: 100 },
+    })
+    const stoppedRow = toolRow(callOf(stoppedPatch), 'closed')
+    expect(stoppedRow.files).toHaveLength(1)
+    expect(stoppedRow.body).toHaveLength(3)
+  })
+
+  it('shows honest truncated Search counts, file-grouped Grep output, Glob paths, and multi-line search errors', () => {
+    const truncGrep = under(searchGroup({
+      name: 'grep', shape: 'matches', pattern: 'foo', scope: '/work/src', include: '*.ts', truncated: true, total: 412, endedAt: 250,
+      files: [
+        { path: '/work/src/a.ts', count: 2, previews: [{ lineNumber: 4, line: '  foo(1)' }, { lineNumber: 12, line: 'foo(2)' }] },
+        { path: '/work/src/empty.ts', count: 0, previews: [] },
+      ],
+    }))
+    expect(truncGrep.target).toBe('"foo" in src · *.ts')
+    expect(truncGrep.outcome).toEqual(['2 of 412 matches in 2+ files (truncated)', '0.3s'])
+    const grepRow = toolRow(truncGrep, 'closed')
+    expect(grepRow.output).toEqual({ text: 'src/a.ts (2)\n   4  foo(1)\n  12  foo(2)', lead: 'indent' })
+    expect(grepRow.more).toBe('… +410 more · Ctrl+O')
+    const truncGrepExact = callOf(searchGroup({
+      name: 'grep', shape: 'matches', pattern: 'bar', truncated: true, total: 1,
+      files: [{ path: 'a.ts', count: 1, previews: [{ lineNumber: 1, line: 'bar' }] }],
+    }))
+    expect(truncGrepExact.outcome).toEqual(['1 match in 1 file (truncated)'])
+    const truncGlobSampled = under(searchGroup({ name: 'glob', pattern: '**/*.ts', shape: 'paths', paths: ['/work/a.ts', '/work/b.ts'], pathsTotal: 50, truncated: true, endedAt: 150 }))
+    expect(truncGlobSampled.outcome).toEqual(['2 of 50 paths (sampled)', '0.2s'])
+    expect(toolRow(truncGlobSampled, 'closed')).toMatchObject({ output: { text: 'a.ts\nb.ts', lead: 'indent' }, more: '… +48 more · Ctrl+O' })
+    const truncGlobExact = callOf(searchGroup({ name: 'glob', pattern: '*.ts', shape: 'paths', paths: ['a.ts', 'b.ts'], pathsTotal: 2, truncated: true }))
+    expect(truncGlobExact.outcome).toEqual(['2 paths (truncated)'])
+    const errSearch = callOf(searchGroup({ name: 'grep', pattern: '(', state: 'error', endedAt: 100, error: 'Error: invalid regex\nunclosed group at 0' }))
+    expect(errSearch.outcome).toEqual(['invalid regex', '0.1s'])
+    expect(toolRow(errSearch, 'closed')).toMatchObject({ output: { tone: 'danger', lead: 'output', text: 'invalid regex\nunclosed group at 0' } })
+    expect(errSearch.body()).toEqual({ rows: [], total: 0 })
+  })
+
+  it('presents cordis_inspect_list and cordis_inspect_query with structured targets, counts, and JSON highlighting', () => {
+    const listCall = callOf(tool({
+      name: 'cordis_inspect_list', activity: 'search', family: 'other', detail: '', title: 'List Cordis Inspect Providers',
+      arguments: '{}', result: { text: JSON.stringify({ providers: [{ id: 'Service' }, { id: 'Config' }] }, null, 2), isError: false, endedAt: 200 },
+    }))
+    expect(listCall).toMatchObject({ name: 'CordisInspectList', target: 'List Cordis Inspect Providers', outcome: ['2 providers', '0.2s'] })
+    expect(toolRow(listCall, 'closed').code).toMatchObject({ language: 'json', numbered: false })
+    const queryArr = callOf(tool({
+      name: 'cordis_inspect_query', activity: 'search', family: 'other', detail: '',
+      arguments: JSON.stringify({ platform: 'host', provider: 'Service', method: 'listService' }),
+      result: { text: JSON.stringify({ data: ['a'] }), isError: false, endedAt: 100 },
+    }))
+    expect(queryArr).toMatchObject({ target: 'host Service.listService', outcome: ['1 item', '0.1s'] })
+    const queryNested = callOf(tool({
+      name: 'cordis_inspect_query', activity: 'search', family: 'other', detail: '',
+      arguments: JSON.stringify({ platform: 'client', provider: 'Theme' }),
+      result: { text: JSON.stringify({ data: { entries: [1, 2, 3] } }), isError: false, endedAt: 50 },
+    }))
+    expect(queryNested).toMatchObject({ target: 'client Theme', outcome: ['3 items', undefined] })
+    const queryObj = callOf(tool({
+      name: 'cordis_inspect_query', activity: 'search', family: 'other', detail: '',
+      arguments: JSON.stringify({ method: 'get' }),
+      result: { text: JSON.stringify({ data: { a: 1, b: 2 } }), isError: false, endedAt: 50 },
+    }))
+    expect(queryObj).toMatchObject({ target: 'get', outcome: ['22 B', undefined] })
+    const queryNonJson = callOf(tool({
+      name: 'custom_inspect', activity: 'search', family: 'other', detail: 'fallback',
+      arguments: '{}', result: { text: 'plain text', isError: false, endedAt: 50 },
+    }))
+    expect(queryNonJson).toMatchObject({ target: 'fallback', outcome: ['10 B', undefined] })
+    const inspectErr = callOf(tool({
+      name: 'cordis_inspect_query', activity: 'search', family: 'other', detail: '',
+      arguments: JSON.stringify({ platform: 'client', provider: 'Slot', method: 'tree' }),
+      result: { text: 'Client query timed out\nNo active client connected', isError: true, endedAt: 500 },
+    }))
+    expect(toolRow(inspectErr, 'closed')).toMatchObject({ output: { tone: 'danger', text: 'Client query timed out\nNo active client connected' } })
+    expect(inspectErr.body()).toEqual({ rows: [], total: 0 })
+  })
+
+  it('folds large (>8) Read/Search groups in standard unless opened or a middle item is error/pending', () => {
+    const makeReads = (count: number, overrideAt?: { readonly index: number, readonly fields: Record<string, unknown> }) =>
+      Array.from({ length: count }, (_, index) => callOf(readGroup({
+        path: `src/f${String(index)}.ts`,
+        range: { first: 1, last: 2 },
+        ...(overrideAt?.index === index ? overrideAt.fields : {}),
+      })))
+    const twelve = makeReads(12)
+    const folded = standardRow(twelve, t, NOW) as Extract<StreamRow, { kind: 'tools' }>
+    expect(folded.items).toHaveLength(8)
+    expect(folded.folded).toEqual({ after: 6, more: '… +4 more · Enter' })
+    expect(folded.items[0]!.labelCut).toBe('middle')
+    expect(folded.items[6]!.index).toBe(10)
+    // A failed item in the middle keeps the group unfolded so errors are never hidden.
+    const withMiddleErr = makeReads(12, { index: 7, fields: { state: 'error', error: 'ENOENT' } })
+    const unfoldedErr = standardRow(withMiddleErr, t, NOW) as Extract<StreamRow, { kind: 'tools' }>
+    expect(unfoldedErr.items).toHaveLength(12)
+    expect(unfoldedErr).not.toHaveProperty('folded')
+    // A pending item in the middle also keeps the group unfolded.
+    const withMiddlePending = makeReads(12, { index: 8, fields: { state: 'pending', endedAt: undefined } })
+    expect((standardRow(withMiddlePending, t, NOW) as Extract<StreamRow, { kind: 'tools' }>).items).toHaveLength(12)
+    // Group opened via Enter unfolds all 12 items.
+    const expanded = standardRow(twelve, t, NOW, new Set(twelve.map(c => c.id)), undefined, true) as Extract<StreamRow, { kind: 'tools' }>
+    expect(expanded.items).toHaveLength(12)
+    expect(expanded).not.toHaveProperty('folded')
   })
 })

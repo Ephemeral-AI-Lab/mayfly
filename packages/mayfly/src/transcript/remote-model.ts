@@ -150,9 +150,16 @@ export class RemoteConversationModelSource {
   imageAttachment(attachmentId: string): ConversationImage | undefined {
     for (const projection of [this.live?.projection, this.durable]) {
       for (const entry of projection?.entries ?? []) {
-        if (entry.kind !== 'user') continue
-        const image = entry.attachments.find(candidate => candidate.kind === 'image' && candidate.attachmentId === attachmentId)
-        if (image?.kind === 'image') return image
+        if (entry.kind === 'user') {
+          const image = entry.attachments.find(candidate => candidate.kind === 'image' && candidate.attachmentId === attachmentId)
+          if (image?.kind === 'image') return image
+        } else if (entry.kind === 'tool' && entry.result !== undefined) {
+          for (const block of entry.result.content) {
+            if (!isRecord(block) || !isRecord(block['attachment'])) continue
+            const image = readConversationImage(block['attachment'], attachmentId)
+            if (image !== undefined) return image
+          }
+        }
       }
     }
     return undefined
@@ -505,6 +512,31 @@ function readModelRoute(value: unknown): RemoteModelSelection | undefined {
 
 function isScopedTools(tools: ToolPresentationSource): tools is ScopedRemoteToolPresentationSource {
   return 'source' in tools && typeof tools.source === 'function' && 'subscribe' in tools && typeof tools.subscribe === 'function'
+}
+
+const IMAGE_MEDIA_TYPES = new Set<ConversationImage['mediaType']>(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+function readConversationImage(record: Record<string, unknown>, attachmentId: string): ConversationImage | undefined {
+  if (record['attachmentId'] !== attachmentId) return undefined
+  const mediaType = record['mediaType']
+  const bytes = record['bytes']
+  const width = record['width']
+  const height = record['height']
+  if (typeof mediaType !== 'string' || !IMAGE_MEDIA_TYPES.has(mediaType as ConversationImage['mediaType'])) return undefined
+  if (typeof bytes !== 'number' || typeof width !== 'number' || typeof height !== 'number') return undefined
+  const orig = isRecord(record['originalDimensions']) ? record['originalDimensions'] : undefined
+  const originalDimensions = orig !== undefined && typeof orig['width'] === 'number' && typeof orig['height'] === 'number'
+    ? { width: orig['width'], height: orig['height'] }
+    : undefined
+  return {
+    attachmentId,
+    mediaType: mediaType as ConversationImage['mediaType'],
+    bytes,
+    width,
+    height,
+    ...(typeof record['name'] === 'string' ? { name: record['name'] } : {}),
+    ...(originalDimensions === undefined ? {} : { originalDimensions }),
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

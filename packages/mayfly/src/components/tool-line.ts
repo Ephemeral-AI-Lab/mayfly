@@ -25,6 +25,8 @@ interface ToolLineFacts {
   readonly server?: string
   /** What the call was given, shown in parentheses after the name: a path, a pattern, a command, an address. */
   readonly target?: string
+  /** Where an over-wide target shortens: default `'end'`, `'middle'` for file paths so directory prefix and filename survive. */
+  readonly targetCut?: 'end' | 'middle' | 'start'
   /** First-class description of what the call is for, shown in readable text after `·` and elastic on narrow rows. */
   readonly description?: string
   /** What came of it: a count, an exit status, a time. */
@@ -60,6 +62,10 @@ export interface ToolDiffHunk {
   readonly tail?: string
   /** The language of the file, which colors the code. */
   readonly language?: string
+  /** Whether to draw a line-number gutter (default true; pass false when true file line numbers are absent). */
+  readonly numbered?: boolean
+  /** Optional `@@ <context>` header from a patch hunk, drawn above the hunk as `⋯ @@ <header>`. */
+  readonly header?: string
   /** The number the first row has after the change, for the end of a change (default 1: a hunk counts from its own first row). */
   readonly start?: number
   /** The number the first row has before the change (default `start`). */
@@ -68,12 +74,20 @@ export interface ToolDiffHunk {
   readonly numberWidth?: number
 }
 
-/** The code of a write, numbered and highlighted by its language. */
+/** Syntax-highlighted code body under a tool line or group item (Write, Read, Inspect JSON). */
 export interface ToolCodeFacts {
   readonly text: string
   readonly language?: string
-  /** The number the first line has, for the end of a longer text. */
+  /** Whether to draw a line-number gutter (default true). */
+  readonly numbered?: boolean
+  /** The number the first line has, for the end of a longer text or a read offset. */
   readonly start?: number
+}
+
+/** One inline image rendered under an expanded image-read tool block or group item. */
+export interface ToolImageFacts {
+  readonly attachmentId: string
+  readonly alt: string
 }
 
 /** One file of a patch under its line: what happens to it, its path, its counts once they are known, and its diff once a block opens. */
@@ -91,10 +105,12 @@ export interface ToolCommandFacts {
   readonly more?: string
 }
 
-/** Multi-line plain output shown behind `⎿ ` through a virtualized, wrapping text block. */
+/** Multi-line plain output shown behind `⎿ ` (or indented) through a virtualized, wrapping text block. */
 export interface ToolOutputFacts {
   readonly text: string
   readonly tone?: 'default' | 'muted' | 'danger' | 'warning'
+  /** Lead marker style: `'output'` (`⎿ `, default) or `'indent'` (plain indentation for search/directory listings). */
+  readonly lead?: 'output' | 'indent'
   /** Translated `… +N earlier` row above a tailed output block. */
   readonly moreBefore?: string
 }
@@ -106,9 +122,11 @@ export interface ToolBlockFacts extends ToolLineFacts {
   /** Multi-line plain output under the line behind `⎿ `, virtualized and wrapping. */
   readonly output?: ToolOutputFacts
   readonly body?: readonly ToolBodyRow[]
-  /** A file change's body: the hunks of an edit (each numbered from its own first row, the Harness gives no file line), or a write's code. */
+  /** A file change's body: the hunks of an edit, or a write/read's code. */
   readonly diff?: readonly ToolDiffHunk[]
   readonly code?: ToolCodeFacts
+  /** An expanded image read's attachment preview. */
+  readonly image?: ToolImageFacts
   /** What else the model said about the call, the muted row a block starts with. */
   readonly args?: string
   /** A patch's files, under its line. */
@@ -125,10 +143,14 @@ export interface ToolBlockFacts extends ToolLineFacts {
 
 /** One call in a standard block. */
 export interface ToolGroupItemFacts {
+  /** Original 0-based index in the run when middle items are folded, keeping item ids stable for ownership. */
+  readonly index?: number
   readonly state: ToolLineState
   readonly label: string
   /** Tone of `label`: defaults to `accent` (or `muted` when cancelled); set `default` for a readable description. */
   readonly labelTone?: 'default' | 'accent' | 'muted'
+  /** Where an over-wide label shortens: default `'end'`, `'middle'` for file paths. */
+  readonly labelCut?: 'end' | 'middle' | 'start'
   /** Secondary short command shown in `accent` after `·` beside a description label. */
   readonly detail?: string
   readonly outcome?: string
@@ -136,8 +158,13 @@ export interface ToolGroupItemFacts {
   readonly command?: ToolCommandFacts
   /** Virtualized wrapping output under this call (for failed calls or when expanded via Enter). */
   readonly output?: ToolOutputFacts
+  /** Syntax-highlighted code under an opened call (Read, Inspect JSON). */
+  readonly code?: ToolCodeFacts
+  /** Inline image under an opened image-read call. */
+  readonly image?: ToolImageFacts
   /** An opened call: the rows under its line, and the translated `… +N more` that follows when the call carries more. */
   readonly body?: readonly ToolBodyRow[]
+  readonly moreBefore?: string
   readonly more?: string
 }
 
@@ -154,6 +181,8 @@ export interface ToolGroupFacts {
   /** The translated tail of the head that counts the calls cancelled (stopped by the user or never started), such as `2 interrupted`: not failures, so it is muted. */
   readonly interrupted?: string
   readonly items: readonly ToolGroupItemFacts[]
+  /** When a large read/search group folds its middle items in Standard, the split position in `items` and the `… +K more · Enter` row text. */
+  readonly folded?: { readonly after: number; readonly more: string }
 }
 
 const GLYPH = { pending: '● ', waiting: '? ', ok: '✓ ', error: '✗ ', returned: '↩ ', cancelled: '⊘ ', partial: '⚠ ' } as const
@@ -171,11 +200,12 @@ const PENDING_GLYPH: readonly MayflyInlineSpan[] = [{ text: '', motion: 'loader'
  * @returns the spans, glyph first; a call that still runs leads with the breathing dot, which only a row body may paint.
  */
 export function ToolLine(facts: ToolLineFacts): readonly MayflyInlineSpan[] {
+  const targetElastic = facts.targetCut ?? true
   return [
     ...facts.state === 'pending' ? PENDING_GLYPH : [{ text: GLYPH[facts.state], tone: GLYPH_TONE[facts.state], ...(facts.state === 'waiting' ? { styles: ['strong'] as const } : {}) } as const],
     ...(facts.server === undefined ? [] : [{ text: `${facts.server} › `, tone: 'muted' } as const]),
     { text: facts.name, tone: facts.state === 'cancelled' ? 'muted' : 'default', styles: ['strong'] },
-    ...(facts.target === undefined ? [] : [{ text: '(', tone: 'muted', elastic: true } as const, { text: facts.target, tone: 'accent', elastic: true } as const, { text: ')', tone: 'muted', elastic: true } as const]),
+    ...(facts.target === undefined ? [] : [{ text: '(', tone: 'muted', elastic: true } as const, { text: facts.target, tone: 'accent', elastic: targetElastic } as const, { text: ')', tone: 'muted', elastic: true } as const]),
     ...(facts.description === undefined ? [] : [{ text: ' · ', tone: 'muted', elastic: true } as const, { text: facts.description, tone: facts.state === 'cancelled' ? 'muted' : 'default', elastic: true } as const]),
     ...(facts.outcome === undefined ? [] : [{ text: ` · ${facts.outcome}`, tone: 'muted' } as const]),
     ...(facts.stat === undefined ? [] : [{ text: ' · ', tone: 'muted' } as const, ...ToolStatSpans(facts.stat)]),
@@ -240,7 +270,7 @@ export function ToolPatchFileRow(file: ToolPatchFile, tree?: 'middle' | 'last'):
   return [
     tree === undefined ? { text: '  ', tone: 'muted' } : treeMark(tree === 'last'),
     { text: file.kind, tone: PATCH_KIND_TONE[file.kind] },
-    { text: ` ${file.path}`, tone: 'accent', elastic: true },
+    { text: ` ${file.path}`, tone: 'accent', elastic: 'middle' },
     ...(counts.length === 0 ? [] : [{ text: tree === undefined ? '  ' : ' · ', tone: 'muted' } as const, ...counts, ...tree === undefined ? statBar(stat!, PATCH_BAR_CELLS) : []]),
   ]
 }
@@ -268,6 +298,15 @@ export function ToolMore(more: string): readonly MayflyInlineSpan[] {
 }
 
 /**
+ * The spans of the folded-items divider row inside a standard group tree (`  ├ … +K more · Enter`).
+ * @param more - the translated fold text.
+ * @returns the spans.
+ */
+export function ToolGroupMore(more: string): readonly MayflyInlineSpan[] {
+  return [treeMark(false), { text: more, tone: 'muted' }]
+}
+
+/**
  * The spans of a standard block's head.
  * @param facts - the block's state, head, and warning.
  * @returns the spans, glyph first; a block with a call in flight leads with the breathing dot, which only a row body may paint.
@@ -290,10 +329,11 @@ export function ToolGroupHead(facts: ToolGroupFacts): readonly MayflyInlineSpan[
  */
 export function ToolGroupItem(item: ToolGroupItemFacts, last: boolean): readonly MayflyInlineSpan[] {
   const tone = item.state === 'cancelled' ? 'muted' : item.labelTone ?? 'accent'
+  const labelElastic = item.labelCut ?? true
   return [
     treeMark(last),
     ...item.state === 'ok' ? [] : item.state === 'pending' ? ITEM_PENDING_GLYPH : [{ text: GLYPH[item.state], tone: GLYPH_TONE[item.state] } as const],
-    { text: item.label, tone, elastic: true },
+    { text: item.label, tone, elastic: labelElastic },
     ...(item.detail === undefined ? [] : [{ text: ' · ', tone: 'muted', elastic: true } as const, { text: item.detail, tone: item.state === 'cancelled' ? 'muted' : 'accent', elastic: true } as const]),
     ...(item.outcome === undefined ? [] : [{ text: ` · ${item.outcome}`, tone: 'muted' } as const]),
   ]

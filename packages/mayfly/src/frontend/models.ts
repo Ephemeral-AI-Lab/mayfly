@@ -57,24 +57,26 @@ export interface TranscriptPatchFileModel {
   readonly from?: string
   readonly added: number
   readonly removed: number
-  readonly hunks: readonly { readonly before: string; readonly after: string }[]
+  readonly hunks: readonly { readonly before: string; readonly after: string; readonly header?: string }[]
   /** Lines of the file's hunks that were cut to bound them. */
   readonly hiddenLines: number
 }
 /**
- * File-change facts of one settled edit or write call, bounded so a megabyte write or a huge replacement carries only its
- * head: the counts are taken before the cut, the hunks and the head lines after it.
+ * File-change facts of one settled edit or write call: the counts over the whole change, the trimmed hunks, and for a
+ * write the complete new text lines.
  */
 export interface TranscriptFileChangeModel {
   readonly path: string
   /** Lines the change added and removed, over the whole change. */
   readonly added: number
   readonly removed: number
-  /** Edit hunks (an overwrite's too): the text of each side, cut to a bounded number of lines. */
-  readonly hunks: readonly { readonly before: string; readonly after: string }[]
+  /** Edit hunks (an overwrite's too): the text of each side, with optional `@@ <context>` header. */
+  readonly hunks: readonly { readonly before: string; readonly after: string; readonly header?: string }[]
   /** Changed lines the cut hunks leave out. */
   readonly hiddenLines: number
-  /** A write's new text: its size, its lines, and the first of them. */
+  /** Whether an edit replaced every occurrence (`replace_all: true`). */
+  readonly replaceAll?: boolean
+  /** A write's new text: its size, its line count, all of its lines, and whether it created the file. */
   readonly write?: { readonly bytes: number; readonly lines: number; readonly head: readonly string[]; readonly created: boolean }
   /** A patch's files, every one of them: `path` and the counts are then the first file's and the patch's. */
   readonly files?: readonly TranscriptPatchFileModel[]
@@ -123,14 +125,14 @@ export interface TranscriptToolModel extends TranscriptEntryBase {
   readonly result?: TranscriptToolResultModel
   readonly presentation?: ToolPresentationModel
 }
-/** One bounded preview line carried for a read window's expanded view. */
+/** One numbered line carried for a read window's expanded view. */
 interface ReadPreviewLine { readonly number: number; readonly text: string }
 /**
  * One read call's renderer-neutral facts: what was asked for (the argument
- * window), what came back (the actual line range and totals), and a bounded
- * content preview. The model records per-call facts only — grouping reads by
- * file is a renderer concern, so any presentation shape (per-file trees,
- * flat rows) can be derived without touching producers.
+ * window), what came back (the actual line range, language, byte-cap flag, and
+ * totals), and the returned lines. The model records per-call facts only —
+ * grouping reads by file is a renderer concern, so any presentation shape
+ * (per-file trees, flat rows) can be derived without touching producers.
  */
 export interface ReadCallModel {
   readonly callId: string
@@ -150,29 +152,42 @@ export interface ReadCallModel {
   readonly path?: string
   /** Row fallback when the call reads no file: the salient argument (e.g. `job_id: 5`). */
   readonly label?: string
-  readonly requestedRange?: { readonly first: number; readonly last: number }
+  readonly requestedRange?: { readonly first: number; readonly last?: number }
   readonly range?: { readonly first: number; readonly last: number }
   readonly totalLines?: number
+  /** Language hint from the read presenter, when known. */
+  readonly lang?: string
+  /** Whether the read hit the Harness byte cap (50 KB) before reaching the requested limit or EOF. */
+  readonly truncatedByBytes?: boolean
   readonly state: 'pending' | 'ok' | 'error'
   readonly error?: string
   /** Set when the error is the call being cut short rather than failing. */
   readonly interruption?: ToolInterruption
   readonly previewLines?: readonly ReadPreviewLine[]
+  /** Unnumbered text output for a read that returned a non-file listing (e.g. directory view). */
+  readonly rawText?: string
   /** The picture an image read returned. */
-  readonly image?: { readonly mediaType: string; readonly width: number; readonly height: number; readonly bytes: number }
+  readonly image?: {
+    readonly attachmentId?: string
+    readonly mediaType: string
+    readonly width: number
+    readonly height: number
+    readonly bytes: number
+    readonly name?: string
+    readonly originalDimensions?: { readonly width: number; readonly height: number }
+  }
 }
 /** A run of consecutive read calls collapsed into one transcript entry. */
 export interface TranscriptReadGroupModel extends TranscriptEntryBase { readonly kind: 'transcript-read-group'; readonly step: number; readonly reads: readonly ReadCallModel[] }
-/** One bounded match preview carried for a search group's expanded view. */
+/** One match preview carried for a search group's expanded view. */
 interface SearchMatchPreview { readonly lineNumber: number; readonly line: string }
-/** One file's matched content as carried facts: the match count plus bounded previews. */
+/** One file's matched content as carried facts: the match count plus all retained matches. */
 interface SearchFileMatchesModel { readonly path: string; readonly count: number; readonly previews: readonly SearchMatchPreview[] }
 /**
  * One search call's renderer-neutral facts — a content search (grep,
  * `shape: 'matches'`) or a path search (glob, `shape: 'paths'`), with a
- * pending call's shape still unknown. Only bounded data rides: per-file
- * match counts with a few preview lines, and a capped path page with the
- * true total, so a group never carries the raw match corpus.
+ * pending call's shape still unknown. Retains every match and path the
+ * Harness presenter returned along with its `truncated` and `total` facts.
  */
 export interface SearchCallModel {
   readonly callId: string

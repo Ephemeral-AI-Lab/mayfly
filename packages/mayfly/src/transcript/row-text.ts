@@ -24,7 +24,11 @@ type ToolEntry = Extract<TranscriptEntryModel, { readonly kind: 'transcript-tool
 
 /** One file's hunks under the names of its two sides. */
 function diffText(before: string, after: string, change: Pick<NonNullable<ToolEntry['change']>, 'hunks' | 'hiddenLines'>): string {
-  const hunks = change.hunks.map(hunk => join(['@@', hunk.before === '' ? undefined : prefixed('-', hunk.before), hunk.after === '' ? undefined : prefixed('+', hunk.after)]))
+  const hunks = change.hunks.map(hunk => join([
+    hunk.header === undefined ? '@@' : `@@ ${hunk.header}`,
+    hunk.before === '' ? undefined : prefixed('-', hunk.before),
+    hunk.after === '' ? undefined : prefixed('+', hunk.after),
+  ]))
   const hidden = change.hiddenLines > 0 ? `… ${String(change.hiddenLines)} more changed lines` : undefined
   return join([`--- ${before}`, `+++ ${after}`, ...hunks, hidden])
 }
@@ -34,13 +38,14 @@ function patchFileText(file: TranscriptPatchFileModel): string {
   return diffText(file.kind === 'A' ? '/dev/null' : file.from ?? file.path, file.kind === 'D' ? '/dev/null' : file.path, file)
 }
 
-/** An edit or a patch as a diff and a write as the file's head; the model carries only a bounded cut of either, and the text says so. */
+/** An edit, write overwrite, or patch as a diff, and a created write as its file lines. */
 function changeText(entry: ToolEntry): string | undefined {
   const change = entry.change
   if (change === undefined) return undefined
   if (change.write !== undefined) {
+    if (!change.write.created && change.hunks.length > 0) return diffText(change.path, change.path, change)
     const more = change.write.lines > change.write.head.length ? `… ${String(change.write.lines - change.write.head.length)} more lines` : undefined
-    return join([`--- /dev/null`, `+++ ${change.path}`, prefixed('+', change.write.head.join('\n')), more])
+    return join([`--- /dev/null`, `+++ ${change.path}`, change.write.head.length === 0 ? undefined : prefixed('+', change.write.head.join('\n')), more])
   }
   if (change.files !== undefined) return change.files.map(patchFileText).join('\n')
   return diffText(change.path, change.path, change)
@@ -73,13 +78,30 @@ function toolText(entry: ToolEntry): string {
   return join([head, entry.name === 'run_code' ? fields['code'] : entry.activity === 'mcp' ? entry.arguments : undefined, web, output])
 }
 
+function readImageText(image: NonNullable<ReadCallModel['image']>): string {
+  const orig = image.originalDimensions !== undefined
+    && (image.originalDimensions.width !== image.width || image.originalDimensions.height !== image.height)
+    ? ` (from ${String(image.originalDimensions.width)}×${String(image.originalDimensions.height)})`
+    : ''
+  return `[image ${image.mediaType} ${String(image.width)}×${String(image.height)}${orig} ${String(image.bytes)} B]`
+}
+
 function readText(read: ReadCallModel): string {
-  return join([read.path ?? read.label ?? read.detail, read.error, read.previewLines?.map(line => `${String(line.number).padStart(5)}  ${line.text}`).join('\n')])
+  return join([
+    read.path ?? read.label ?? read.detail,
+    read.error,
+    read.image === undefined ? undefined : readImageText(read.image),
+    read.previewLines?.map(line => `${String(line.number).padStart(5)}  ${line.text}`).join('\n'),
+    read.rawText,
+  ])
 }
 
 function searchText(search: SearchCallModel): string {
+  const sought = search.pattern ?? search.detail
+  const scoped = search.scope === undefined ? sought : `${sought} in ${search.scope}`
+  const head = search.include === undefined ? scoped : `${scoped} · ${search.include}`
   return join([
-    search.pattern ?? search.detail,
+    head,
     search.error,
     search.files?.map(file => join([file.path, ...file.previews.map(preview => `  ${String(preview.lineNumber)}: ${preview.line}`)])).join('\n'),
     search.paths?.join('\n'),
