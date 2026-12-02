@@ -20,13 +20,19 @@ function call(raw: string) { return [{ type: 'event', event: { type: 'tool/call'
 
 // Settlement runs through the real UI model and its accepted-reply acknowledgement.
 describe('Remote approval common card and native ownership', () => {
-  it.each(['ParityProbe', 'edit'])('uses the exact common DecisionCard with the external %s key', async toolName => {
+  it.each([
+    ['edit', 'Open diff', 'open diff'],
+    ['str_replace_editor', 'Open diff', 'open diff'],
+    ['apply_patch', 'Open diff', 'open diff'],
+    ['run_code', 'Open code', 'open code'],
+    ['bash', 'Open command', 'open command'],
+    ['ParityProbe', 'Open details', 'open details'],
+  ] as const)('uses the exact common DecisionCard with dynamic external label for %s', async (toolName, label, hintLabel) => {
     const f = await fixture()
     const pending = f.request({ toolName })
-    const change = toolName === 'edit'
     expect(f.model().node).toEqual(DecisionCard({ title: 'Decide', options: [
       { id: 'allow-once', label: 'Allow once' }, { id: 'allow-session', label: `Allow ${toolName} for this session` }, { id: 'reject', label: 'Reject' },
-    ], note: { label: 'Feedback', placeholder: 'type to explain…' }, keys: [{ id: 'open', semantic: 'external', label: change ? 'Open diff' : 'Open command', hintLabel: change ? 'open diff' : 'open command' }] }))
+    ], note: { label: 'Feedback', placeholder: 'type to explain…' }, keys: [{ id: 'open', semantic: 'external', label, hintLabel }] }))
     expect(f.waits).toEqual([{ kind: 'approval' }])
     f.model().requestClose()
     await expect(pending).resolves.toBe('rejected')
@@ -128,17 +134,29 @@ describe('Remote approval common card and native ownership', () => {
     expect(f.ctx.mayflyOverlays.list()).toEqual([])
   })
   it.each([
-    ['{"command":"printf safe"}', 'printf safe'],
-    ['{"file_path":"a.ts","old_string":"before","new_string":"after"}', 'a.ts\n\n--- old\nbefore\n\n+++ new\nafter\n'],
-    ['{"path":"a.ts","content":"next"}', 'a.ts\n\nnext\n'],
-    ['{"value":3}', '{\n  "value": 3\n}'], ['{bad json', '{bad json'], ['null', 'null'], ['3', '3'], ['[]', '[]'],
-    ['{"old_string":"before"}', '\n\n--- old\nbefore\n\n+++ new\n\n'],
-    ['{"new_string":"after"}', '\n\n--- old\n\n\n+++ new\nafter\n'],
-    ['{"content":"only content"}', '\n\nonly content\n'],
-  ])('opens only the exact native call document %s and keeps the request pending', async (raw, expected) => {
+    ['bash', '{"command":"printf safe"}', undefined, 'printf safe'],
+    ['edit', '{"file_path":"a.ts","old_string":"before","new_string":"after"}', undefined, 'a.ts\n\n--- old\nbefore\n\n+++ new\nafter\n'],
+    ['write', '{"path":"a.ts","content":"next"}', undefined, 'a.ts\n\nnext\n'],
+    ['apply_patch', '{"input":"*** Begin Patch\\n*** Update File: a.ts\\n-x\\n+y"}', undefined, '*** Begin Patch\n*** Update File: a.ts\n-x\n+y'],
+    ['str_replace_editor', '{"path":"a.ts","old_str":"old","new_str":"new"}', undefined, 'a.ts\n\n--- old\nold\n\n+++ new\nnew\n'],
+    ['str_replace_editor', '{"old_str":"only-old"}', undefined, '\n\n--- old\nonly-old\n\n+++ new\n\n'],
+    ['str_replace_editor', '{"new_str":"only-new"}', undefined, '\n\n--- old\n\n\n+++ new\nonly-new\n'],
+    ['str_replace_editor', '{"path":"new.ts","file_text":"hello"}', undefined, 'new.ts\n\nhello\n'],
+    ['str_replace_editor', '{"file_text":"bare"}', undefined, '\n\nbare\n'],
+    ['run_code', '{"code":"console.log(42)"}', undefined, 'console.log(42)'],
+    ['sandbox_export', '{"branch":"work"}', 'Export Sandbox -> Host: work\n2 files (+1 / ~1 / -0)', 'Export Sandbox -> Host: work\n2 files (+1 / ~1 / -0)\n\n---\n\n{\n  "branch": "work"\n}'],
+    ['ParityProbe', '{"value":3}', 'single-line reason', '{\n  "value": 3\n}'],
+    ['ParityProbe', '{bad json', undefined, '{bad json'],
+    ['ParityProbe', 'null', undefined, 'null'],
+    ['ParityProbe', '3', undefined, '3'],
+    ['ParityProbe', '[]', undefined, '[]'],
+    ['edit', '{"old_string":"before"}', undefined, '\n\n--- old\nbefore\n\n+++ new\n\n'],
+    ['edit', '{"new_string":"after"}', undefined, '\n\n--- old\n\n\n+++ new\nafter\n'],
+    ['write', '{"content":"only content"}', undefined, '\n\nonly content\n'],
+  ] as const)('opens only the exact native call document for %s (%s) and keeps the request pending', async (toolName, raw, reason, expected) => {
     vi.stubEnv('VISUAL', 'fixture-editor')
     const f = await fixture(); f.setEvents(call(raw))
-    const pending = f.request({ callId: ToolCallId('call-1') })
+    const pending = f.request({ toolName, callId: ToolCallId('call-1'), ...(reason === undefined ? {} : { reason }) })
     f.model().invoke('open')
     await vi.waitFor(() => { expect(editLocalText).toHaveBeenCalledWith(expected, 'fixture-editor', expect.any(AbortSignal)) })
     expect(f.screen.suspend).toHaveBeenCalledOnce()

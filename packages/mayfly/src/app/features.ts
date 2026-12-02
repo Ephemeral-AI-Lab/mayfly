@@ -10,6 +10,8 @@ import type { MayflyComponents, MayflySemanticColors } from '../core/types.ts'
 import type { MayflyScreenService } from '../core/screen.ts'
 import type { MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
 import type { HostClient, SessionRef } from '../client/types.ts'
+import type { RemoteLiveActivity } from '../conversation/live.ts'
+import type { TranscriptModel } from '../frontend/models.ts'
 import { mountApprovalInteractions } from './interactions/approval.ts'
 import { mountRemoteInteractionLocale } from './interactions/locale.ts'
 import type { RemoteNotice } from './notifications.ts'
@@ -62,6 +64,21 @@ interface RemoteStartupTeam {
   set(enabled: boolean): void
 }
 
+/** Readonly displayed conversation transcript and live-attempt activity seam (primary or active side view). */
+export interface RemoteDisplayedActivitySource {
+  /** Current displayed `TranscriptModel` (durable + live entries), for semantic tool summaries. */
+  readonly model: () => TranscriptModel | undefined
+  /** Current active unsettled attempt's live activity snapshot, if any. */
+  readonly liveActivity: () => RemoteLiveActivity | undefined
+  /** Working directory of the displayed Session, for relative path summaries. */
+  readonly cwd: () => string | undefined
+  /**
+   * Subscribe to structural live-activity transitions (phase, attempt/turn/step, preparing set, or active tool
+   * semantic summaries) without per-chunk notifications.
+   */
+  readonly subscribe: (listener: () => void) => () => void
+}
+
 /** Shared composition available to every focused Remote feature module. */
 export interface RemoteFeatureMountContext {
   readonly ctx: Context
@@ -70,6 +87,8 @@ export interface RemoteFeatureMountContext {
   readonly colors: MayflySemanticColors
   readonly overlays: RemoteOverlayHost
   readonly hosts: RemoteFeatureHosts
+  /** Displayed conversation live activity and transcript model seam, owned by runtime composition. */
+  readonly activity?: RemoteDisplayedActivitySource
   /** Replace the local prompt only while the exact status action still owns it. */
   readonly editPrompt?: (text: string, current: () => boolean) => boolean
   /** Select another session cleanly (e.g. jumping from a delivery history record). */

@@ -253,6 +253,9 @@ describe('motion rows', () => {
     vi.useFakeTimers()
     const line = ui.richText([{ text: '', motion: 'loader', variant: 'bloom' }, { text: ' Bash' }, { text: '(pnpm run everything)', elastic: true }, { text: ' · 12s' }], { overflow: 'truncate' })
     expect(mount(line, { width: 24 }).render()[0]).toBe('· Bash(pnpm run e… · 12s')
+    const middlePath = ui.richText([{ text: '', motion: 'loader', variant: 'bloom' }, { text: ' Read(' }, { text: 'packages/mayfly/src/core/width.ts', elastic: 'middle' }, { text: ') · 2s' }], { overflow: 'truncate' })
+    const rendered = mount(middlePath, { width: 28 }).render()[0]!
+    expect(rendered).toBe('· Read(package…idth.ts) · 2s')
     vi.useRealTimers()
   })
 

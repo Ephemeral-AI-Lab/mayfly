@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import type { MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
-import type { StreamRow, StreamTurn } from '../../src/components/transcript-view.ts'
+import { TranscriptView, type StreamRow, type StreamTurn } from '../../src/components/transcript-view.ts'
 import { createTranscriptModel } from '../../src/transcript/transcript-model.ts'
 import type { TranscriptEntryModel, TranscriptModel } from '../../src/frontend/models.ts'
 import { DEFAULT_TRANSCRIPT_PRESENTATION, PROCESS_POLICIES, TranscriptPresentationPolicy, type TranscriptPresentationSnapshot } from '../../src/transcript/presentation-policy.ts'
@@ -285,10 +285,16 @@ describe('StreamFacts: the remaining decisions', () => {
     expect(rowsOf(new StreamFacts().build(other, inputs()).turns[0])[1]).toMatchObject({ kind: 'note', text: '[image]' })
   })
 
-  it('draws a request that names no call as a block of its own at the end of the stream', () => {
-    const requests = [{ type: 'approval' as const, toolName: 'web_fetch', reason: 'fetch the spec' }, { type: 'approval' as const, toolName: 'web_fetch' }]
+  it('draws a request that names no call as a block of its own at the end of the stream, wrapping multi-line reasons and warnings', () => {
+    const requests = [{ type: 'approval' as const, toolName: 'web_fetch', reason: 'fetch the spec\nWarning: untrusted host\n警告：高风险操作' }, { type: 'approval' as const, toolName: 'web_fetch' }]
     const facts = new StreamFacts().build(model([user(1, 'q')], [{ turn: 1, startedAt: NOON }], true), inputs({ requests }))
-    expect(one(facts).at(-1)).toEqual({ kind: 'tool', id: 'request:approval:web_fetch', state: 'waiting', name: 'web_fetch', outcome: '1 of 2 waiting', body: [{ text: 'fetch the spec', tone: 'muted' }] })
+    expect(one(facts).at(-1)).toEqual({
+      kind: 'tool', id: 'request:approval:web_fetch', state: 'waiting', name: 'web_fetch', outcome: '1 of 2 waiting',
+      blocks: [
+        { output: { text: 'fetch the spec', lead: 'indent', tone: 'muted' } },
+        { output: { text: 'Warning: untrusted host\n警告：高风险操作', lead: 'indent', tone: 'warning' } },
+      ],
+    })
     const plan = new StreamFacts().build(model([user(1, 'q')], [{ turn: 1, startedAt: NOON }], true), inputs({ requests: [{ type: 'plan', toolName: 'exit_plan_mode', reason: '' }] }))
     expect(one(plan).at(-1)).toEqual({ kind: 'tool', id: 'request:plan:exit_plan_mode', state: 'waiting', name: 'exit_plan_mode', outcome: 'waiting' })
   })
@@ -626,14 +632,23 @@ describe('StreamFacts: what a view owns', () => {
     byId: new Map([['A', { state: 'settled' as const, failed: false }], ['B', { state: 'settled' as const, failed: true }], ['C', { state: 'running' as const }]]),
   }
 
-  it('gathers a fan-out of spawns into one line that counts them as they settle, and a lone spawn stays its own line', () => {
+  it('gathers a fan-out of spawns into one run with every child visible, and a lone spawn stays its own line', () => {
     const stream = new StreamFacts()
     const row = rowsOf(stream.build(model(fan(), live, true), inputs({ children })).turns[0]).find(item => item.kind === 'tools')
-    expect(row).toMatchObject({ state: 'pending', name: 'Subagent', head: '2/3', failed: '1 failed', items: [] })
+    expect(row).toMatchObject({
+      state: 'pending', name: 'Subagent', head: '2/3', failed: '1 failed',
+      items: [{ state: 'ok' }, { state: 'error', outcome: 'failed' }, { state: 'pending' }],
+    })
     expect(stream.locate(row!.id)).toMatchObject({ view: 'mayfly.view.agents' })
+    expect(stream.locate(`${row!.id}.item.0`)).toMatchObject({ view: 'mayfly.view.agents' })
     const lone = rowsOf(new StreamFacts().build(model([user(1, 'go'), owned(1, 'subagent', 'subagents', 'a')], live, true), inputs()).turns[0]).at(-1)
     expect(lone).toMatchObject({ kind: 'tool', name: 'Subagent', target: 'do it' })
     expect(lone).not.toHaveProperty('body')
+    // Non-read tool image attachments register into imageRefs for inline loading.
+    const imageRefs = new Map<string, { readonly attachmentId: string, readonly mediaType: string }>()
+    const mcpImg = { ...tool(1, 'mcp__s__shot', ''), activity: 'mcp', images: [{ attachmentId: 'att-mcp-1', mediaType: 'image/png', width: 100, height: 80, bytes: 512 }] } as unknown as TranscriptEntryModel
+    new StreamFacts().build(model([user(1, 'go'), mcpImg], turns), inputs({ imageRefs }))
+    expect(imageRefs.get('att-mcp-1')).toEqual({ attachmentId: 'att-mcp-1', mediaType: 'image/png' })
   })
 
   it('draws a spawn and a workflow as lines at every tier above the compact one, each moving to its view', () => {
@@ -718,5 +733,102 @@ describe('assistant message feedback plumbing', () => {
     expect(stream.assistantMessageIdOf(`${finalized.id}.feedback`)).toBe('msg-final')
     expect(stream.assistantMessageIdOf(draft.id)).toBeUndefined()
     expect(stream.assistantMessageIdOf('user:1')).toBeUndefined()
+  })
+})
+
+describe('running Bash command identity across ticks', () => {
+  it('reuses command facts and frozen command list items when only elapsed time ticks', () => {
+    const stream = new StreamFacts()
+    const command = 'echo step-1\necho step-2\necho step-3\necho step-4\necho step-5'
+    const runningBash: TranscriptEntryModel = {
+      ...base(1), id: 'bash:1', kind: 'transcript-tool', step: 1, callId: 'c-bash', name: 'bash',
+      family: 'command', activity: 'commands', detail: 'echo step-1', arguments: JSON.stringify({ command, description: 'Run steps' }),
+      startedAt: NOON, terminal: { command, description: 'Run steps' },
+    }
+    const stored = model([user(1, 'run'), runningBash], [{ turn: 1, startedAt: NOON }], true)
+    const first = stream.build(stored, inputs({ now: NOON + 2_000 }))
+    const second = stream.build(stored, inputs({ now: NOON + 3_000 }))
+    const firstRow = rowsOf(first.turns[0]).find(row => row.id === 'bash:1') as Extract<StreamRow, { kind: 'tool' }>
+    const secondRow = rowsOf(second.turns[0]).find(row => row.id === 'bash:1') as Extract<StreamRow, { kind: 'tool' }>
+    expect(firstRow.outcome).toBe('2s')
+    expect(secondRow.outcome).toBe('3s')
+    expect(secondRow.command).toBe(firstRow.command)
+    const firstItems = TranscriptView(first).items
+    const secondItems = TranscriptView(second).items
+    expect(secondItems.find(item => item.id === 'bash:1.command')).toBe(firstItems.find(item => item.id === 'bash:1.command'))
+    expect(secondItems.find(item => item.id === 'bash:1.command.more')).toBe(firstItems.find(item => item.id === 'bash:1.command.more'))
+  })
+
+  it('reuses grouped Bash command facts and frozen items across ticks and leaves non-command groups alone', () => {
+    const stream = new StreamFacts()
+    const command = 'echo step-1\necho step-2\necho step-3\necho step-4\necho step-5'
+    const settledBash: TranscriptEntryModel = {
+      ...base(1), id: 'bash:a', kind: 'transcript-tool', step: 1, callId: 'ca', name: 'bash',
+      family: 'command', activity: 'commands', detail: 'ls', arguments: JSON.stringify({ command: 'ls' }),
+      startedAt: NOON, terminal: { command: 'ls', exitCode: 0 }, result: { text: '', isError: false, endedAt: NOON + 500 },
+    }
+    const runningBash: TranscriptEntryModel = {
+      ...base(1), id: 'bash:b', kind: 'transcript-tool', step: 1, callId: 'cb', name: 'bash',
+      family: 'command', activity: 'commands', detail: 'echo step-1', arguments: JSON.stringify({ command, description: 'Run steps' }),
+      startedAt: NOON + 500, terminal: { command, description: 'Run steps' },
+    }
+    const stored = model([user(1, 'run'), settledBash, runningBash], [{ turn: 1, startedAt: NOON }], true)
+    const std = (now: number) => inputs({ policy: { ...DEFAULT_TRANSCRIPT_PRESENTATION, process: PROCESS_POLICIES.standard }, now })
+    const first = stream.build(stored, std(NOON + 2_000))
+    const second = stream.build(stored, std(NOON + 3_000))
+    const firstGroup = rowsOf(first.turns[0]).find(row => row.kind === 'tools') as Extract<StreamRow, { kind: 'tools' }>
+    const secondGroup = rowsOf(second.turns[0]).find(row => row.kind === 'tools') as Extract<StreamRow, { kind: 'tools' }>
+    expect(secondGroup.items[1]!.command).toBe(firstGroup.items[1]!.command)
+    const firstItems = TranscriptView(first).items
+    const secondItems = TranscriptView(second).items
+    expect(secondItems.find(item => item.id === `${firstGroup.id}.item.1.command`)).toBe(firstItems.find(item => item.id === `${firstGroup.id}.item.1.command`))
+    // A pending non-command run ticks without any command facts to reuse.
+    const pendingTools = model([user(1, 'wait'), tool(1, 'custom', 'a', false), tool(1, 'custom', 'b', false)], [{ turn: 1, startedAt: NOON }], true)
+    const other = new StreamFacts()
+    const g1 = rowsOf(other.build(pendingTools, std(NOON + 2_000)).turns[0]).find(row => row.kind === 'tools')
+    const g2 = rowsOf(other.build(pendingTools, std(NOON + 3_000)).turns[0]).find(row => row.kind === 'tools')
+    expect(g2).not.toBe(g1)
+  })
+})
+
+describe('read_image references and large read/search group folding', () => {
+  it('registers read_image attachments into imageRefs and folds >8-item Read groups until opened', () => {
+    const imageRefs = new Map<string, { readonly attachmentId: string, readonly mediaType: string }>()
+    const imgGroup: TranscriptEntryModel = {
+      ...base(1), id: 'rg:img', kind: 'transcript-read-group', step: 0,
+      reads: [{
+        callId: 'ri-1', activity: 'readImage', detail: 'shot.png', seq: 1, updatedSeq: 1, turn: 1, step: 0,
+        name: 'read_image', startedAt: 0, endedAt: 100, state: 'ok', path: 'shot.png',
+        image: { attachmentId: 'att-tool-1', mediaType: 'image/png', width: 640, height: 480, bytes: 2048 },
+      }],
+    }
+    const manyReads: TranscriptEntryModel = {
+      ...base(1), id: 'rg:many', kind: 'transcript-read-group', step: 1,
+      reads: Array.from({ length: 12 }, (_, index) => ({
+        callId: `r-${String(index)}`, activity: 'read' as const, detail: `src/f${String(index)}.ts`,
+        seq: 10 + index, updatedSeq: 10 + index, turn: 1, step: 1, name: 'read', startedAt: 0, endedAt: 50,
+        state: 'ok' as const, path: `src/f${String(index)}.ts`, range: { first: 1, last: 5 }, totalLines: 5,
+        previewLines: [{ number: 1, text: `export const v${String(index)} = ${String(index)}` }],
+      })),
+    }
+    const stream = new StreamFacts()
+    const stdPolicy = { ...DEFAULT_TRANSCRIPT_PRESENTATION, process: PROCESS_POLICIES.standard }
+    const stored = model([user(1, 'inspect'), imgGroup, manyReads], [{ turn: 1, startedAt: NOON, endedAt: NOON + 1_000, outcome: 'completed' }])
+    const foldedFacts = stream.build(stored, inputs({ policy: stdPolicy, imageRefs }))
+    expect(imageRefs.get('att-tool-1')).toEqual({ attachmentId: 'att-tool-1', mediaType: 'image/png' })
+    const readRun = rowsOf(foldedFacts.turns[0]).find(row => row.kind === 'tools' && row.name === 'Read') as Extract<StreamRow, { kind: 'tools' }>
+    expect(readRun.items).toHaveLength(8)
+    expect(readRun.folded).toEqual({ after: 6, more: '… +4 more · Enter' })
+    expect(readRun.items[6]!.index).toBe(10)
+    expect(readRun.items[7]!.index).toBe(11)
+    const listItems = TranscriptView(foldedFacts).items
+    expect(listItems.some(item => item.id === `${readRun.id}.more` && item.label.includes('… +4 more · Enter'))).toBe(true)
+    expect(listItems.some(item => item.id === `${readRun.id}.item.10`)).toBe(true)
+    // Pressing Enter on the group head unfolds all 12 items.
+    const openedFacts = stream.build(stored, inputs({ policy: stdPolicy, disclosure: { ...NO_DISCLOSURE, groups: new Set([readRun.id]) }, imageRefs }))
+    const unfoldedRun = rowsOf(openedFacts.turns[0]).find(row => row.kind === 'tools' && row.name === 'Read') as Extract<StreamRow, { kind: 'tools' }>
+    expect(unfoldedRun.items).toHaveLength(12)
+    expect(unfoldedRun).not.toHaveProperty('folded')
+    expect(unfoldedRun.items[0]!.code).toMatchObject({ text: 'export const v0 = 0', language: 'typescript', start: 1, numbered: true })
   })
 })

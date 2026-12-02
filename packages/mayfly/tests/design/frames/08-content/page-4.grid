@@ -16,7 +16,7 @@ styles
 3: 0-51 fg:muted
 4: 0-16 fg:diffMeta
 5: 2-5 fg:muted; 9-47 fg:text
-6: 2-5 fg:muted; 7 fg:diffRemoved bg:diffRemovedBg; 8 bg:diffRemovedBg; 9-28 fg:diffRemoved bg:diffRemovedBg; 29-95 bg:diffRemovedBg
-7: 2-5 fg:muted; 7 fg:diffAdded bg:diffAddedBg; 8 bg:diffAddedBg; 9-39 fg:diffAdded bg:diffAddedBg; 40-95 bg:diffAddedBg
+6: 2-5 fg:muted; 7 fg:diffRemoved bg:diffRemovedBg; 8 bg:diffRemovedBg; 9-24 fg:diffRemoved bg:diffRemovedBg; 25-28 fg:diffRemoved bg:diffRemovedBg b u; 29-95 bg:diffRemovedBg
+7: 2-5 fg:muted; 7 fg:diffAdded bg:diffAddedBg; 8 bg:diffAddedBg; 9-24 fg:diffAdded bg:diffAddedBg; 25-39 fg:diffAdded bg:diffAddedBg b u; 40-95 bg:diffAddedBg
 8: 2-5 fg:muted; 9-35 fg:text
 9: 2 fg:diffMeta

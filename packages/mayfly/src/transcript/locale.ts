@@ -135,6 +135,22 @@ const TRANSCRIPT_MESSAGES = identityCatalog({
   'The job is asked to end; its output stays readable.': '会请求任务结束；它的输出仍可查看。',
   'Select a job first': '请先选择一个任务',
   'Stopping {job}': '正在停止 {job}',
+  'arguments': '参数',
+  'code': '代码',
+  'output': '输出',
+  'answer': '摘要',
+  'sources': '来源',
+  'prompt': '提示词',
+  'result': '结果',
+  'conflict': '冲突',
+  '{count} tool': '{count} 次调用',
+  '{count} tools': '{count} 次调用',
+  '{count} agent': '{count} 个智能体',
+  '{count} agents': '{count} 个智能体',
+  '{count} task': '{count} 个任务',
+  '{count} tasks': '{count} 个任务',
+  'timed out': '已超时',
+  'update received': '已收到更新',
 })
 
 /** The transcript catalog. */
@@ -205,6 +221,8 @@ export const ACTIVITY_LOCALE = identityCatalog({
   '{count}h ago': '{count} 小时前',
   '{count}d ago': '{count} 天前',
   '+{count} more': '另有 {count} 项',
+  '(+{count} more)': '（另有 {count} 项）',
+  '{count} files': '{count} 个文件',
   'Preparing {count} tool calls': '准备 {count} 个工具调用',
   ...PROCESS_ACTIVE_ZH,
 })

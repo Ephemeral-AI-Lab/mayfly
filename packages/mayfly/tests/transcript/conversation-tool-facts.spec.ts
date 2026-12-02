@@ -29,13 +29,67 @@ describe('the facts of a call', () => {
     expect((modelOf('read_image', { file_path: 'a.png' }, undefined, { call }) as { reads: readonly object[] }).reads[0]).not.toHaveProperty('image')
   })
 
-  it('carries every picture an MCP tool answered with, and none on another tool or a result without one', () => {
+  it('carries pictures any tool answered with, and none when absent', () => {
     const attachment = { mediaType: 'image/png', width: 8, height: 6, bytes: 90 }
     const content = [{ type: 'image', attachment }, { type: 'text', text: 'x' }, { type: 'image', attachment }]
     expect(modelOf('mcp__s__t', {}, { content }, {})).toMatchObject({ activity: 'mcp', images: [attachment, attachment] })
     expect(modelOf('mcp__s__t', {}, { content: [{ type: 'text', text: 'x' }] }, {})).not.toHaveProperty('images')
     expect(modelOf('mcp__s__t', {}, undefined, {})).not.toHaveProperty('images')
-    expect(modelOf('custom', {}, { content }, {})).not.toHaveProperty('images')
+    expect(modelOf('custom', {}, { content }, {})).toMatchObject({ activity: 'tools', images: [attachment, attachment] })
+    expect(modelOf('read_mcp_resource', { server: 'docs', uri: 'file:///a.png' }, { content }, {})).toMatchObject({ activity: 'mcp', images: [attachment, attachment] })
+  })
+
+  it('keeps office_render and generic branch tools out of ReadGroup/Edit and preserves GenericCallView/GenericResultView', () => {
+    const officeCall = { card: 'generic', title: 'Render slides.pptx', kind: 'read', locations: [{ path: 'slides.pptx' }] }
+    const office = modelOf('office_render', { input: 'slides.pptx' }, { text: 'Rendered 3 slides' }, { call: officeCall })
+    expect(office).toMatchObject({
+      kind: 'transcript-tool',
+      name: 'office_render',
+      activity: 'tools',
+      generic: { callTitle: 'Render slides.pptx' },
+    })
+    const mergeCall = { card: 'generic', title: 'Merge feat -> main', kind: 'edit', rawInput: { source: 'feat' }, content: [{ type: 'text', text: 'merging' }] }
+    const mergeResult = { card: 'generic', title: 'Merge conflict: feat -> main (1 file)', content: [{ type: 'text', text: 'CONFLICT src/a.ts' }] }
+    const merge = modelOf('branch_merge', { source: 'feat', target: 'main' }, { text: '{"status":"conflict"}' }, { call: mergeCall, result: mergeResult })
+    expect(merge).toMatchObject({
+      kind: 'transcript-tool',
+      name: 'branch_merge',
+      activity: 'tools',
+      generic: {
+        callTitle: 'Merge feat -> main',
+        callContent: 'merging',
+        rawInput: '{\n  "source": "feat"\n}',
+        resultTitle: 'Merge conflict: feat -> main (1 file)',
+        resultContent: 'CONFLICT src/a.ts',
+      },
+    })
+    // Settled custom generic reader without card:'read' result stays a lone tool card.
+    const customConverter = modelOf('pdf_convert', { src: 'a.pdf' }, { text: 'ok' }, { call: { card: 'generic', title: 'Convert', kind: 'read', locations: [{ path: 'a.pdf' }] } })
+    expect(customConverter).toMatchObject({ kind: 'transcript-tool', name: 'pdf_convert' })
+    // WebSearch preserves answer, snippet, publishedAt; WebFetch preserves requestedUrl on redirect.
+    const search = modelOf('web_search', { queries: ['mayfly'] }, { text: 'raw' }, {
+      result: {
+        card: 'web', kind: 'search', answer: 'Mayfly is a TUI.', truncated: true,
+        sources: [{ url: 'https://a.dev', title: 'A', snippet: 'Fast TUI', publishedAt: '2026-01-01' }],
+      },
+    })
+    expect(search).toMatchObject({
+      web: {
+        kind: 'search', answer: 'Mayfly is a TUI.', truncated: true,
+        sources: [{ url: 'https://a.dev', title: 'A', snippet: 'Fast TUI', publishedAt: '2026-01-01' }],
+      },
+    })
+    const fetched = modelOf('web_fetch', { url: 'https://old.dev' }, { text: 'body' }, {
+      result: { card: 'web', kind: 'fetch', url: 'https://new.dev/guide', statusCode: 200, truncated: false },
+    })
+    expect(fetched).toMatchObject({
+      web: { kind: 'fetch', url: 'https://new.dev/guide', requestedUrl: 'https://old.dev', statusCode: 200, truncated: false },
+    })
+    // terminal_send falls back to `text` argument when `command` is absent.
+    const termSend = modelOf('terminal_send', { terminal_id: 't1', text: 'npm test' }, { text: 'ok' }, {
+      result: { card: 'terminal', output: 'ok', exitCode: 0 },
+    })
+    expect(termSend).toMatchObject({ terminal: { command: 'npm test', exitCode: 0 } })
   })
 
   it('keeps a call being written apart from any group, and says how far it has gone', () => {
@@ -116,10 +170,12 @@ describe('the change of a patch', () => {
     expect(modelOf('apply_patch', {}, {}, {})).not.toHaveProperty('change')
   })
 
-  it('reads a stopped patch as failed, with no change to claim', () => {
+  it('reads a stopped patch as failed while retaining its parsed file operations', () => {
     const stopped = modelOf('apply_patch', { input: PATCH }, { meta: { stopped: true }, text: 'Patch stopped after 1 of 4 operations.' }, { result: APPLIED })
-    expect(stopped).toMatchObject({ result: { isError: true, text: 'Patch stopped after 1 of 4 operations.' } })
-    expect(stopped).not.toHaveProperty('change')
+    expect(stopped).toMatchObject({
+      result: { isError: true, text: 'Patch stopped after 1 of 4 operations.' },
+      change: { files: [{ kind: 'A', path: 'src/a.ts' }, { kind: 'D', path: 'src/old.ts' }, { kind: 'D', path: 'src/unknown.ts' }, { kind: 'R', path: 'src/n.ts', from: 'src/m.ts' }] },
+    })
     expect(modelOf('apply_patch', { input: PATCH }, { meta: { stopped: false } }, { result: APPLIED })).toMatchObject({ result: { isError: false } })
     // The flag means this only for a patch.
     expect(modelOf('edit', { file_path: 'a' }, { meta: { stopped: true } }, { result: CHANGE })).toMatchObject({ result: { isError: false } })

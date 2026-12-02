@@ -64,6 +64,7 @@ class RemoteAgentsViewController {
   private team: TeamProjection | undefined
   private members: readonly AgentMember[] = []
   private tree: readonly MayflySubagentTreeEntry[] = []
+  private progressSeen = new Map<string, { readonly updatedAt: number, readonly receivedAt: number }>()
   private timer: ReturnType<typeof setInterval> | undefined
   private doneTimer: ReturnType<typeof setTimeout> | undefined
   private tracking = false
@@ -115,6 +116,7 @@ class RemoteAgentsViewController {
     this.calls = []
     this.team = undefined
     this.tree = []
+    this.progressSeen.clear()
     const current = this.lifecycle.selection(generation)
     if (current !== undefined) {
       const projections = current.binding.session.projections
@@ -172,7 +174,25 @@ class RemoteAgentsViewController {
     try { next = await this.seam.tree(signal) } catch { /* The last readable tree stands until the next read. */ }
     if (this.readingGeneration === generation) this.readingGeneration = undefined
     if (!this.lifecycle.owns(generation)) return
-    if (next !== undefined) this.tree = next
+    if (next !== undefined) {
+      this.tree = next
+      const seenAt = Date.now()
+      const liveIds = new Set<string>()
+      for (const entry of next) {
+        if (entry.kind !== 'child') continue
+        const id = String(entry.id)
+        liveIds.add(id)
+        if (entry.outputProgress === undefined) {
+          this.progressSeen.delete(id)
+          continue
+        }
+        const prior = this.progressSeen.get(id)
+        if (prior === undefined || prior.updatedAt !== entry.outputProgress.updatedAt) {
+          this.progressSeen.set(id, { updatedAt: entry.outputProgress.updatedAt, receivedAt: seenAt })
+        }
+      }
+      for (const id of [...this.progressSeen.keys()]) if (!liveIds.has(id)) this.progressSeen.delete(id)
+    }
     this.publish()
   }
 
@@ -210,8 +230,11 @@ class RemoteAgentsViewController {
       this.stopDoneTimer()
     }
     const visible = active || this.lingering
+    const receivedAt = this.progressSeen.size === 0
+      ? undefined
+      : new Map([...this.progressSeen].map(([id, value]) => [id, value.receivedAt]))
     this.pane.setSummary(visible ? agentsSummary(this.members, this.t, this.team, swarm) : null)
-    this.pane.set(visible ? agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT, swarm, displayedSessionId) : null)
+    this.pane.set(visible ? agentsPanel(this.members, this.tree, this.blockedText, Date.now(), this.t, this.team, this.teamT, swarm, displayedSessionId, receivedAt) : null)
     this.syncPolling()
   }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import type { ConversationJson, ConversationProjection, ConversationToolEntry } from '@ephemeral-ai/mayfly-host/types'
-import { conversationTranscriptModel, createTranscriptModelCaches, WRITE_HEAD_LINES } from '../../src/transcript/conversation-model.ts'
+import { conversationTranscriptModel, createTranscriptModelCaches } from '../../src/transcript/conversation-model.ts'
 import { trimContext } from '../../src/core/diff-align.ts'
 import type { ToolPresentationSource } from '../../src/transcript/present.ts'
 import { createWorkCounters } from '../../src/core/ui-work-counters.ts'
@@ -427,7 +427,7 @@ describe('official conversation model mapping', () => {
     const first = model.entries[1] as unknown as { searches: Array<Record<string, unknown>> }
     expect(first.searches[0]).toMatchObject({
       callId: 'c-s1', pattern: 'export', shape: 'matches', activity: 'search', detail: 'export',
-      files: [{ path: 'a.ts', count: 4, previews: { length: 3 } }], truncated: true, total: 40, state: 'ok',
+      files: [{ path: 'a.ts', count: 4, previews: { length: 4 } }], truncated: true, total: 40, state: 'ok',
     })
     const search = model.entries[3] as unknown as { searches: Array<Record<string, unknown>> }
     expect(search.searches[0]).toMatchObject({ callId: 'c-s2', pattern: '*.ts', shape: 'paths', paths: ['a.ts', 'b.ts'], pathsTotal: 2, state: 'ok' })
@@ -471,11 +471,11 @@ describe('official conversation model mapping', () => {
     const group = model.entries[2] as unknown as { kind: string; id: string; commands: Array<Record<string, unknown>> }
     expect(group).toMatchObject({ kind: 'transcript-command-group', id: 'command-group:b2', seq: 3, turn: 1, step: 1 })
     expect(group.commands).toHaveLength(5)
-    expect(group.commands[0]).toMatchObject({ callId: 'c-b2', command: 'git status', state: 'ok', exitCode: 0, previewLines: ['clean'], activity: 'commands', detail: 'git status' })
+    expect(group.commands[0]).toMatchObject({ callId: 'c-b2', command: 'git status', state: 'ok', exitCode: 0, output: 'clean', activity: 'commands', detail: 'git status' })
     expect(group.commands[1]).toMatchObject({ callId: 'c-b3', command: 'pnpm build', state: 'error', exitCode: 1, error: 'error TS2304' })
     expect(group.commands[2]).toMatchObject({ callId: 'c-b4', command: 'pnpm lint', state: 'pending' })
-    // A non-zero exit without a tool error is still a failed command; output keeps its spacing.
-    expect(group.commands[3]).toMatchObject({ callId: 'c-b5', state: 'error', exitCode: 1, error: 'exit 1 · Tests 1 failed', previewLines: [' FAIL  login', '   Tests  1 failed'] })
+    // A non-zero exit without a tool error is still a failed command; full output keeps its spacing.
+    expect(group.commands[3]).toMatchObject({ callId: 'c-b5', state: 'error', exitCode: 1, error: 'exit 1 · Tests 1 failed', output: ' FAIL  login\n   Tests  1 failed   \n' })
     expect(group.commands[4]).toMatchObject({ callId: 'c-b6', state: 'error', signal: 'SIGTERM', error: 'signal SIGTERM' })
     expect(Object.isFrozen(group)).toBe(true)
 
@@ -484,8 +484,8 @@ describe('official conversation model mapping', () => {
       bash('b2', 'c-b2', 2, 'true', commandResult('\n  \n', { exitCode: 0 })),
     ]), commandSource())
     const longGroup = long.entries[0] as unknown as { commands: Array<Record<string, unknown>> }
-    expect((longGroup.commands[0]!['previewLines'] as string[])[0]).toBe(`${'y'.repeat(159)}…`)
-    expect(longGroup.commands[1]!['previewLines']).toBeUndefined()
+    expect(longGroup.commands[0]!['output']).toBe('y'.repeat(200))
+    expect(longGroup.commands[1]!['output']).toBeUndefined()
   })
 
   it('keeps a lone command a plain tool card and splits runs on families and turns', () => {
@@ -590,7 +590,7 @@ describe('official conversation model mapping', () => {
       expect.objectContaining({ command: 'ls -la' }),
       expect.objectContaining({ command: 'bash', signal: 'SIGTERM' }),
       expect.objectContaining({ command: 'nope', state: 'error', error: 'command failed' }),
-      expect.objectContaining({ command: 'raw', previewLines: ['text body'] }),
+      expect.objectContaining({ command: 'raw', output: 'text body' }),
     ])
   })
 })
@@ -672,20 +672,25 @@ function fileTool(name: 'edit' | 'write', overrides: Partial<ConversationToolEnt
 const lines = (prefix: string, count: number): string => Array.from({ length: count }, (_, index) => `${prefix}${String(index + 1)}`).join('\n')
 
 describe('how a command call maps its input', () => {
-  it('keeps the first line of a multi-line command, drops its blank lines, truncates long lines, and caps the input lines', () => {
+  it('preserves the complete multi-line command, full output, and argument description/workdir fallbacks', () => {
     const script = ['echo first', '', '   ', `echo ${'z'.repeat(200)}`, ...Array.from({ length: 50 }, (_, index) => `step ${String(index)}`)].join('\n')
+    const bigOut = lines('out ', 200)
     const model = conversationTranscriptModel(projection([
-      bash('b1', 'c-b1', 1, script, commandResult('ok', { exitCode: 0 })),
+      { ...bash('b1', 'c-b1', 1, script, commandResult(bigOut, { exitCode: 0 })), arguments: JSON.stringify({ command: script, description: 'Run script', workdir: 'packages/ui' }) },
       bash('b2', 'c-b2', 2, 'true', commandResult('ok', { exitCode: 0 })),
     ]), commandSource())
-    const group = model.entries[0] as unknown as { commands: { command: string, commandLines?: string[] }[] }
-    expect(group.commands[0]!.command).toBe('echo first …')
-    const shown = group.commands[0]!.commandLines!
-    expect(shown).toHaveLength(40)
-    expect(shown.slice(0, 2)).toEqual(['echo first', `${`echo ${'z'.repeat(200)}`.slice(0, 159)}…`])
-    expect(shown[2]).toBe('step 0')
-    // A one-line command carries no input lines.
-    expect(group.commands[1]).not.toHaveProperty('commandLines')
+    const group = model.entries[0] as unknown as { commands: { command: string, description?: string, cwd?: string, output?: string }[] }
+    expect(group.commands[0]!.command).toBe(script)
+    expect(group.commands[0]!.description).toBe('Run script')
+    expect(group.commands[0]!.cwd).toBe('packages/ui')
+    expect(group.commands[0]!.output).toBe(bigOut)
+    expect(group.commands[1]!.command).toBe('true')
+    expect(group.commands[1]).not.toHaveProperty('description')
+    // Lone terminal calls also fall back to argument description and workdir when the presenter omits them.
+    const lone = conversationTranscriptModel(projection([
+      { ...bash('b3', 'c-b3', 3, 'ls', commandResult('a', { exitCode: 0 })), arguments: JSON.stringify({ command: 'ls', description: 'List files', workdir: 'src' }) },
+    ]), commandSource()).entries[0] as unknown as { terminal: { description?: string, cwd?: string } }
+    expect(lone.terminal).toMatchObject({ description: 'List files', cwd: 'src' })
   })
 })
 
@@ -703,10 +708,10 @@ describe('how an edit or a write maps its change', () => {
     expect(change).toEqual({ path: 'src/a.ts', added: 2, removed: 0, hunks: [{ before: '', after: 'one\ntwo' }], hiddenLines: 0 })
   })
 
-  it('cuts a long hunk at sixty lines and counts the lines it hides', () => {
+  it('preserves a long hunk whole with zero hidden lines', () => {
     const change = changeOf(diffSource({ result: { card: 'diff', diffs: [diff(lines('o', 70), lines('n', 70))] } }), fileTool('edit'))
-    expect(change).toMatchObject({ added: 70, removed: 70, hiddenLines: 20 })
-    expect((change!['hunks'] as { before: string, after: string }[])[0]!.before.split('\n')).toHaveLength(60)
+    expect(change).toMatchObject({ added: 70, removed: 70, hiddenLines: 0 })
+    expect((change!['hunks'] as { before: string, after: string }[])[0]!.before.split('\n')).toHaveLength(70)
   })
 
   it('draws no change for a call that still runs, one that failed, or a view without diffs', () => {
@@ -718,25 +723,39 @@ describe('how an edit or a write maps its change', () => {
     expect(changeOf(diffSource({ result: { card: 'generic', title: 'Wrote' } }), fileTool('write'))).toBeUndefined()
   })
 
-  it('maps a created file to its size and head, trimming the closing newline off the line count', () => {
+  it('maps a created file to its size and lines, trimming the closing newline off the line count', () => {
     const created = fileTool('write', { result: { content: [], text: 'done', isError: false, endedAt: 200, meta: { operation: 'create' } } })
     const change = changeOf(diffSource({ call: { card: 'diff', title: 'Write', diffs: [diff(null, 'l1\nl2\n')] }, result: { card: 'diff', diffs: [diff(null, 'l1\nl2\n')] } }), created)
     expect(change).toEqual({ path: 'src/a.ts', added: 2, removed: 0, hunks: [], hiddenLines: 0, write: { bytes: 6, lines: 2, head: ['l1', 'l2'], created: true } })
   })
 
-  it('keeps the head of a long created file to forty lines', () => {
+  it('preserves all lines of a long created file without capping at forty lines', () => {
     const change = changeOf(diffSource({ result: { card: 'diff', diffs: [diff(null, lines('row ', 55))] } }), fileTool('write'))
     expect(change).toMatchObject({ added: 55, write: { lines: 55 } })
-    expect((change!['write'] as { head: string[] }).head).toHaveLength(WRITE_HEAD_LINES)
+    expect((change!['write'] as { head: string[] }).head).toHaveLength(55)
   })
 
-  it('counts an overwrite as the diff it made, and reads the content from the result when the call shows none', () => {
-    const update = fileTool('write', { result: { content: [], text: 'done', isError: false, endedAt: 200, meta: { operation: 'update' } } })
-    const change = changeOf(diffSource({ call: { card: 'diff', title: 'Write', diffs: [] }, result: { card: 'diff', diffs: [diff(null, 'fresh')] } }), update)
-    // `update` is never a creation, even over an empty old text; the call gave no content, so the write is empty.
-    expect(change).toEqual({ path: 'src/a.ts', added: 1, removed: 0, hunks: [], hiddenLines: 0, write: { bytes: 0, lines: 0, head: [], created: false } })
+  it('retains diff hunks on a write overwrite and reads full content from arguments before diff fallback', () => {
+    const update = fileTool('write', {
+      arguments: JSON.stringify({ file_path: 'src/a.ts', content: 'line 1\nfresh\nline 3\n' }),
+      result: { content: [], text: 'done', isError: false, endedAt: 200, meta: { operation: 'update' } },
+    })
+    const change = changeOf(diffSource({ call: { card: 'diff', title: 'Write', diffs: [] }, result: { card: 'diff', diffs: [diff('old', 'fresh')] } }), update)
+    expect(change).toEqual({
+      path: 'src/a.ts',
+      added: 1,
+      removed: 1,
+      hunks: [{ before: 'old', after: 'fresh' }],
+      hiddenLines: 0,
+      write: { bytes: 20, lines: 3, head: ['line 1', 'fresh', 'line 3'], created: false },
+    })
     const overwrite = changeOf(diffSource({ result: { card: 'diff', diffs: [diff('old line', 'new line')] } }), fileTool('write'))
-    expect(overwrite).toMatchObject({ added: 1, removed: 1, write: { bytes: 8, lines: 1, head: ['new line'] } })
+    expect(overwrite).toMatchObject({
+      added: 1,
+      removed: 1,
+      hunks: [{ before: 'old line', after: 'new line' }],
+      write: { bytes: 8, lines: 1, head: ['new line'], created: false },
+    })
   })
 
   it('trims shared context by line and leaves an unfinished change alone at its tail', () => {
@@ -877,5 +896,202 @@ describe('group render revisions and absent turns', () => {
     ]), readSource())
     expect(mapped.entries[0]).toMatchObject({ kind: 'transcript-assistant', messageId: 'msg-1' })
     expect(mapped.entries[1]).not.toHaveProperty('messageId')
+  })
+})
+
+describe('file & search full retention, str_replace_editor, and read metadata', () => {
+  const emptyTools: ToolPresentationSource = { get: () => undefined } as Pick<ToolRuntime, 'get'>
+
+  it('retains lang, pure offset, truncatedByBytes, uncapped read lines, full errors, and rich image metadata', () => {
+    const readPresenter: ToolPresentationSource = {
+      get: (name: string) => name !== 'read' && name !== 'read_image' ? undefined : ({
+        presentCall: (args: Record<string, unknown>) => ({ card: 'generic', kind: 'read', title: 'Read', locations: [{ path: String(args['file_path'] ?? '') }] }),
+        presentResult: (_args: unknown, outcome: { meta?: Record<string, unknown> }) => outcome.meta === undefined ? undefined : ({ card: 'read', ...outcome.meta }),
+      }) as never,
+    } as Pick<ToolRuntime, 'get'>
+    const manyLines = Array.from({ length: 65 }, (_, index) => ({ number: 101 + index, text: `line ${String(101 + index)}` }))
+    const longError = 'Error: failed to read file\ndetail line 1\ndetail line 2\n' + 'x'.repeat(160)
+    const model = conversationTranscriptModel(projection([
+      transcriptTool({
+        id: 'r-offset', callId: 'c1', seq: 1, updatedSeq: 1, name: 'read',
+        arguments: JSON.stringify({ file_path: 'src/big.ts', offset: 101 }),
+        result: {
+          content: [{ type: 'text', text: '(Output capped. Showing lines 101-165.)' }],
+          text: '(Output capped. Showing lines 101-165.)',
+          isError: false,
+          endedAt: 50,
+          meta: { path: 'src/big.ts', offset: 101, lines: manyLines, totalLines: 500, lang: 'ts' },
+        },
+      }),
+      transcriptTool({
+        id: 'r-limit-cap', callId: 'c2', seq: 2, updatedSeq: 2, name: 'read',
+        arguments: JSON.stringify({ file_path: 'src/cap.py', offset: 1, limit: 100 }),
+        result: {
+          content: [{ type: 'text', text: 'ok' }], text: 'ok', isError: false, endedAt: 60,
+          meta: { path: 'src/cap.py', offset: 1, lines: [{ number: 1, text: 'a' }], totalLines: 200, lang: 'py' },
+        },
+      }),
+      transcriptTool({
+        id: 'r-err', callId: 'c3', seq: 3, updatedSeq: 3, name: 'read',
+        arguments: JSON.stringify({ file_path: 'src/missing.ts' }),
+        result: { content: [{ type: 'text', text: longError }], text: longError, isError: true, endedAt: 70 },
+      }),
+      transcriptTool({
+        id: 'r-img', callId: 'c4', seq: 4, updatedSeq: 4, name: 'read_image',
+        arguments: JSON.stringify({ file_path: 'shot.png' }),
+        result: {
+          content: [{
+            type: 'image',
+            attachment: { attachmentId: 'att-img', mediaType: 'image/png', width: 800, height: 600, bytes: 4096, name: 'shot.png', originalDimensions: { width: 1600, height: 1200 } },
+          }],
+          text: '[image]', isError: false, endedAt: 80,
+          meta: { path: 'shot.png', offset: 1, lines: [], totalLines: 0 },
+        },
+      }),
+    ]), readPresenter)
+    const reads = (model.entries[0] as unknown as { reads: Array<Record<string, unknown>> }).reads
+    expect(reads[0]).toMatchObject({
+      path: 'src/big.ts', requestedRange: { first: 101 }, lang: 'ts', truncatedByBytes: true,
+      previewLines: { length: 65 },
+    })
+    expect(reads[1]).toMatchObject({ lang: 'py', truncatedByBytes: true, requestedRange: { first: 1, last: 100 } })
+    expect(reads[2]).toMatchObject({ state: 'error', error: longError.trim() })
+    expect(reads[3]).toMatchObject({
+      image: { attachmentId: 'att-img', mediaType: 'image/png', width: 800, height: 600, bytes: 4096, name: 'shot.png', originalDimensions: { width: 1600, height: 1200 } },
+    })
+  })
+
+  it('retains uncapped glob paths (>40) and full multi-line search errors', () => {
+    const paths60 = Array.from({ length: 60 }, (_, index) => `src/file-${String(index)}.ts`)
+    const searchPresenter: ToolPresentationSource = {
+      get: (name: string) => name !== 'glob' && name !== 'grep' ? undefined : ({
+        presentCall: () => ({ card: 'generic', kind: 'search', title: name }),
+        presentResult: (_args: unknown, outcome: { meta?: Record<string, unknown> }) => outcome.meta === undefined ? undefined : ({ card: 'search', ...outcome.meta }),
+      }) as never,
+    } as Pick<ToolRuntime, 'get'>
+    const longSearchErr = 'regex error: unmatched parenthesis\n  at offset 4\n' + 'y'.repeat(140)
+    const model = conversationTranscriptModel(projection([
+      transcriptTool({
+        id: 'g1', callId: 'cg1', seq: 1, updatedSeq: 1, name: 'glob', arguments: '{"pattern":"**/*.ts"}',
+        result: { content: [], text: '', isError: false, endedAt: 10, meta: { shape: 'paths', paths: paths60, truncated: false, total: 60 } },
+      }),
+      transcriptTool({
+        id: 'g2', callId: 'cg2', seq: 2, updatedSeq: 2, name: 'grep', arguments: '{"pattern":"("}',
+        result: { content: [{ type: 'text', text: longSearchErr }], text: longSearchErr, isError: true, endedAt: 20 },
+      }),
+    ]), searchPresenter)
+    const searches = (model.entries[0] as unknown as { searches: Array<Record<string, unknown>> }).searches
+    expect(searches[0]!['paths']).toHaveLength(60)
+    expect(searches[1]!['error']).toBe(longSearchErr.trim())
+  })
+
+  it('routes str_replace_editor view (file and directory), create, str_replace, insert, and edit replace_all', () => {
+    const fileViewText = "Here's the content of src/a.ts with line numbers (which has a total of 20 lines) with view_range=[10, 12]:\n    10  const a = 1\n    11  const b = 2\n    12  const c = 3\n"
+    const dirViewText = "Here're the files and directories up to 2 levels deep in src, excluding hidden items:\nd\tsrc\nf\tsrc/a.ts\n"
+    const emptyDirText = "Here're the files and directories up to 2 levels deep in empty:\n\n"
+    const model = conversationTranscriptModel(projection([
+      transcriptTool({
+        id: 'e-vf', callId: 'cv1', seq: 1, updatedSeq: 1, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'view', path: 'src/a.ts', view_range: [10, 12] }),
+        result: { content: [{ type: 'text', text: fileViewText }], text: fileViewText, isError: false, endedAt: 10 },
+      }),
+      transcriptTool({
+        id: 'e-vo', callId: 'cv2', seq: 2, updatedSeq: 2, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'view', path: 'src/a.ts', view_range: [10, -1] }),
+        result: { content: [{ type: 'text', text: 'raw fallback text' }], text: 'raw fallback text', isError: false, endedAt: 15 },
+      }),
+      transcriptTool({
+        id: 'e-vd', callId: 'cv3', seq: 3, updatedSeq: 3, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'view', path: 'src' }),
+        result: { content: [{ type: 'text', text: dirViewText }], text: dirViewText, isError: false, endedAt: 20 },
+      }),
+      transcriptTool({
+        id: 'e-ve', callId: 'cv4', seq: 4, updatedSeq: 4, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'view', path: 'empty' }),
+        result: { content: [{ type: 'text', text: emptyDirText }], text: emptyDirText, isError: false, endedAt: 22 },
+      }),
+      transcriptTool({
+        id: 'e-vw', callId: 'cv5', seq: 5, updatedSeq: 5, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'view', path: 'blank' }),
+        result: { content: [{ type: 'text', text: '   ' }], text: '   ', isError: false, endedAt: 24 },
+      }),
+      transcriptTool({
+        id: 'e-cr', callId: 'cc1', seq: 6, updatedSeq: 6, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'create', path: 'src/new.ts', file_text: 'export const x = 1\n' }),
+        result: { content: [{ type: 'text', text: 'created' }], text: 'created', isError: false, endedAt: 30 },
+      }),
+      transcriptTool({
+        id: 'e-sr', callId: 'cs1', seq: 7, updatedSeq: 7, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'str_replace', path: 'src/a.ts', old_str: 'const a = 1', new_str: 'const a = 2' }),
+        result: { content: [{ type: 'text', text: 'edited' }], text: 'edited', isError: false, endedAt: 40 },
+      }),
+      transcriptTool({
+        id: 'e-sr-del', callId: 'cs2', seq: 8, updatedSeq: 8, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'str_replace', path: 'src/a.ts', old_str: 'drop' }),
+        result: { content: [{ type: 'text', text: 'edited' }], text: 'edited', isError: false, endedAt: 42 },
+      }),
+      transcriptTool({
+        id: 'e-ins', callId: 'ci1', seq: 9, updatedSeq: 9, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'insert', path: 'src/a.ts', insert_line: 5, new_str: 'added1\nadded2' }),
+        result: { content: [{ type: 'text', text: 'inserted' }], text: 'inserted', isError: false, endedAt: 50 },
+      }),
+      transcriptTool({
+        id: 'e-ins-bad', callId: 'ci2', seq: 10, updatedSeq: 10, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'insert', path: 'src/a.ts' }),
+        result: { content: [{ type: 'text', text: 'inserted' }], text: 'inserted', isError: false, endedAt: 52 },
+      }),
+      transcriptTool({
+        id: 'e-bad-cmd', callId: 'cb1', seq: 11, updatedSeq: 11, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'unknown' }),
+        result: { content: [{ type: 'text', text: 'ok' }], text: 'ok', isError: false, endedAt: 54 },
+      }),
+      transcriptTool({
+        id: 'e-bad-cmd-path', callId: 'cb2', seq: 12, updatedSeq: 12, name: 'str_replace_editor',
+        arguments: JSON.stringify({ command: 'unknown', path: 'src/a.ts' }),
+        result: { content: [{ type: 'text', text: 'ok' }], text: 'ok', isError: false, endedAt: 55 },
+      }),
+    ]), emptyTools)
+    const readGroup = model.entries[0] as unknown as { kind: string, reads: Array<Record<string, unknown>> }
+    expect(readGroup.kind).toBe('transcript-read-group')
+    expect(readGroup.reads[0]).toMatchObject({
+      activity: 'read',
+      path: 'src/a.ts', requestedRange: { first: 10, last: 12 }, range: { first: 10, last: 12 }, totalLines: 20,
+      previewLines: [{ number: 10, text: 'const a = 1' }, { number: 11, text: 'const b = 2' }, { number: 12, text: 'const c = 3' }],
+    })
+    expect(readGroup.reads[1]).toMatchObject({ requestedRange: { first: 10 }, rawText: 'raw fallback text' })
+    expect(readGroup.reads[2]).toMatchObject({ path: 'src', rawText: 'd\tsrc\nf\tsrc/a.ts' })
+    expect(readGroup.reads[3]).not.toHaveProperty('rawText')
+    expect(readGroup.reads[4]).not.toHaveProperty('rawText')
+    expect(model.entries[1]).toMatchObject({
+      kind: 'transcript-tool', family: 'edit', activity: 'write',
+      change: { path: 'src/new.ts', added: 1, removed: 0, hunks: [], write: { created: true, lines: 1, head: ['export const x = 1'] } },
+    })
+    expect(model.entries[2]).toMatchObject({
+      kind: 'transcript-tool', family: 'edit', activity: 'edit',
+      change: { path: 'src/a.ts', added: 1, removed: 1, hunks: [{ before: 'const a = 1', after: 'const a = 2' }] },
+    })
+    expect(model.entries[3]).toMatchObject({
+      change: { path: 'src/a.ts', added: 0, removed: 1, hunks: [{ before: 'drop', after: '' }] },
+    })
+    expect(model.entries[4]).toMatchObject({
+      kind: 'transcript-tool', family: 'edit', activity: 'edit',
+      change: { path: 'src/a.ts', added: 2, removed: 0, hunks: [{ before: '', after: 'added1\nadded2', header: 'after line 5' }] },
+    })
+    expect(model.entries[5]).not.toHaveProperty('change')
+    expect(model.entries[6]).not.toHaveProperty('change')
+    expect(model.entries[7]).not.toHaveProperty('change')
+    // `edit` with `replace_all: true` records `replaceAll: true`.
+    const editReplaceAll = conversationTranscriptModel(projection([
+      fileTool('edit', { arguments: JSON.stringify({ file_path: 'src/a.ts', old_string: 'x', new_string: 'y', replace_all: true }) }),
+    ]), diffSource({ result: { card: 'diff', diffs: [{ path: 'src/a.ts', oldText: 'x', newText: 'y' }] } }))
+    expect(editReplaceAll.entries[0]).toMatchObject({ change: { replaceAll: true } })
+    // Generic edit presenter classifies into the edit family too.
+    const genericEditSource: ToolPresentationSource = {
+      get: () => ({ presentCall: () => ({ card: 'generic', kind: 'edit', title: 'insert', locations: [{ path: 'a.ts', line: 2 }] }) }) as never,
+    } as Pick<ToolRuntime, 'get'>
+    const genericEdit = conversationTranscriptModel(projection([
+      transcriptTool({ id: 'ge', callId: 'cge', seq: 1, updatedSeq: 1, name: 'custom_edit', arguments: '{}' }),
+    ]), genericEditSource)
+    expect(genericEdit.entries[0]).toMatchObject({ family: 'edit', activity: 'edit' })
   })
 })

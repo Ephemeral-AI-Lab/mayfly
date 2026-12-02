@@ -112,6 +112,7 @@ vi.mock('../../src/transcript/remote-model.ts', () => ({
   RemoteConversationModelSource: class {
     readonly attach = vi.fn()
     readonly snapshot = vi.fn()
+    readonly liveActivity = vi.fn()
     readonly presentation = vi.fn(() => ({}))
     readonly sessionFacts = vi.fn(() => ({ values: {} }))
     readonly dispose = vi.fn()
@@ -138,6 +139,8 @@ vi.mock('../../src/app/side-views.ts', () => ({
     readonly close = vi.fn()
     readonly dispose = vi.fn()
     readonly presentation = vi.fn()
+    readonly snapshot = vi.fn()
+    readonly liveActivity = vi.fn()
     readonly selected = vi.fn()
     readonly current = vi.fn()
     readonly references = vi.fn(() => [])

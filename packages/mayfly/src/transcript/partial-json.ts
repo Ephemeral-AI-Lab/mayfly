@@ -63,14 +63,46 @@ function skipValue(text: string, from: number): number {
   return text.length
 }
 
+/** Read a top-level JSON array of strings, tolerating truncation mid-array or mid-string. */
+function scanStringArray(text: string, from: number): { readonly items: readonly string[], readonly end: number, readonly closed: boolean, readonly isStringArray: boolean } {
+  const items: string[] = []
+  let index = from + 1
+  while (index < text.length) {
+    while (index < text.length && /\s/u.test(text[index]!)) index += 1
+    if (index >= text.length) return { items, end: text.length, closed: false, isStringArray: true }
+    if (text[index] === ']') return { items, end: index + 1, closed: true, isStringArray: true }
+    if (text[index] !== '"') return { items: [], end: skipValue(text, from), closed: true, isStringArray: false }
+    const element = scanString(text, index)
+    items.push(element.value)
+    if (!element.closed) return { items, end: text.length, closed: false, isStringArray: true }
+    index = element.end
+    while (index < text.length && /\s/u.test(text[index]!)) index += 1
+    if (index >= text.length) return { items, end: text.length, closed: false, isStringArray: true }
+    if (text[index] === ',') {
+      index += 1
+      continue
+    }
+    if (text[index] === ']') return { items, end: index + 1, closed: true, isStringArray: true }
+    return { items: [], end: skipValue(text, from), closed: true, isStringArray: false }
+  }
+  return { items, end: text.length, closed: false, isStringArray: true }
+}
+
 /**
- * The string fields of a possibly truncated JSON object, in the order they were written. A string cut by the end of
- * the text is returned as far as it goes; a field that is not a string is skipped.
+ * The string fields (and top-level string arrays) of a possibly truncated JSON object, in the order they were written.
+ * A string or string-array element cut by the end of the text is returned as far as it goes; other non-string values
+ * are skipped.
  * @param text - the arguments received so far.
- * @returns each string field's decoded text, and the key of the one still being written, if any.
+ * @returns each string field's decoded text, any top-level string arrays, and the key still being written, if any.
  */
-export function partialStrings(text: string): { readonly fields: Readonly<Record<string, string>>, readonly open?: string } {
+export function partialStrings(text: string): {
+  readonly fields: Readonly<Record<string, string>>
+  readonly arrays?: Readonly<Record<string, readonly string[]>>
+  readonly open?: string
+} {
   const fields: Record<string, string> = {}
+  const arrays: Record<string, readonly string[]> = {}
+  let hasArrays = false
   let index = text.indexOf('{')
   if (index === -1) return { fields }
   index += 1
@@ -88,11 +120,19 @@ export function partialStrings(text: string): { readonly fields: Readonly<Record
     if (text[index] === '"') {
       const value = scanString(text, index)
       fields[key.value] = value.value
-      if (!value.closed) return { fields, open: key.value }
+      if (!value.closed) return { fields, ...(hasArrays ? { arrays } : {}), open: key.value }
       index = value.end
+    } else if (text[index] === '[') {
+      const scanned = scanStringArray(text, index)
+      if (scanned.isStringArray) {
+        arrays[key.value] = scanned.items
+        hasArrays = true
+        if (!scanned.closed) return { fields, arrays, open: key.value }
+      }
+      index = scanned.end
     } else {
       index = skipValue(text, index)
     }
   }
-  return { fields }
+  return hasArrays ? { fields, arrays } : { fields }
 }

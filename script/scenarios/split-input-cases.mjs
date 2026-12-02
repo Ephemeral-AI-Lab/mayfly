@@ -75,8 +75,9 @@ export const SPLIT_LOCAL_SHELL_STEPS = Object.freeze([
  */
 export const SPLIT_TEXT_KEY_STEPS = Object.freeze([
   { step: 'until', text: 'Ask anything' },
-  ...send('native:question:wizard'), { step: 'until', text: 'Choose a delivery route' }, { step: 'wait', ms: 350 },
-  key('right'), { step: 'until', text: 'Choose the scopes' }, key('left'), { step: 'until', text: 'Choose a delivery route' },
+  // Wait for an option inside the wizard rather than the question title already shown on the tool card.
+  ...send('native:question:wizard'), { step: 'until', text: 'First route' }, { step: 'wait', ms: 350 },
+  key('right'), { step: 'until', text: 'Choose the scopes' }, key('left'), { step: 'until', text: 'First route' },
   key('end'), { step: 'type', text: 'xyzzy' }, { step: 'until', text: 'xyzzy' },
   key('\u001b[127;1:1u'), { step: 'until-gone', text: 'xyzzy' }, { step: 'until', text: 'xyzz' },
   key('\u001b[127u'), { step: 'until-gone', text: 'xyzz' }, { step: 'until', text: 'xyz' },

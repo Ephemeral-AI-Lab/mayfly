@@ -67,7 +67,7 @@ const OVERRIDES: Readonly<Record<ProcessActivity, Partial<ToolKind>>> = {
   webSearch: { headed: true, title: 'WebSearch', unit: ['{count} search', '{count} searches'], running: 'Searching the web', preparing: 'Preparing to search the web' },
   webFetch: { headed: true, title: 'WebFetch', unit: ['{count} page', '{count} pages'], running: 'Visiting web pages', preparing: 'Preparing to visit web pages' },
   skill: { headed: true, title: 'Skill', unit: ['{count} skill', '{count} skills'], running: 'Loading skills', preparing: 'Loading skills' },
-  subagents: { owner: 'agents', placement: 'line', title: 'Subagent', unit: ['{count} subagent', '{count} subagents'], running: 'Coordinating subagents', preparing: 'Preparing to coordinate subagents' },
+  subagents: { headed: true, owner: 'agents', placement: 'line', title: 'Subagent', unit: ['{count} subagent', '{count} subagents'], running: 'Coordinating subagents', preparing: 'Preparing to coordinate subagents' },
   swarm: { owner: 'agents', placement: 'line', mergeable: false, title: 'Swarm', unit: ['{count} swarm action', '{count} swarm actions'], running: 'Coordinating swarm', preparing: 'Preparing swarm action' },
   swarmBoard: { owner: 'swarm', placement: 'line', mergeable: false, title: 'Board', unit: ['{count} board post', '{count} board posts'], running: 'Posting to board', preparing: 'Preparing board post' },
   swarmRead: { owner: 'swarm', placement: 'quiet', mergeable: true, title: 'Board read', unit: ['{count} board read', '{count} board reads'], running: 'Reading board', preparing: 'Preparing to read board' },

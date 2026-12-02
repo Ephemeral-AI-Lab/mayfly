@@ -29,7 +29,7 @@ import { createRemoteSettingsEditor } from './features/settings-editor.ts'
 import { RemoteBannerComponent } from './banner.ts'
 import { mountRemoteConfigurationComposition, type RemoteConfigurationCompositionHandle } from './configuration-composition.ts'
 import { mayflyVersion } from './features/version.ts'
-import { preparingAnnouncer } from './status/activity.ts'
+import { liveActivityAnnouncer } from './status/activity.ts'
 import { mountEditorComposition, type EditorCompositionHandle } from './editor-composition.ts'
 import { mountRemoteCompletionDrawer } from './completion-drawer.ts'
 import { mountRemoteEditor, type RemoteEditorHandle } from './editor.ts'
@@ -154,10 +154,19 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     // Presentation requests require an attached native Session; the App is
     // constructed before any source can receive that Session binding.
     toolPresentations = new RemoteToolPresentationCache(ref => resolveMayflyToolPresentation(() => app!.registry.list(), ref))
-    const announcePreparing = preparingAnnouncer(calls => ctx.emit('mayfly/preparing-calls', calls))
-    conversation = new RemoteConversationModelSource(toolPresentations, (model) => {
+    const activityListeners = new Set<() => void>()
+    const announceActivity = liveActivityAnnouncer(() => {
+      if (lifetime.signal.aborted) return
+      for (const listener of [...activityListeners]) listener()
+    })
+    const displayedModel = () => sideViews?.snapshot() ?? conversation!.snapshot()
+    const displayedLiveActivity = () => sideViews?.liveActivity() ?? conversation!.liveActivity()
+    const checkLiveActivity = (): void => {
+      announceActivity(displayedLiveActivity(), displayedModel(), displayedFacts().cwd)
+    }
+    conversation = new RemoteConversationModelSource(toolPresentations, () => {
       transcript?.refresh()
-      announcePreparing(model)
+      checkLiveActivity()
     }, {
       defaultCwd: options.cwd ?? process.cwd(),
       onPresentation: () => {
@@ -374,7 +383,8 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     sideViews = new RemoteSideViews(transcript, toolPresentations, screen, {
       client: ref => app?.registry.get(ref.host),
       modelCatalog: host => conversation!.getModelCatalog(host),
-      changed: () => { status?.refresh(); editor?.refresh() },
+      changed: () => { status?.refresh(); editor?.refresh(); checkLiveActivity() },
+      onModel: checkLiveActivity,
       evicted: ref => { operations?.closeChild(ref) },
       retainOnly: refs => { operations?.retainOnly(refs) },
       primaryVisible: visible => { conversation!.setVisible(visible) },
@@ -487,6 +497,15 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
           const offApp = app!.subscribeTopology(listener)
           const offSide = sideViews!.subscribe(listener)
           return () => { offApp(); offSide() }
+        },
+      },
+      activity: {
+        model: displayedModel,
+        liveActivity: displayedLiveActivity,
+        cwd: () => displayedFacts().cwd,
+        subscribe: listener => {
+          activityListeners.add(listener)
+          return () => { activityListeners.delete(listener) }
         },
       },
     })

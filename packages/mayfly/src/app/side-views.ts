@@ -7,6 +7,8 @@ import { TranscriptController } from '../transcript/transcript-model.ts'
 import type { HostClient, HostKey, SessionRef } from '../client/types.ts'
 import type { RemotePresentedViewFacts } from './operations/support.ts'
 import { RemoteConversationModelSource, type RemotePresentationFacts, type RemotePresentationSelection } from '../transcript/remote-model.ts'
+import type { RemoteLiveActivity } from '../conversation/live.ts'
+import type { TranscriptModel } from '../frontend/models.ts'
 
 /** The transcript's main selection is independent of every side binding. */
 const REMOTE_SIDE_VIEW_KEY = 'remote-side'
@@ -36,6 +38,7 @@ export interface RemoteSideViewOptions {
   readonly client?: (ref: SessionRef) => HostClient | undefined
   readonly modelCatalog?: (host: HostKey) => ModelCatalog | undefined
   readonly changed?: () => void
+  readonly onModel?: () => void
   readonly evicted?: (ref: SessionRef) => void
   readonly retainOnly?: (refs: readonly SessionRef[]) => void
   readonly reopen?: (ref: SessionRef, facts: RemotePresentedViewFacts) => void
@@ -71,6 +74,12 @@ export class RemoteSideViews {
 
   /** Displayed side facts; the primary keeps its own source. */
   presentation(): RemotePresentationFacts | undefined { return this.views.get(this.displayed)?.source?.presentation() }
+
+  /** Displayed side transcript model; the primary keeps its own source. */
+  snapshot(): TranscriptModel | undefined { return this.views.get(this.displayed)?.source?.snapshot() }
+
+  /** Displayed side live-activity snapshot; the primary keeps its own source. */
+  liveActivity(): RemoteLiveActivity | undefined { return this.views.get(this.displayed)?.source?.liveActivity() }
 
   /** Displayed native projections, used by the same status and queue consumers. */
   sessionFacts(): ReturnType<RemoteConversationModelSource['sessionFacts']> | undefined { return this.views.get(this.displayed)?.source?.sessionFacts() }
@@ -111,7 +120,10 @@ export class RemoteSideViews {
     const key = keyOf(selection.ref)
     this.drop(key)
     const source = new RemoteConversationModelSource(this.tools, () => {
-      if (this.displayed === key) this.transcript.refresh()
+      if (this.displayed === key) {
+        this.transcript.refresh()
+        this.options.onModel?.()
+      }
     }, {
       ...this.options.modelCatalog === undefined ? {} : { modelCatalog: this.options.modelCatalog },
       onPresentation: () => { if (this.displayed === key) this.repaint() },

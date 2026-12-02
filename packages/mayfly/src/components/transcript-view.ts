@@ -12,7 +12,7 @@
 
 import { freezeWire, ui, type MayflyInlineSpan, type MayflyListHighlight, type MayflyListItem, type MayflyListNode, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { CompactionRow, type CompactionFacts } from './compaction-row.ts'
-import { ToolBody, ToolGroupHead, ToolGroupItem, ToolLine, ToolMore, ToolPatchFileRow, type ToolBlockFacts, type ToolDiffHunk, type ToolGroupFacts } from './tool-line.ts'
+import { ToolBody, ToolGroupHead, ToolGroupItem, ToolGroupMore, ToolLine, ToolMore, ToolPatchFileRow, type ToolBlockFacts, type ToolCommandFacts, type ToolDiffHunk, type ToolFieldRow, type ToolGroupFacts, type ToolOutputFacts, type ToolSectionBlock } from './tool-line.ts'
 
 /** A prompt shows at most this many lines; opening it (or a search hit inside it) shows the rest. */
 export const PROMPT_MAX_LINES = 4
@@ -145,11 +145,107 @@ function promptItem(id: string, text: string, open: boolean, suffix?: string): M
  */
 function asBlock(items: readonly [MayflyListItem, ...MayflyListItem[]]): readonly MayflyListItem[] {
   const [head, ...rest] = items
-  return [head, ...rest.map((item): MayflyListItem => ({ ...item, under: head.id, disabled: true }))]
+  return [head, ...rest.map((item): MayflyListItem => item.under === head.id && item.disabled === true ? item : { ...item, under: head.id, disabled: true })]
 }
 
 function rowItems(row: StreamRow): readonly MayflyListItem[] {
   return row.kind === 'tools' ? runItems(row) : asBlock(rowParts(row))
+}
+
+/** Frozen command items kept by command facts identity, so a 1 Hz tick on a running command never re-admits its code block. */
+const commandCache = new WeakMap<ToolCommandFacts, { readonly key: string, readonly items: readonly MayflyListItem[] }>()
+
+/** A Bash command block under a tool line or group item, syntax-highlighted and wrapping behind `$ `. */
+function commandItems(id: string, command: ToolCommandFacts, lead: readonly MayflyInlineSpan[], moreLead: readonly MayflyInlineSpan[], more: Partial<MayflyListItem> = {}): readonly MayflyListItem[] {
+  const key = `${id}\0${lead.map(part => part.text).join('')}\0${more.under ?? ''}`
+  const cached = commandCache.get(command)
+  if (cached !== undefined && cached.key === key) return cached.items
+  const items = freezeWire([
+    {
+      id: `${id}.command`,
+      label: '',
+      body: ui.code(command.text, { language: 'bash', label: false }),
+      bodyAlways: true,
+      bodyLead: lead,
+      ...more,
+    },
+    ...(command.more === undefined ? [] : [{ ...line(`${id}.command.more`, [...moreLead, span(command.more, 'muted')]), ...more } satisfies MayflyListItem]),
+  ])
+  commandCache.set(command, { key, items })
+  return items
+}
+
+/** Virtualized wrapping plain output under a tool line or group item behind `⎿ ` (or plain indentation). */
+function outputItems(id: string, output: ToolOutputFacts, lead: readonly MayflyInlineSpan[], contLead: readonly MayflyInlineSpan[], more: Partial<MayflyListItem> = {}): readonly MayflyListItem[] {
+  const firstLead = output.lead === 'indent' ? contLead : lead
+  return [
+    ...(output.moreBefore === undefined ? [] : [{ ...line(`${id}.output.before`, [...firstLead, span(output.moreBefore, 'muted')]), ...more } satisfies MayflyListItem]),
+    {
+      id: `${id}.output`,
+      label: '',
+      body: ui.text(output.text, output.tone === undefined ? {} : { tone: output.tone }),
+      bodyAlways: true,
+      bodyLead: output.moreBefore === undefined ? firstLead : contLead,
+      ...more,
+    },
+  ]
+}
+
+/** Aligned CJK-safe field rows drawn via `ui.fields` under a tool line or group item. */
+function fieldsItem(id: string, fields: readonly ToolFieldRow[], lead: readonly MayflyInlineSpan[], more: Partial<MayflyListItem> = {}): MayflyListItem {
+  return {
+    id,
+    label: '',
+    body: ui.fields(fields.map(field => ({
+      label: field.label,
+      value: [span(field.value, field.tone)],
+    }))),
+    bodyAlways: true,
+    bodyLead: lead,
+    ...more,
+  }
+}
+
+/** Ordered rich sections under a tool line or group item (code + output, args + result, wrapped notices). */
+function sectionBlockItems(
+  id: string,
+  blocks: readonly ToolSectionBlock[],
+  lead: readonly MayflyInlineSpan[],
+  contLead: readonly MayflyInlineSpan[],
+  more: Partial<MayflyListItem> = {},
+): readonly MayflyListItem[] {
+  return blocks.flatMap((block, index): MayflyListItem[] => {
+    const prefix = `${id}.sec.${String(index)}`
+    const parts: MayflyListItem[] = []
+    if (block.label !== undefined) {
+      parts.push({ ...line(`${prefix}.label`, [...contLead, span(block.label, 'muted')]), ...more })
+    }
+    if (block.fields !== undefined && block.fields.length > 0) {
+      parts.push(fieldsItem(`${prefix}.fields`, block.fields, contLead, more))
+    }
+    if (block.code !== undefined) {
+      parts.push({
+        id: `${prefix}.code`,
+        label: '',
+        body: ui.code(block.code.text, {
+          numbered: block.code.numbered !== false,
+          label: false,
+          ...(block.code.language === undefined ? {} : { language: block.code.language }),
+          ...(block.code.start === undefined ? {} : { start: block.code.start }),
+        }),
+        bodyAlways: true,
+        bodyLead: contLead,
+        ...more,
+      })
+    }
+    if (block.output !== undefined) {
+      parts.push(...outputItems(prefix, block.output, lead, contLead, more))
+    }
+    if (block.more !== undefined) {
+      parts.push({ ...line(`${prefix}.more`, [...contLead, span(block.more, 'muted')]), ...more })
+    }
+    return parts
+  })
 }
 
 /**
@@ -162,7 +258,7 @@ function runItems(row: Extract<StreamRow, { readonly kind: 'tools' }>): readonly
     ? { id: row.id, label: row.name, body: ui.richText(ToolGroupHead(row), { overflow: 'truncate' }), bodyAlways: true, bodyLead: [span('')] }
     : line(row.id, ToolGroupHead(row))
   const items = row.items.flatMap((item, index): MayflyListItem[] => {
-    const id = `${row.id}.item.${String(index)}`
+    const id = `${row.id}.item.${String(item.index ?? index)}`
     const last = index === row.items.length - 1
     const spans = ToolGroupItem(item, last)
     // A call in flight leads with a breathing dot, a motion span that only a row body may paint.
@@ -170,38 +266,91 @@ function runItems(row: Extract<StreamRow, { readonly kind: 'tools' }>): readonly
       ? { id, label: item.label, body: ui.richText(spans, { overflow: 'truncate' }), bodyAlways: true, bodyLead: [span('')], under: row.id }
       : { ...line(id, spans), under: row.id }
     const guide = span(last ? '      ' : '  │   ', 'muted')
+    const blankGuide = span('      ')
+    const branch = span(guide.text.slice(0, 4), 'muted')
+    const sub: Partial<MayflyListItem> = { under: id, disabled: true }
     const body = (item.body ?? []).map((part, at): MayflyListItem => ({
-      ...line(`${id}.body.${String(at)}`, [guide, ...ToolBody(part).slice(1)]), under: id, disabled: true,
+      ...line(`${id}.body.${String(at)}`, [guide, ...ToolBody(part).slice(1)]), ...sub,
     }))
-    const more = item.more === undefined ? [] : [{ ...line(`${id}.more`, [guide, span(item.more, 'muted')]), under: id, disabled: true } satisfies MayflyListItem]
-    return [call, ...body, ...more]
+    const command = item.command === undefined ? [] : commandItems(id, item.command, [branch, span('$ ', 'muted')], [blankGuide], sub)
+    const output = item.output === undefined ? [] : outputItems(
+      id,
+      item.output,
+      [branch, span('⎿ ', 'muted')],
+      [blankGuide],
+      sub,
+    )
+    const fields = item.fields === undefined || item.fields.length === 0 ? [] : [fieldsItem(`${id}.fields`, item.fields, [blankGuide], sub)]
+    const moreBefore = item.moreBefore === undefined ? [] : [{ ...line(`${id}.before`, [blankGuide, span(item.moreBefore, 'muted')]), ...sub } satisfies MayflyListItem]
+    const code = item.code === undefined ? [] : [{
+      id: `${id}.code`,
+      label: '',
+      body: ui.code(item.code.text, {
+        numbered: item.code.numbered !== false,
+        label: false,
+        ...(item.code.language === undefined ? {} : { language: item.code.language }),
+        ...(item.code.start === undefined ? {} : { start: item.code.start }),
+      }),
+      bodyAlways: true,
+      bodyLead: [blankGuide],
+      ...sub,
+    } satisfies MayflyListItem]
+    const image = item.image === undefined ? [] : [{
+      id: `${id}.image`,
+      label: item.image.alt,
+      body: ui.image({ attachmentId: item.image.attachmentId, alt: item.image.alt, maxRows: PROMPT_IMAGE_MAX_ROWS }),
+      bodyAlways: true,
+      bodyLead: [blankGuide],
+      ...sub,
+    } satisfies MayflyListItem]
+    const blocks = item.blocks === undefined || item.blocks.length === 0
+      ? []
+      : sectionBlockItems(id, item.blocks, [branch, span('⎿ ', 'muted')], [blankGuide], sub)
+    const markdown = item.markdown === undefined ? [] : [{
+      id: `${id}.markdown`,
+      label: '',
+      body: ui.markdown(item.markdown),
+      bodyAlways: true,
+      bodyLead: [blankGuide],
+      ...sub,
+    } satisfies MayflyListItem]
+    const more = item.more === undefined ? [] : [{ ...line(`${id}.more`, [blankGuide, span(item.more, 'muted')]), ...sub } satisfies MayflyListItem]
+    const fold = row.folded !== undefined && index === row.folded.after - 1
+      ? [{ ...line(`${row.id}.more`, ToolGroupMore(row.folded.more)), under: row.id, disabled: true } satisfies MayflyListItem]
+      : []
+    return [call, ...body, ...fields, ...command, ...output, ...moreBefore, ...code, ...image, ...blocks, ...markdown, ...more, ...fold]
   })
   return [head, ...items]
 }
 
 /** The hunks of one change, each a diff of its own, under a row and behind `lead`. */
 function diffItems(id: string, hunks: readonly ToolDiffHunk[], lead: string): readonly MayflyListItem[] {
-  return hunks.flatMap((hunk, index): MayflyListItem[] => [
-    // The hunks of one change are apart in the file: a `⋯` stands between them.
-    ...(index === 0 ? [] : [line(`${id}.diff.${String(index)}.gap`, [span(`${lead}  ⋯`, 'muted')])]),
-    {
-      id: `${id}.diff.${String(index)}`,
-      label: '',
-      body: ui.diff(hunk.before, hunk.after, {
-        hunkHeader: false,
-        context: DIFF_CONTEXT,
-        ...(hunk.maxRows === undefined ? {} : { maxRows: hunk.maxRows }),
-        ...(hunk.tail === undefined ? {} : { tail: hunk.tail }),
-        ...(hunk.language === undefined ? {} : { language: hunk.language }),
-        ...(hunk.start === undefined ? {} : { start: hunk.start }),
-        ...(hunk.beforeStart === undefined ? {} : { beforeStart: hunk.beforeStart }),
-        ...(hunk.numberWidth === undefined ? {} : { numberWidth: hunk.numberWidth }),
-      }),
-      bodyAlways: true,
-      // A lead puts the body on the line itself (no blank head row); the diff's own indent sets its column.
-      bodyLead: [span(lead)],
-    },
-  ])
+  return hunks.flatMap((hunk, index): MayflyListItem[] => {
+    const headerRow: MayflyListItem[] = hunk.header !== undefined && hunk.header !== ''
+      ? [line(`${id}.diff.${String(index)}.${index === 0 ? 'header' : 'gap'}`, [span(`${lead}  ⋯ @@ ${hunk.header}`, 'muted')])]
+      : index === 0 ? [] : [line(`${id}.diff.${String(index)}.gap`, [span(`${lead}  ⋯`, 'muted')])]
+    return [
+      ...headerRow,
+      {
+        id: `${id}.diff.${String(index)}`,
+        label: '',
+        body: ui.diff(hunk.before, hunk.after, {
+          hunkHeader: false,
+          context: DIFF_CONTEXT,
+          ...(hunk.numbered === undefined ? {} : { numbered: hunk.numbered }),
+          ...(hunk.maxRows === undefined ? {} : { maxRows: hunk.maxRows }),
+          ...(hunk.tail === undefined ? {} : { tail: hunk.tail }),
+          ...(hunk.language === undefined ? {} : { language: hunk.language }),
+          ...(hunk.start === undefined ? {} : { start: hunk.start }),
+          ...(hunk.beforeStart === undefined ? {} : { beforeStart: hunk.beforeStart }),
+          ...(hunk.numberWidth === undefined ? {} : { numberWidth: hunk.numberWidth }),
+        }),
+        bodyAlways: true,
+        // A lead puts the body on the line itself (no blank head row); the diff's own indent sets its column.
+        bodyLead: [span(lead)],
+      },
+    ]
+  })
 }
 
 function rowParts(row: Exclude<StreamRow, { readonly kind: 'tools' }>): readonly [MayflyListItem, ...MayflyListItem[]] {
@@ -241,22 +390,38 @@ function rowParts(row: Exclude<StreamRow, { readonly kind: 'tools' }>): readonly
         ? { id: row.id, label: row.name, body: ui.richText(ToolLine(row), { overflow: 'truncate' }), bodyAlways: true, bodyLead: [span('')] } satisfies MayflyListItem
         : line(row.id, ToolLine(row)),
       ...(row.args === undefined ? [] : [line(`${row.id}.args`, ToolMore(row.args))]),
+      ...(row.command === undefined ? [] : commandItems(row.id, row.command, [span('  $ ', 'muted')], [span('    ')], { under: row.id, disabled: true })),
+      ...(row.output === undefined ? [] : outputItems(row.id, row.output, [span('  ⎿ ', 'muted')], row.output.lead === 'indent' ? [span('  ')] : [span('    ')])),
       ...(row.moreBefore === undefined ? [] : [line(`${row.id}.before`, ToolMore(row.moreBefore))]),
       ...(row.body ?? []).map((part, index) => line(`${row.id}.body.${String(index)}`, ToolBody(part))),
+      ...(row.fields === undefined || row.fields.length === 0 ? [] : [fieldsItem(`${row.id}.fields`, row.fields, [span('  ')])]),
       ...(row.files ?? []).flatMap((file, index, files): MayflyListItem[] => [
         line(`${row.id}.file.${String(index)}`, ToolPatchFileRow(file, row.filesTree !== true ? undefined : index === files.length - 1 ? 'last' : 'middle')),
         ...diffItems(`${row.id}.file.${String(index)}`, file.diff ?? [], '  '),
       ]),
-      // An edit's hunks, each a diff of its own (the band behind the changed code, one number per row from the hunk's first row); a write's code.
+      // An edit's hunks, each a diff of its own; a write's, read's, or inspect's code; an expanded image read.
       ...diffItems(row.id, row.diff ?? [], ''),
       ...(row.code === undefined ? [] : [{
         id: `${row.id}.code`,
         label: '',
-        body: ui.code(row.code.text, { numbered: true, label: false, ...(row.code.language === undefined ? {} : { language: row.code.language }), ...(row.code.start === undefined ? {} : { start: row.code.start }) }),
+        body: ui.code(row.code.text, {
+          numbered: row.code.numbered !== false,
+          label: false,
+          ...(row.code.language === undefined ? {} : { language: row.code.language }),
+          ...(row.code.start === undefined ? {} : { start: row.code.start }),
+        }),
         bodyAlways: true,
         bodyLead: [span('  ')],
       } satisfies MayflyListItem]),
-      // A plan under review: its Markdown, of any length, wrapped under the line like an answer.
+      ...(row.image === undefined ? [] : [{
+        id: `${row.id}.image`,
+        label: row.image.alt,
+        body: ui.image({ attachmentId: row.image.attachmentId, alt: row.image.alt, maxRows: PROMPT_IMAGE_MAX_ROWS }),
+        bodyAlways: true,
+        bodyLead: [span('  ')],
+      } satisfies MayflyListItem]),
+      ...(row.blocks === undefined || row.blocks.length === 0 ? [] : sectionBlockItems(row.id, row.blocks, [span('  ⎿ ', 'muted')], [span('  ')])),
+      // A plan under review or fetched page: Markdown of any length, wrapped under the line like an answer.
       ...(row.markdown === undefined ? [] : [{ id: `${row.id}.markdown`, label: '', body: ui.markdown(row.markdown), bodyAlways: true, bodyLead: [span('  ')] } satisfies MayflyListItem]),
       ...(row.more === undefined ? [] : [line(`${row.id}.more`, ToolMore(row.more))]),
     ]

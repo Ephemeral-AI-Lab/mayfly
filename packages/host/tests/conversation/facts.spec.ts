@@ -151,4 +151,20 @@ describe('foldConversationFacts', () => {
     state = foldConversationFacts(state, event('approval/decided', { id: 'no-such', outcome: 'rejected' }) as never)
     expect(state).toBe(before)
   })
+
+  it('keeps durable facts flowDownChars and outputProgress unchanged across tool-call-delta streams', () => {
+    const state = run([
+      event('turn/start', { turn: 1 }),
+      event('assistant/attempt', {
+        turn: 1,
+        step: 0,
+        stream: [
+          { type: 'chunk', time: 100, chunk: { type: 'tool-call-delta', index: 0, id: 'c1', name: 'bash', argumentsDelta: '{"command":"ls"}' } },
+        ],
+      }),
+    ])
+    expect(state.phase).toBe('waiting')
+    expect(state.flowDownChars).toBe(0)
+    expect(state).not.toHaveProperty('outputProgress')
+  })
 })

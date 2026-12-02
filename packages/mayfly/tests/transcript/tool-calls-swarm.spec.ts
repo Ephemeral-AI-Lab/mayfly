@@ -162,6 +162,6 @@ describe('Swarm transcript presenters', () => {
       t, 3_000,
     )[0]!
     expect(failed.state).toBe('error')
-    expect(verboseRow(failed, false, t, 'verbose')).toMatchObject({ kind: 'tool', state: 'error' })
+    expect(verboseRow(failed, 'closed', t, 'verbose')).toMatchObject({ kind: 'tool', state: 'error' })
   })
 })

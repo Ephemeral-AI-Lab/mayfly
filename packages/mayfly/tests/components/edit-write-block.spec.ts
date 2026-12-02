@@ -15,7 +15,7 @@ import { createTranscriptModel } from '../../src/transcript/transcript-model.ts'
 import { TranscriptPresentationPolicy, type TranscriptPresentationSnapshot } from '../../src/transcript/presentation-policy.ts'
 import { StreamFacts, type StreamInputs } from '../../src/transcript/stream-facts.ts'
 import { NO_DISCLOSURE, type Disclosure } from '../../src/transcript/disclosure.ts'
-import { callsOf, verboseRow, STANDARD_DIFF_ROWS, VERBOSE_CHANGE_ROWS, OPEN_BODY_ROWS } from '../../src/transcript/tool-calls.ts'
+import { callsOf, verboseRow, STANDARD_DIFF_ROWS, VERBOSE_CHANGE_ROWS, TURN_OPEN_FILE_ROWS, FULL_FILE_ROWS } from '../../src/transcript/tool-calls.ts'
 import { visibleWidth } from '../../src/core/width.ts'
 import { fakeMayflyComponents } from '../transcript/helpers.ts'
 import { plainColors, plainText } from '../helpers.ts'
@@ -80,8 +80,8 @@ describe('edit blocks', () => {
   it('draws a single-hunk edit as its line with the diffstat and its hunk, highlighted by the file\'s language', () => {
     const value = facts([edit(oneHunk('src/a.ts', 'const a = 1', 'const a = 2'))], 'standard')
     const block = blockOf(value)
-    expect(block).toMatchObject({ kind: 'tool', name: 'Edit', target: 'src/a.ts', stat: { added: 1, removed: 1 } })
-    expect(block.diff).toEqual([{ before: 'const a = 1', after: 'const a = 2', numberWidth: 1, language: 'typescript' }])
+    expect(block).toMatchObject({ kind: 'tool', name: 'Edit', target: 'src/a.ts', targetCut: 'middle', stat: { added: 1, removed: 1 } })
+    expect(block.diff).toEqual([{ before: 'const a = 1', after: 'const a = 2', numbered: false, language: 'typescript' }])
     expect(block).not.toHaveProperty('outcome')
     expect(drawn(value, 120).some(row => row.includes('✓ Edit(src/a.ts) · +1 −1 ▮▮▮▮▮▮▮▮') || row.includes('Edit(src/a.ts) · +1 −1'))).toBe(true)
   })
@@ -99,8 +99,7 @@ describe('edit blocks', () => {
     expect(rows.some(row => row.trim() === '⋯')).toBe(true)
   })
 
-  it('numbers every row of a hunk from its own first row: a removed line before the change, the others after it, in one gutter as wide as the widest hunk\'s', () => {
-    // Hunk one removes two lines and adds one; hunk two (twelve lines) reaches two digits, so hunk one's gutter widens to match it.
+  it('omits fabricated line numbers on edit hunks while keeping wrapping safe at narrow widths', () => {
     const long = (prefix: string): string => Array.from({ length: 12 }, (_, index) => `${prefix}${String(index + 1)}`).join('\n')
     const change: TranscriptFileChangeModel = {
       path: 'src/n.ts', added: 13, removed: 14,
@@ -108,34 +107,34 @@ describe('edit blocks', () => {
     }
     const value = facts([edit(change)], 'verbose', { disclosure: { ...NO_DISCLOSURE, recent: true } })
     const block = blockOf(value)
-    expect(block.diff?.map(hunk => hunk.numberWidth)).toEqual([2, 2])
+    expect(block.diff?.map(hunk => hunk.numbered)).toEqual([false, false])
     expect(block.diff?.some(hunk => hunk.start !== undefined || hunk.beforeStart !== undefined)).toBe(false)
-    const rows = drawn(value, 120).filter(row => row.includes('│')).map(row => row.trimEnd())
-    expect(rows.slice(0, 5)).toEqual(['     1 │   top', '     2 │ − x', '     3 │ − y', '     2 │ + w', '     3 │   end'])
-    // The second hunk counts from 1 again; a replaced line keeps its number on both sides.
-    expect(rows[5]).toBe('     1 │   ctx')
-    expect(rows[6]).toBe('     2 │ − o1')
-    expect(rows[17]).toBe('    13 │ − o12')
-    expect(rows[18]).toBe('     2 │ + n1')
-    // At a narrow width the gutter keeps its columns and the code is cut, never the row past the width.
+    const rows = drawn(value, 120)
+    // No fabricated line-number gutter (`│`) on edit hunks; diff signs remain clear.
+    expect(rows.some(row => row.includes('│'))).toBe(false)
+    expect(rows.some(row => row.includes('− x'))).toBe(true)
+    expect(rows.some(row => row.includes('+ w'))).toBe(true)
     for (const row of drawn(value, 40)) expect(visibleWidth(row)).toBeLessThanOrEqual(40)
   })
 
-  it('caps a long hunk by tier: six rows at Standard, twelve at Verbose, forty once Ctrl+O opens the turn, with the rows left out named', () => {
-    const change = longHunk('src/c.ts', 30)
-    const cap = (mode: 'standard' | 'verbose', open: boolean) => {
-      const value = facts([edit(change)], mode, open ? { disclosure: { ...NO_DISCLOSURE, recent: true } } : {})
+  it('caps a long hunk by tier: six at Standard, twelve at Verbose, 150 on Ctrl+O with Enter hint, and full on Enter', () => {
+    const change = longHunk('src/c.ts', 100)
+    const cap = (mode: 'standard' | 'verbose', disclosure?: Disclosure) => {
+      const value = facts([edit(change)], mode, disclosure === undefined ? {} : { disclosure })
       return blockOf(value)
     }
-    const standard = cap('standard', false)
+    const standard = cap('standard')
     expect(standard.diff?.[0]?.maxRows).toBe(STANDARD_DIFF_ROWS)
     expect(standard.diff?.[0]?.tail).toMatch(/^… \+\d+ rows · Ctrl\+O$/u)
-    const verbose = cap('verbose', false)
+    const verbose = cap('verbose')
     expect(verbose.diff?.[0]?.maxRows).toBe(VERBOSE_CHANGE_ROWS)
-    const opened = cap('verbose', true)
-    expect(opened.diff?.[0]?.maxRows).toBe(OPEN_BODY_ROWS)
-    // Open, the rows the cap still leaves out are named without the Ctrl+O hint.
-    expect(opened.diff?.[0]?.tail).toMatch(/^… \+\d+ rows$/u)
+    const opened = cap('verbose', { ...NO_DISCLOSURE, recent: true })
+    expect(opened.diff?.[0]?.maxRows).toBe(TURN_OPEN_FILE_ROWS)
+    expect(opened.diff?.[0]?.tail).toMatch(/^… \+\d+ rows · Enter for full output$/u)
+    const call = callsOf(edit(change), t, 0)[0]!
+    const full = verboseRow(call, 'full', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(full.diff?.[0]?.maxRows).toBeUndefined()
+    expect(FULL_FILE_ROWS).toBe(2000)
   })
 
   it('draws a failed edit as its reason alone, with no hunk', () => {
@@ -177,15 +176,19 @@ describe('write blocks', () => {
     expect(drawn(value, 120).some(row => row.includes('# Notes'))).toBe(true)
   })
 
-  it('draws a large created file at most twelve rows of its head at Verbose, with the rows left out counted and named', () => {
-    const lines = Array.from({ length: 40 }, (_, index) => `row ${String(index + 1)}`)
-    const large: TranscriptFileChangeModel = { path: 'src/big.ts', added: 900, removed: 0, hunks: [], hiddenLines: 0, write: { bytes: 4_096, lines: 900, head: lines, created: true } }
+  it('draws a large created file at most twelve rows of its head at Verbose, 150 on Ctrl+O, and all rows up to 2000 on Enter', () => {
+    const lines = Array.from({ length: 200 }, (_, index) => `row ${String(index + 1)}`)
+    const large: TranscriptFileChangeModel = { path: 'src/big.ts', added: 200, removed: 0, hunks: [], hiddenLines: 0, write: { bytes: 4_096, lines: 200, head: lines, created: true } }
     const value = facts([write(large)], 'verbose')
     const block = blockOf(value)
     expect(block.code?.text.split('\n')).toHaveLength(VERBOSE_CHANGE_ROWS)
     expect(block.more).toMatch(/^… \+\d+ more · Ctrl\+O$/u)
     const opened = blockOf(facts([write(large)], 'verbose', { disclosure: { ...NO_DISCLOSURE, recent: true } }))
-    expect(opened.code?.text.split('\n')).toHaveLength(OPEN_BODY_ROWS)
+    expect(opened.code?.text.split('\n')).toHaveLength(TURN_OPEN_FILE_ROWS)
+    expect(opened.more).toBe('… +50 more · Enter for full output')
+    const full = verboseRow(callsOf(write(large), t, 0)[0]!, 'full', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    expect(full.code?.text.split('\n')).toHaveLength(200)
+    expect(full).not.toHaveProperty('more')
   })
 
   it('draws a failed write as its reason alone, and a write that never started as cancelled with no code', () => {
@@ -213,9 +216,9 @@ describe('change rows at the tiers', () => {
 
   it('keeps the change of a Verbose-opened block at the tier\'s cap, and the verbose row of a call draws the same diff', () => {
     const call = callsOf(edit(longHunk('src/c.ts', 30)), t, 0)[0]!
-    const row = verboseRow(call, false, t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
+    const row = verboseRow(call, 'closed', t, 'standard') as Extract<StreamRow, { kind: 'tool' }>
     expect(row.diff?.[0]?.maxRows).toBe(STANDARD_DIFF_ROWS)
-    const verbose = verboseRow(call, false, t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
+    const verbose = verboseRow(call, 'closed', t, 'verbose') as Extract<StreamRow, { kind: 'tool' }>
     expect(verbose.diff?.[0]?.maxRows).toBe(VERBOSE_CHANGE_ROWS)
   })
 

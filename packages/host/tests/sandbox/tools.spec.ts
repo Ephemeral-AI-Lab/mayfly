@@ -939,3 +939,236 @@ describe('SubagentBranchCoordinator', () => {
     expect(await coordinator.onSubagentTurnEnd('any')).toBeNull()
   })
 })
+
+describe('LayerFS branch tool presenters', () => {
+  function registerPresenters(): Map<string, ToolDefinition> {
+    const registered = new Map<string, ToolDefinition>()
+    const ctx = new Context()
+    ctx.provide('tools')
+    ctx.set('tools', {
+      register(def: ToolDefinition) {
+        registered.set(def.name, def)
+        return () => { registered.delete(def.name) }
+      },
+    } as never)
+    const noopController: SandboxBranchController = {
+      resolveAgentBinding: () => undefined,
+      branchList: vi.fn(async () => ({ branches: [] })),
+      branchDiff: vi.fn(async (_b, from, to) => ({ from, to, files: [], patch: '' })),
+      branchCheckout: vi.fn(async (_b, branch, create) => ({ branch, previousBranch: 'work', workspaceKey: 'ws', created: create })),
+      branchMerge: vi.fn(async () => ({ status: 'merged' as const, commitId: 'c1', summary: 'ok' })),
+      branchRewind: vi.fn(async (_b, branch, toCommit) => ({ branch, commitId: toCommit })),
+      branchPublish: vi.fn(async () => ({ status: 'published' as const, layer: 'l1', commitId: 'c1' })),
+    }
+    registerSandboxBranchTools(ctx, noopController)
+    return registered
+  }
+
+  const okJson = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], isError: false })
+  const errResult = { content: [{ type: 'text' as const, text: 'failed' }], isError: true }
+  const badJson = { content: [{ type: 'text' as const, text: '{not-json' }], isError: false }
+  const nonText = { content: [], isError: false }
+
+  it('presents branch_list calls and formatted branch/commit tables', () => {
+    const tools = registerPresenters()
+    const tool = tools.get('branch_list')!
+    expect(tool.presentCall?.({})).toEqual({ card: 'generic', title: 'List branches', kind: 'read' })
+    expect(tool.presentCall?.({ includeCommits: true })).toEqual({ card: 'generic', title: 'List branches (with commits)', kind: 'read' })
+    expect(tool.presentCall?.(null)).toBeUndefined()
+
+    const view = tool.presentResult?.({}, okJson({
+      branches: [
+        { name: 'main', role: 'published', head: 'c1', isCurrent: false },
+        { name: 'work', role: 'working', head: 'c3', isCurrent: true, aheadOfMain: true, dirty: true },
+        { name: 'bare' },
+        { name: '' },
+      ],
+      commits: {
+        work: [{ id: 'c3', message: 'feat' }, { id: 'c2' }, { id: '' }],
+        empty: [],
+      },
+    }))
+    expect(view).toMatchObject({ card: 'generic', title: 'Branches (4)' })
+    const text = view?.card === 'generic' && view.content?.[0]?.type === 'text' ? view.content[0].text : ''
+    expect(text).toContain('  main  (published, head c1)')
+    expect(text).toContain('* work  (working, ahead of main, dirty, head c3)')
+    expect(text).toContain('  bare')
+    expect(text).toContain('  work commits: c3 feat, c2')
+
+    const emptyView = tool.presentResult?.({}, okJson({ branches: [] }))
+    expect(emptyView).toMatchObject({ card: 'generic', title: 'Branches (0)', content: [{ type: 'text', text: 'No branches found' }] })
+    expect(tool.presentResult?.({}, errResult)).toBeUndefined()
+    expect(tool.presentResult?.({}, badJson)).toBeUndefined()
+    expect(tool.presentResult?.({}, nonText)).toBeUndefined()
+    expect(tool.presentResult?.({}, okJson({}))).toBeUndefined()
+  })
+
+  it('presents branch_diff calls and structured file stats + patch output', () => {
+    const tools = registerPresenters()
+    const tool = tools.get('branch_diff')!
+    const validArgs = { from: 'main', to: 'work' }
+    expect(tool.presentCall?.(validArgs)).toEqual({ card: 'generic', title: 'Diff main..work', kind: 'read' })
+    expect(tool.presentCall?.({ from: 'main', to: 'work', path: 'src/' })).toEqual({ card: 'generic', title: 'Diff main..work (src/)', kind: 'read' })
+    expect(tool.presentCall?.({ from: ' ', to: ' ' })).toEqual({ card: 'generic', title: 'Diff branches', kind: 'read' })
+    expect(tool.presentCall?.({})).toBeUndefined()
+
+    const view = tool.presentResult?.(validArgs, okJson({
+      from: 'main',
+      to: 'work',
+      path: 'src/',
+      fileCount: 3,
+      counts: { added: 1, modified: 1, deleted: 1 },
+      ignoredCount: 2,
+      files: [
+        { path: 'src/add.ts', status: 'added' },
+        { path: 'src/mod.ts', status: 'modified' },
+        { path: 'src/del.ts', status: 'deleted' },
+        { path: '' },
+      ],
+      patch: '--- a/src/mod.ts\n+++ b/src/mod.ts',
+      hint: 'Pass path for more.',
+    }))
+    expect(view).toMatchObject({ card: 'generic', title: 'Diff main..work (src/) (3 files)' })
+    const text = view?.card === 'generic' && view.content?.[0]?.type === 'text' ? view.content[0].text : ''
+    expect(text).toContain('main..work (src/): 3 files (+1 / ~1 / -1), 2 ignored')
+    expect(text).toContain('  + src/add.ts')
+    expect(text).toContain('  ~ src/mod.ts')
+    expect(text).toContain('  - src/del.ts')
+    expect(text).toContain('--- a/src/mod.ts')
+    expect(text).toContain('Pass path for more.')
+
+    const emptyDiff = tool.presentResult?.(validArgs, okJson({ from: 'main', to: 'work', fileCount: 0, ignoredCount: 1 }))
+    const emptyText = emptyDiff?.card === 'generic' && emptyDiff.content?.[0]?.type === 'text' ? emptyDiff.content[0].text : ''
+    expect(emptyText).toBe('main..work: no changed files (1 ignored)')
+    const cleanEmpty = tool.presentResult?.(validArgs, okJson({ from: 'main', to: 'work', fileCount: 0 }))
+    expect(cleanEmpty).toMatchObject({ card: 'generic', content: [{ type: 'text', text: 'main..work: no changed files' }] })
+    expect(tool.presentResult?.(validArgs, okJson({ from: 'main' }))).toBeUndefined()
+  })
+
+  it('presents branch_checkout calls and results', () => {
+    const tools = registerPresenters()
+    const tool = tools.get('branch_checkout')!
+    const validArgs = { branch: 'work' }
+    expect(tool.presentCall?.(validArgs)).toEqual({ card: 'generic', title: 'Checkout work', kind: 'move' })
+    expect(tool.presentCall?.({ branch: 'feat', create: true })).toEqual({ card: 'generic', title: 'Checkout new branch feat', kind: 'move' })
+    expect(tool.presentCall?.({ branch: '  ' })).toEqual({ card: 'generic', title: 'Checkout branch', kind: 'move' })
+    expect(tool.presentCall?.({})).toBeUndefined()
+
+    expect(tool.presentResult?.(validArgs, okJson({ branch: 'feat', previousBranch: 'work', created: true, head: 'c5' }))).toEqual({
+      card: 'generic',
+      content: [{ type: 'text', text: 'Checked out work -> feat (created, head c5)' }],
+    })
+    expect(tool.presentResult?.(validArgs, okJson({ branch: 'work' }))).toEqual({
+      card: 'generic',
+      content: [{ type: 'text', text: 'Checked out work' }],
+    })
+    expect(tool.presentResult?.(validArgs, okJson({}))).toBeUndefined()
+  })
+
+  it('presents branch_merge calls, merged outcomes, and clearly surfaces conflicts with files and patch', () => {
+    const tools = registerPresenters()
+    const tool = tools.get('branch_merge')!
+    const validArgs = { source: 'sub-1', target: 'work' }
+    expect(tool.presentCall?.(validArgs)).toEqual({ card: 'generic', title: 'Merge sub-1 -> work', kind: 'edit' })
+    expect(tool.presentCall?.({ source: 'sub-1', target: 'work', into: 'release' })).toEqual({ card: 'generic', title: 'Merge sub-1 -> work into release', kind: 'edit' })
+    expect(tool.presentCall?.({ source: 'sub-1' })).toEqual({ card: 'generic', title: 'Merge sub-1', kind: 'edit' })
+    expect(tool.presentCall?.({ source: ' ' })).toEqual({ card: 'generic', title: 'Merge branches', kind: 'edit' })
+    expect(tool.presentCall?.({})).toBeUndefined()
+
+    const conflict = tool.presentResult?.(validArgs, okJson({
+      status: 'conflict',
+      message: 'overlapping edits in 2 files',
+      sourceBranch: 'sub-1',
+      targetBranch: 'work',
+      currentBranch: 'work',
+      files: [
+        { path: 'src/a.ts', line: 42, detail: 'both modified' },
+        { path: 'src/b.ts' },
+        { path: '' },
+      ],
+      patch: '<<<<<<< ours\nfoo\n=======\nbar\n>>>>>>> theirs',
+      resolutionHint: 'Reconcile on work.',
+    }))
+    expect(conflict).toMatchObject({ card: 'generic', title: 'Merge conflict: sub-1 -> work (3 files)' })
+    const conflictText = conflict?.card === 'generic' && conflict.content?.[0]?.type === 'text' ? conflict.content[0].text : ''
+    expect(conflictText).toContain('CONFLICT (sub-1 -> work): overlapping edits in 2 files')
+    expect(conflictText).toContain('Active branch: work')
+    expect(conflictText).toContain('  ! src/a.ts:42 — both modified')
+    expect(conflictText).toContain('  ! src/b.ts')
+    expect(conflictText).toContain('<<<<<<< ours')
+    expect(conflictText).toContain('Hint: Reconcile on work.')
+
+    const minimalConflict = tool.presentResult?.(validArgs, okJson({ status: 'conflict' }))
+    expect(minimalConflict).toMatchObject({
+      card: 'generic',
+      title: 'Merge conflict: source -> target',
+      content: [{ type: 'text', text: 'CONFLICT (source -> target): Merge conflict' }],
+    })
+
+    const merged = tool.presentResult?.(validArgs, okJson({
+      status: 'merged',
+      branch: 'work',
+      commitId: 'c9',
+      checkedOut: true,
+      summary: 'Clean 3-way merge',
+    }))
+    expect(merged).toEqual({
+      card: 'generic',
+      content: [{ type: 'text', text: 'Merged into work (commit c9, checked out)\nClean 3-way merge' }],
+    })
+    const bareMerged = tool.presentResult?.(validArgs, okJson({ status: 'merged' }))
+    expect(bareMerged).toEqual({ card: 'generic', content: [{ type: 'text', text: 'Merged' }] })
+    expect(tool.presentResult?.(validArgs, okJson({ status: 'unknown' }))).toBeUndefined()
+  })
+
+  it('presents branch_rewind and branch_publish calls, success, and head_moved conflicts', () => {
+    const tools = registerPresenters()
+    const rewind = tools.get('branch_rewind')!
+    const validRewind = { branch: 'work', toCommit: 'c2' }
+    expect(rewind.presentCall?.(validRewind)).toEqual({ card: 'generic', title: 'Rewind work to c2', kind: 'edit' })
+    expect(rewind.presentCall?.({ branch: 'work', toCommit: ' ' })).toEqual({ card: 'generic', title: 'Rewind work', kind: 'edit' })
+    expect(rewind.presentCall?.({ branch: ' ', toCommit: ' ' })).toEqual({ card: 'generic', title: 'Rewind branch', kind: 'edit' })
+    expect(rewind.presentCall?.({})).toBeUndefined()
+    expect(rewind.presentResult?.(validRewind, okJson({ branch: 'work', commitId: 'c2', mainHead: 'm1' }))).toEqual({
+      card: 'generic',
+      content: [{ type: 'text', text: 'Rewound work to c2 (main m1)' }],
+    })
+    expect(rewind.presentResult?.(validRewind, okJson({ branch: 'work', commitId: 'c2' }))).toEqual({
+      card: 'generic',
+      content: [{ type: 'text', text: 'Rewound work to c2' }],
+    })
+    expect(rewind.presentResult?.(validRewind, okJson({ branch: 'work' }))).toBeUndefined()
+
+    const publish = tools.get('branch_publish')!
+    const validPublish = { branch: 'work' }
+    expect(publish.presentCall?.(validPublish)).toEqual({ card: 'generic', title: 'Publish work -> main', kind: 'edit' })
+    expect(publish.presentCall?.({ branch: ' ' })).toEqual({ card: 'generic', title: 'Publish branch', kind: 'edit' })
+    expect(publish.presentCall?.({})).toBeUndefined()
+    expect(publish.presentResult?.(validPublish, okJson({ status: 'published', branch: 'work', layer: 'l9', commitId: 'c9' }))).toEqual({
+      card: 'generic',
+      content: [{ type: 'text', text: 'Published work -> main (layer l9, commit c9)' }],
+    })
+    expect(publish.presentResult?.(validPublish, okJson({ status: 'published' }))).toEqual({
+      card: 'generic',
+      content: [{ type: 'text', text: 'Published branch -> main' }],
+    })
+    const headMoved = publish.presentResult?.(validPublish, okJson({
+      status: 'head_moved',
+      branch: 'work',
+      message: 'main advanced concurrently',
+      head: 'c8',
+      mainHead: 'm2',
+    }))
+    expect(headMoved).toEqual({
+      card: 'generic',
+      title: 'Publish blocked: work (head moved)',
+      content: [{ type: 'text', text: 'HEAD MOVED (work): main advanced concurrently\nCursors: head c8, main m2' }],
+    })
+    expect(publish.presentResult?.(validPublish, okJson({ status: 'head_moved' }))).toEqual({
+      card: 'generic',
+      title: 'Publish blocked: branch (head moved)',
+      content: [{ type: 'text', text: 'HEAD MOVED (branch): Branch head moved before publish' }],
+    })
+    expect(publish.presentResult?.(validPublish, okJson({ status: 'other' }))).toBeUndefined()
+  })
+})

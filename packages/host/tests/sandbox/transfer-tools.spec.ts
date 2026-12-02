@@ -2050,4 +2050,124 @@ describe('registerSandboxTransferTools', () => {
 
     await h.cleanup()
   })
+
+  it('presents sandbox_import and sandbox_export calls and human-readable results', async () => {
+    const h = await createHarness()
+    const imp = h.ctx.tools.get('sandbox_import')!
+    const exp = h.ctx.tools.get('sandbox_export')!
+    const okJson = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], isError: false })
+    const errResult = { content: [{ type: 'text' as const, text: 'denied' }], isError: true }
+    const badJson = { content: [{ type: 'text' as const, text: '{broken' }], isError: false }
+    const nonText = { content: [], isError: false }
+
+    expect(imp.presentCall?.({})).toEqual({ card: 'generic', title: 'Import Host -> Sandbox: workspace', kind: 'move' })
+    expect(imp.presentCall?.({ branch: 'work', paths: ['src/a.ts', 'src/b.ts'], targetDir: 'sub', dryRun: true })).toEqual({
+      card: 'generic',
+      title: 'Import Host -> Sandbox (work): src/a.ts, src/b.ts -> sub [dry run]',
+      kind: 'read',
+    })
+    expect(exp.presentCall?.({ branch: 'main', paths: ['a.ts', 'b.ts', 'c.ts'] })).toEqual({
+      card: 'generic',
+      title: 'Export Sandbox -> Host (main): a.ts, b.ts +1 more',
+      kind: 'move',
+    })
+    expect(exp.presentCall?.({})).toEqual({ card: 'generic', title: 'Export Sandbox -> Host: branch delta', kind: 'move' })
+    expect(exp.presentCall?.(null)).toBeUndefined()
+
+    const impView = imp.presentResult?.({}, okJson({
+      dryRun: true,
+      mode: 'paths',
+      branch: 'work',
+      targetDir: 'sub',
+      fileCount: 3,
+      archiveBytes: 2048,
+      unchangedCount: 4,
+      conflictCount: 1,
+      conflicts: ['src/conflict.ts'],
+      excludedSecretsCount: 1,
+      skipped: ['src/conflict.ts'],
+      commitId: 'c-imp-1',
+      truncated: true,
+      files: [
+        'README.md',
+        { path: 'src/conflict.ts', status: 'modified', disposition: 'conflict' },
+        { path: 'src/new.ts', status: 'added', disposition: 'added' },
+        { path: 'src/old.ts', status: 'deleted', disposition: 'deleted' },
+        { path: '' },
+      ],
+      patch: '--- a/src/conflict.ts\n+++ b/src/conflict.ts',
+    }))
+    expect(impView).toMatchObject({ card: 'generic', title: 'Import Host -> Sandbox (work): 1 conflict' })
+    const impText = impView?.card === 'generic' && impView.content?.[0]?.type === 'text' ? impView.content[0].text : ''
+    expect(impText).toContain('Import Host -> Sandbox (paths, dry run): branch "work" (sub)')
+    expect(impText).toContain('3 files, 2.0 KB (4 unchanged; 1 conflict; 1 secret excluded; 1 skipped; commit c-imp-1)')
+    expect(impText).toContain('Conflicts (1): src/conflict.ts')
+    expect(impText).toContain('Skipped (1): src/conflict.ts')
+    expect(impText).toContain('  ~ src/conflict.ts (conflict)')
+    expect(impText).toContain('  + src/new.ts')
+    expect(impText).toContain('  - src/old.ts')
+    expect(impText).toContain('  … (truncated)')
+    expect(impText).toContain('--- a/src/conflict.ts')
+
+    const impLiveMany = imp.presentResult?.({}, okJson({
+      dryRun: false,
+      branch: 'work',
+      fileCount: 15,
+      archiveBytes: 512,
+      files: Array.from({ length: 14 }, (_, i) => `f${String(i)}.ts`),
+    }))
+    const impLiveText = impLiveMany?.card === 'generic' && impLiveMany.content?.[0]?.type === 'text' ? impLiveMany.content[0].text : ''
+    expect(impLiveText).toContain('  … +3 more')
+
+    const expDry = exp.presentResult?.({}, okJson({
+      dryRun: true,
+      mode: 'branch',
+      branch: 'work',
+      targetDir: 'out',
+      fileCount: 2,
+      counts: { added: 1, modified: 1, deleted: 0 },
+      overwriteCount: 1,
+      unchangedCount: 3,
+      conflictCount: 2,
+      conflicts: ['a.ts', 'b.ts'],
+      skipped: ['a.ts'],
+      localDirty: true,
+      files: [
+        { path: 'a.ts', status: 'modified', disposition: 'conflict' },
+        { path: 'b.ts', status: 'added', disposition: 'added' },
+        { path: 'c.ts', status: 'deleted', disposition: 'deleted' },
+        { path: '' },
+      ],
+      patch: '@@ -1 +1 @@',
+    }))
+    expect(expDry).toMatchObject({ card: 'generic', title: 'Export Sandbox -> Host (work): 2 conflicts' })
+    const expDryText = expDry?.card === 'generic' && expDry.content?.[0]?.type === 'text' ? expDry.content[0].text : ''
+    expect(expDryText).toContain('Export Sandbox -> Host (branch, dry run): branch "work" -> out')
+    expect(expDryText).toContain('2 files (+1 / ~1 / -0) (1 overwritten; 3 unchanged; 2 conflicts; 1 skipped; local git dirty)')
+    expect(expDryText).toContain('  ~ a.ts (conflict)')
+    expect(expDryText).toContain('  + b.ts')
+    expect(expDryText).toContain('  - c.ts')
+    expect(expDryText).toContain('@@ -1 +1 @@')
+
+    const expLive = exp.presentResult?.({}, okJson({
+      dryRun: false,
+      branch: 'work',
+      fileCount: 2,
+      counts: { added: 0, modified: 1, deleted: 1 },
+      applied: ['src/app.ts'],
+      deleted: ['src/old.ts'],
+    }))
+    const expLiveText = expLive?.card === 'generic' && expLive.content?.[0]?.type === 'text' ? expLive.content[0].text : ''
+    expect(expLiveText).toContain('  ~ src/app.ts')
+    expect(expLiveText).toContain('  - src/old.ts')
+
+    expect(imp.presentResult?.({}, errResult)).toBeUndefined()
+    expect(imp.presentResult?.({}, badJson)).toBeUndefined()
+    expect(imp.presentResult?.({}, nonText)).toBeUndefined()
+    expect(imp.presentResult?.({}, okJson({ branch: 'work' }))).toBeUndefined()
+    expect(exp.presentResult?.({}, errResult)).toBeUndefined()
+    expect(exp.presentResult?.({}, okJson({}))).toBeUndefined()
+
+    await h.cleanup()
+  })
 })

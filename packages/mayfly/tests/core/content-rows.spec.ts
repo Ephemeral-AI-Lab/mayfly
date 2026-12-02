@@ -307,6 +307,84 @@ describe('contentNodeSource', () => {
     expect(visibleWidth(truncated.rows[0]!)).toBeLessThanOrEqual(10)
     const elastic = source({ kind: 'rich-text', overflow: 'truncate', spans: [{ text: 'path/to/a/long/file', elastic: true }, { text: ' · exit 1' }] }, 16)
     expect(plainText(elastic.rows[0]!)).toBe('path/t… · exit 1')
+    const elasticMiddle = source({ kind: 'rich-text', overflow: 'truncate', spans: [{ text: 'packages/mayfly/src/tool.ts', elastic: 'middle' }, { text: ' · ok' }] }, 18)
+    expect(plainText(elasticMiddle.rows[0]!)).toBe('packag…ool.ts · ok')
+    expect(visibleWidth(elasticMiddle.rows[0]!)).toBeLessThanOrEqual(18)
+    const elasticStart = source({ kind: 'rich-text', overflow: 'truncate', spans: [{ text: 'packages/mayfly/src/tool.ts', elastic: 'start' }, { text: ' · ok' }] }, 18)
+    expect(plainText(elasticStart.rows[0]!)).toBe('…/src/tool.ts · ok')
+    expect(visibleWidth(elasticStart.rows[0]!)).toBeLessThanOrEqual(18)
+    const elasticEnd = source({ kind: 'rich-text', overflow: 'truncate', spans: [{ text: 'path/to/a/long/file', elastic: 'end' }, { text: ' · exit 1' }] }, 16)
+    expect(plainText(elasticEnd.rows[0]!)).toBe('path/t… · exit 1')
+    const elasticDrop = source({ kind: 'rich-text', overflow: 'truncate', spans: [{ text: 'Read(' }, { text: 'packages/mayfly/src/tool.ts', elastic: 'middle' }, { text: ') · failed' }] }, 16)
+    expect(plainText(elasticDrop.rows[0]!)).toBe('Read() · failed')
+    const elasticFalse = source({ kind: 'rich-text', overflow: 'truncate', spans: [{ text: 'keep-this-long-prefix', elastic: false }, { text: ' · tail' }] }, 14)
+    expect(plainText(elasticFalse.rows[0]!)).toBe('keep-this-lon…')
+    // Multi-unit elastic lines drop secondary/later units from right to left before dropping the primary unit.
+    const twoUnitTool = source({
+      kind: 'rich-text',
+      overflow: 'truncate',
+      spans: [
+        { text: '✓ Bash' },
+        { text: '(', elastic: true },
+        { text: 'git status --short --branch', elastic: true },
+        { text: ')', elastic: true },
+        { text: ' · ', elastic: true },
+        { text: 'Show working tree status', elastic: true },
+        { text: ' · 0.2s' },
+      ],
+    }, 40)
+    expect(plainText(twoUnitTool.rows[0]!)).toBe('✓ Bash(git status --short --bra…) · 0.2s')
+    const twoUnitFitsAfterDrop = source({
+      kind: 'rich-text',
+      overflow: 'truncate',
+      spans: [
+        { text: '✓ Bash' },
+        { text: '(', elastic: true },
+        { text: 'git status', elastic: true },
+        { text: ')', elastic: true },
+        { text: ' · ', elastic: true },
+        { text: 'Show working tree status', elastic: true },
+        { text: ' · 0.2s' },
+      ],
+    }, 30)
+    expect(plainText(twoUnitFitsAfterDrop.rows[0]!)).toBe('✓ Bash(git status) · 0.2s')
+    const twoUnitGroup = source({
+      kind: 'rich-text',
+      overflow: 'truncate',
+      spans: [
+        { text: '  └ ⊘ ' },
+        { text: 'Wait for server startup', elastic: true },
+        { text: ' · ', elastic: true },
+        { text: 'sleep 30', elastic: true },
+        { text: ' · interrupted · 3s' },
+      ],
+    }, 40)
+    expect(plainText(twoUnitGroup.rows[0]!)).toBe('  └ ⊘ Wait for serve… · interrupted · 3s')
+    expect(visibleWidth(twoUnitGroup.rows[0]!)).toBe(40)
+    // A lone bare group-item label followed by ` · <wide outcome>` is clamped rather than dropped to empty.
+    const wideOutcome = source({
+      kind: 'rich-text',
+      overflow: 'truncate',
+      spans: [
+        { text: '  └ ' },
+        { text: '✗ ' },
+        { text: 'missing.ts', elastic: 'middle' },
+        { text: " · lines 10-29 · ENOENT: no such file or directory, open 'missing.ts' · 0.3s" },
+      ],
+    }, 80)
+    expect(plainText(wideOutcome.rows[0]!)).toContain('missing.ts · lines 10-29')
+    expect(visibleWidth(wideOutcome.rows[0]!)).toBeLessThanOrEqual(80)
+    const wideLongPath = source({
+      kind: 'rich-text',
+      overflow: 'truncate',
+      spans: [
+        { text: '  └ ' },
+        { text: 'packages/mayfly/src/transcript/very-long-file.ts', elastic: 'middle' },
+        { text: ' · 1-200 of 900 · 50 KB cap · 0.4s' },
+      ],
+    }, 40)
+    expect(plainText(wideLongPath.rows[0]!)).toBe('  └ packages…file.ts · 1-200 of 900 · 5…')
+    expect(visibleWidth(wideLongPath.rows[0]!)).toBeLessThanOrEqual(40)
   })
 
   it('is marker-free and declares a width without reading a row', () => {
@@ -360,6 +438,19 @@ describe('contentNodeSource', () => {
     // The whole materialized facade is row-for-row the eager painter's output.
     const eager = paintDiffRows(alignDiffLines(before, after), 40, components, DARK_COLORS)
     for (const [index, row] of [...rows].entries()) expect(row).toBe(eager[index])
+  })
+
+  it('notifies changed when a lazy diff wraps long lines and grows past its initial row count', () => {
+    const before = Array.from({ length: CONTENT_SEGMENT_LINES + 10 }, (_, index) => `old ${String(index)} ${'word '.repeat(12)}`).join('\n')
+    const after = Array.from({ length: CONTENT_SEGMENT_LINES + 10 }, (_, index) => `new ${String(index)} ${'word '.repeat(12)}`).join('\n')
+    let changes = 0
+    const held = makeEnv()
+    const env: ContentRowsEnv = { ...held.env, changed: () => { changes += 1 } }
+    const rows = contentNodeRows({ kind: 'diff', before, after }, 30, env)
+    const initial = rows.length
+    expect(plainText(rows[0]!)).toContain('old 0')
+    expect(rows.length).toBeGreaterThan(initial)
+    expect(changes).toBeGreaterThan(0)
   })
 
   it('paints a small diff eagerly and aligns a node once across widths', () => {

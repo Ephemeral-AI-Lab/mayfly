@@ -13,8 +13,9 @@ import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
 import { isSpawnToolName } from './tool-names.ts'
 import type { ProcessActivity } from '../frontend/models.ts'
 
-const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'exec_command', 'write_stdin'])
+const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'exec_command', 'write_stdin', 'terminal_send'])
 const GOAL_TOOLS = new Set(['create_goal', 'update_goal', 'get_goal'])
+const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
 
 /**
  * Classify one tool call: the upstream name table first, then the presenter
@@ -27,10 +28,10 @@ const GOAL_TOOLS = new Set(['create_goal', 'update_goal', 'get_goal'])
 export function toolActivity(name: string, call?: ToolCallView, result?: ToolResultView): ProcessActivity {
   if (name === 'read') return 'read'
   if (name === 'read_image') return 'readImage'
-  if (name === 'grep' || name === 'glob' || name.endsWith('_inspect')) return 'search'
+  if (name === 'grep' || name === 'glob' || name.endsWith('_inspect') || name.startsWith('cordis_inspect_')) return 'search'
   if (name === 'write') return 'write'
   if (name === 'edit' || name === 'apply_patch') return 'edit'
-  if (COMMAND_TOOLS.has(name) || name.startsWith('terminal_')) return 'commands'
+  if (COMMAND_TOOLS.has(name)) return 'commands'
   if (name === 'run_code') return 'code'
   if (name === 'web_search') return 'webSearch'
   if (name === 'web_fetch') return 'webFetch'
@@ -45,10 +46,11 @@ export function toolActivity(name: string, call?: ToolCallView, result?: ToolRes
   if (name === 'todo_write') return 'todo'
   if (GOAL_TOOLS.has(name)) return 'goal'
   if (name === 'ask_user_question' || name === 'request_user_input') return 'questions'
-  if (name.startsWith('mcp__')) return 'mcp'
+  if (name.startsWith('mcp__') || MCP_RESOURCE_TOOLS.has(name)) return 'mcp'
+  if (name.startsWith('office_')) return 'tools'
   if (call?.card === 'terminal' || result?.card === 'terminal') return 'commands'
-  if (call?.card === 'diff' || result?.card === 'diff') return 'edit'
-  if (result?.card === 'read') return 'read'
+  if (call?.card === 'diff' || result?.card === 'diff' || (call?.card === 'generic' && call.kind === 'edit' && (call.locations?.length ?? 0) > 0)) return 'edit'
+  if (result?.card === 'read' || (call?.card === 'generic' && call.kind === 'read' && (call.locations?.length ?? 0) > 0 && result === undefined)) return 'read'
   if (result?.card === 'search') return 'search'
   if (result?.card === 'web') return result.kind === 'search' ? 'webSearch' : 'webFetch'
   return 'tools'
@@ -161,26 +163,42 @@ export const PROCESS_ACTIVE_ZH: Readonly<Record<string, string>> = {
 /** Chinese copy of the folded group phrases and the outcomes a call line shows. */
 export const PROCESS_DONE_ZH: Readonly<Record<string, string>> = {
   '… +{count} more': '… 还有 {count} 项',
+  '… +{count} more · Enter': '… 还有 {count} 项 · 按 Enter',
   '… +{count} rows': '… 还有 {count} 行',
   '… +{count} earlier': '… 前面还有 {count} 项',
   ' · Ctrl+O': ' · 按 Ctrl+O',
+  ' · Enter for full output': ' · 按 Enter 查看完整输出',
+  ' · Ctrl+G': ' · 按 Ctrl+G',
   '{count} line': '{count} 行',
   '{count} lines': '{count} 行',
   '{first}-{last} of {total}': '{first}-{last} 行，共 {total} 行',
+  'lines {first}-{last}': '第 {first}-{last} 行',
+  'from line {first}': '从第 {first} 行起',
+  'empty file': '空文件',
+  '50 KB cap': '已达 50 KB 上限',
+  'from {width}×{height}': '原图 {width}×{height}',
   '{pattern} in {path}': '{path} 中的 {pattern}',
-  'include {glob}': '包含 {glob}',
   'cwd {path}': '目录 {path}',
   'background': '后台',
   'created': '新建',
+  'updated': '已更新',
+  'replace all': '全部替换',
+  '⚠ replaces all occurrences': '⚠ 将替换所有匹配项',
   'Loading skills': '正在加载技能',
   '{count} skill': '{count} 个技能',
   '{count} skills': '{count} 个技能',
   '{count} file': '{count} 个文件',
   '{count} files': '{count} 个文件',
   '{matches} in {files}': '{matches}，分布在 {files}',
+  '{matches} in {files} (truncated)': '{matches}，分布在 {files}（已截断）',
+  '{shown} of {total} matches in {files} files (truncated)': '已展示 {shown}/{total} 个匹配，分布在 {files} 个文件（已截断）',
   'no matches': '无匹配',
   '{count} path': '{count} 个路径',
   '{count} paths': '{count} 个路径',
+  '{shown} of {total} paths (sampled)': '共 {total} 个路径（已采样 {shown} 个）',
+  '{count} paths (truncated)': '{count} 个路径（已截断）',
+  '{count} provider': '{count} 个提供器',
+  '{count} providers': '{count} 个提供器',
   '{count} item': '{count} 项',
   '{count} items': '{count} 项',
   '{count} source': '{count} 个来源',

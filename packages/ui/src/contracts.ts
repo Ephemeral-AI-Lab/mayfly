@@ -42,9 +42,10 @@ export interface MayflyInlineSpan {
   readonly variant?: MayflyLoaderVariant
   /**
    * A one-row line wider than its row takes from its elastic spans before it clips its end, so what follows them survives:
-   * the widest shortens behind an ellipsis, and once it would keep fewer than 3 cells all of them go. Wrapping rows ignore it.
+   * the widest shortens behind an ellipsis (`true` or `'end'` clips the end, `'middle'` elides the middle, `'start'` elides
+   * the start), and once it would keep fewer than 3 cells all of them go. Wrapping rows ignore it.
    */
-  readonly elastic?: boolean
+  readonly elastic?: boolean | 'end' | 'middle' | 'start'
 }
 export interface MayflyField { readonly label: string, readonly value: readonly MayflyInlineSpan[] }
 

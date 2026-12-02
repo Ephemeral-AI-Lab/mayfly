@@ -9,11 +9,13 @@
 /** Upper bound, in graphemes, of one detail. */
 export const LIVE_DETAIL_MAX_CHARS = 160
 
-/** Argument keys consulted for a detail, in priority order (upstream list). */
+/** Argument keys consulted for a detail, in priority order. */
 const LIVE_DETAIL_KEYS = [
-  'title', 'description', 'objective', 'task', 'task_name', 'name', 'question', 'questions', 'prompt',
+  'title', 'description', 'subject', 'objective', 'task', 'task_name', 'name', 'question', 'questions', 'prompt',
   'message', 'command', 'cmd', 'queries', 'query', 'pattern', 'url', 'uri', 'file_path', 'path',
   'target', 'action', 'status',
+  'agent', 'server', 'branch', 'from', 'to', 'source', 'sessionId', 'session_id', 'seq', 'id',
+  'task_id', 'input', 'provider', 'method',
 ]
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })

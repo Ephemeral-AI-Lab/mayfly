@@ -5,6 +5,8 @@ import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { ActivityRow } from '../../src/components/activity-row.ts'
 import type { MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
+import type { RemoteLiveActivity } from '../../src/conversation/live.ts'
+import type { TranscriptModel } from '../../src/frontend/models.ts'
 import { mountActivityFeature } from '../../src/app/features/activity.ts'
 import { approvalFixture, flushApproval } from './approval-feature-fixture.ts'
 import { plain } from './render-fixture.ts'
@@ -17,6 +19,21 @@ async function fixture(initial?: Readonly<Record<string, unknown>>, conversation
   vi.spyOn(f.options.hosts, 'current').mockImplementation(() => {
     const selection = current()
     return selection === undefined ? undefined : { ...selection, ...kind === undefined ? {} : { kind } }
+  })
+  let liveActivity: RemoteLiveActivity | undefined
+  let transcriptModel: TranscriptModel | undefined
+  let cwd: string | undefined = '/work/mayfly'
+  const liveListeners = new Set<() => void>()
+  Object.assign(f.options, {
+    activity: {
+      model: () => transcriptModel,
+      liveActivity: () => liveActivity,
+      cwd: () => cwd,
+      subscribe: (listener: () => void) => {
+        liveListeners.add(listener)
+        return () => { liveListeners.delete(listener) }
+      },
+    },
   })
   // The fold always carries the list of spawns; these facts are written by hand.
   const setFacts = f.facts.set.bind(f.facts)
@@ -35,7 +52,16 @@ async function fixture(initial?: Readonly<Record<string, unknown>>, conversation
   }
   const active = (turn = 1, extra: Readonly<Record<string, unknown>> = {}) => f.facts.set({ active: true, phase: 'tool', turn, flowDownChars: 0, inFlight: [{ callId: 'probe', name: 'ParityProbe' }], ...extra })
   const idle = (turn = 1) => f.facts.set({ active: false, phase: 'idle', turn, flowDownChars: 0, inFlight: [] })
-  return { ...f, node, rows, active, idle, disposeActivity: dispose }
+  const setLive = (next: RemoteLiveActivity | undefined, notify = true) => {
+    liveActivity = next
+    if (notify) for (const listener of [...liveListeners]) listener()
+  }
+  const setModel = (next: TranscriptModel | undefined, notify = false) => {
+    transcriptModel = next
+    if (notify) for (const listener of [...liveListeners]) listener()
+  }
+  const setCwd = (next: string | undefined) => { cwd = next }
+  return { ...f, node, rows, active, idle, setLive, setModel, setCwd, liveListeners, disposeActivity: dispose }
 }
 
 describe('Remote shared activity and approval waiting', () => {
@@ -125,17 +151,22 @@ describe('Remote shared activity and approval waiting', () => {
     const f = await fixture()
     f.active(1, { phase: 'waiting', inFlight: [] })
     expect(f.rows()[1]).toContain('Deep diving')
-    f.ctx.emit('mayfly/preparing-calls', [{ callId: 'w', name: 'write' }])
+    f.setLive({
+      attemptId: 'a1', turn: 1, step: 0, phase: 'preparing', chars: 40, receivedAt: Date.now(),
+      preparing: [{ callId: 'w', name: 'write', arguments: '{"file_path":"/work/mayfly/src/a.ts"}', startedAt: Date.now() }],
+    })
     expect(f.rows()[1]).toContain('Preparing to write files')
     f.active(1, { phase: 'tool', inFlight: [{ callId: 'r', name: 'read', startedAt: 0 }] })
     expect(f.rows()[1]).toContain('Running 2 tools')
     expect(f.rows()[2]).toContain('Read · Write')
-    f.ctx.emit('mayfly/preparing-calls', [])
+    f.setLive(undefined)
     f.active(1, { phase: 'waiting', inFlight: [] })
     expect(f.rows()[1]).toContain('Deep diving')
+    const stale = [...f.liveListeners]
     f.disposeActivity()
-    f.ctx.emit('mayfly/preparing-calls', [{ callId: 'late', name: 'write' }])
+    for (const listener of stale) listener()
     expect(f.node()).toBeNull()
+    expect(f.liveListeners.size).toBe(0)
   })
   it('keeps waiting visible above a decision and hides activity beneath an ordinary panel', async () => {
     const f = await fixture(); f.active()
@@ -335,6 +366,129 @@ describe('Remote shared activity and approval waiting', () => {
     f.idle()
     expect(upserts.filter(node => node === null)).toHaveLength(1)
     off()
+  })
+
+  it('streams live Thinking/Writing/Preparing phases, ↑/↓ counters, and clock-skew-safe untranslated tok/s on tick without per-chunk recompilation', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(100_000)
+    const f = await fixture()
+    const upserts: unknown[] = []
+    const off = f.ctx.mayflyPanes.subscribe(delta => { if (delta.kind === 'upsert' && delta.entry.id === 'mayfly.pane.activity') upserts.push(delta.entry.node) })
+    f.active(1, { phase: 'waiting', inFlight: [], turnStartedAt: 98_000, epochTokens: 31_225, epochOutputTokens: 300 })
+    upserts.length = 0
+
+    // Live thinking with remote Host clock lagging 20s behind local clock: receivedAt keeps TPS alive.
+    f.setLive({
+      attemptId: 'a1', turn: 1, step: 1, phase: 'thinking', chars: 400,
+      outputProgress: { chars: 400, initialChars: 40, startedAt: 79_000, updatedAt: 80_000 },
+      receivedAt: 100_000, preparing: [],
+    }, true)
+    expect(upserts).toHaveLength(1)
+    expect(f.rows(120)[1]).toContain('↑30.2k ↓400')
+    expect(f.rows(120)[1]).toContain('90 tok/s')
+
+    // Pure character/token growth does NOT notify immediately (zero bottom-lane recompilation); 1s tick pulls it.
+    f.setLive({
+      attemptId: 'a1', turn: 1, step: 1, phase: 'thinking', chars: 800,
+      outputProgress: { chars: 800, initialChars: 40, startedAt: 79_000, updatedAt: 81_000 },
+      receivedAt: 101_000, preparing: [],
+    }, false)
+    expect(upserts).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(upserts).toHaveLength(2)
+    expect(f.rows(120)[1]).toContain('↑30.2k ↓500')
+    expect(f.rows(120)[1]).toContain('95 tok/s')
+
+    // ZH locale translates phase label while keeping 'tok/s' untranslated.
+    f.locale('zh')
+    f.setLive({
+      attemptId: 'a1', turn: 1, step: 1, phase: 'composing', chars: 1360,
+      outputProgress: { chars: 560, initialChars: 40, startedAt: 80_000, updatedAt: 81_000 },
+      receivedAt: 101_000, preparing: [],
+    }, true)
+    expect(f.rows(120)[1]).toContain('输出中')
+    expect(f.rows(120)[1]).toContain('↑30.2k ↓640')
+    expect(f.rows(120)[1]).toContain('130 tok/s')
+
+    // Preparing Bash keeps elapsed + ↑/↓ + tok/s AND shows semantic summary on Line 2.
+    f.locale('en')
+    f.setModel({
+      kind: 'transcript', id: 'm', generation: 1, entries: [],
+      live: {
+        turn: 1, step: 1,
+        entries: [{
+          kind: 'transcript-tool', id: 'tool:b1', seq: 1, updatedSeq: 1, turn: 1, step: 1, callId: 'b1',
+          name: 'bash', family: 'command', activity: 'commands', detail: '',
+          arguments: '{"description":"Run transcript and tool-line tests","command":"pnpm test"}',
+          startedAt: 99_000, preparing: { characters: 72 },
+        }],
+      },
+    } as unknown as TranscriptModel)
+    f.setLive({
+      attemptId: 'a1', turn: 1, step: 1, phase: 'preparing', chars: 1400,
+      outputProgress: { chars: 400, initialChars: 40, startedAt: 80_000, updatedAt: 81_000 },
+      receivedAt: 101_000,
+      preparing: [{ callId: 'b1', name: 'bash', arguments: '{"description":"Run transcript and tool-line tests"}', startedAt: 99_000 }],
+    }, true)
+    expect(f.rows(120)[1]).toContain('Preparing to run commands')
+    expect(f.rows(120)[1]).toContain('2s')
+    expect(f.rows(120)[1]).toContain('↑30.2k ↓650')
+    expect(f.rows(120)[1]).toContain('90 tok/s')
+    expect(f.rows(120)[2]).toContain('⎿ Bash · Run transcript and tool-line tests')
+
+    // Once committed as a single running tool, shows call elapsed + ↑/↓ without stale tok/s, and keeps Line 2 summary.
+    f.setLive(undefined, false)
+    f.setModel({
+      kind: 'transcript', id: 'm', generation: 1,
+      entries: [{
+        kind: 'transcript-command-group', id: 'cg1', seq: 2, updatedSeq: 2, turn: 1, step: 1,
+        commands: [{
+          callId: 'b1', activity: 'commands', detail: 'pnpm test', seq: 2, updatedSeq: 2, turn: 1, step: 1,
+          name: 'bash', startedAt: 99_000, command: 'pnpm test', description: 'Run transcript and tool-line tests', state: 'pending',
+        }],
+      }],
+    } as unknown as TranscriptModel)
+    f.active(1, { phase: 'tool', turnStartedAt: 98_000, epochTokens: 31_225, epochOutputTokens: 650, inFlight: [{ callId: 'b1', name: 'bash', startedAt: 99_000 }] })
+    expect(f.rows(120)[1]).toContain('Running commands')
+    expect(f.rows(120)[1]).toContain('2s')
+    expect(f.rows(120)[1]).toContain('↑29.9k ↓650')
+    expect(f.rows(120)[1]).not.toContain('tok/s')
+    expect(f.rows(120)[2]).toContain('⎿ Bash · Run transcript and tool-line tests')
+    off()
+  })
+
+  it('shows waiting queue position (1/3) and the pending approval call semantic summary on Line 2', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    const f = await fixture()
+    f.setModel({
+      kind: 'transcript', id: 'm', generation: 1,
+      entries: [{
+        kind: 'transcript-command-group', id: 'cg1', seq: 1, updatedSeq: 1, turn: 1, step: 0,
+        commands: [{
+          callId: 'rm-1', activity: 'commands', detail: 'rm -rf dist', seq: 1, updatedSeq: 1, turn: 1, step: 0,
+          name: 'bash', startedAt: 9_000, command: 'rm -rf dist', description: 'Remove build outputs and prune cache', state: 'pending',
+        }],
+      }],
+    } as unknown as TranscriptModel)
+    f.active(1, { inFlight: [{ callId: 'rm-1', name: 'bash', startedAt: 9_000 }] })
+    const p1 = f.request({ callId: 'rm-1' as never, toolName: 'bash', reason: 'Deletes files' })
+    const p2 = f.request({ callId: 'rm-2' as never, toolName: 'bash', reason: 'Second' })
+    const p3 = f.request({ callId: 'rm-3' as never, toolName: 'bash', reason: 'Third' })
+    expect(f.rows(120)[1]).toContain('Waiting for your approval · 0s · 1/3')
+    expect(f.rows(120)[2]).toContain('⎿ Bash · Remove build outputs and prune cache')
+    // Dismiss all three approvals cleanly.
+    f.model().requestClose(); await p1
+    f.model().requestClose(); await p2
+    f.model().requestClose(); await p3
+    // Approval without callId falls back to matching pending toolName; multi-question waiting shows 1/2.
+    const p4 = f.request({ toolName: 'bash' })
+    expect(f.rows(120)[2]).toContain('⎿ Bash · Remove build outputs and prune cache')
+    f.model().requestClose(); await p4
+    f.idle()
+    f.questions.set({ active: [{ callId: 'q1' }, { callId: 'q2' }] })
+    expect(f.rows(120)[1]).toContain('Waiting for your answer · 0s · 1/2')
+    f.questions.set({ active: [] })
   })
 })
 

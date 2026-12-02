@@ -1,6 +1,6 @@
 /** How a call to an MCP tool reads: the public name, the arguments on a line and under it, and a result that is JSON. @module @ephemeral-ai/mayfly/tests/transcript/tool-calls-mcp */
 import { describe, expect, it } from 'vitest'
-import { mcpArguments, mcpNameOf, mcpResultRows } from '../../src/transcript/tool-calls-mcp.ts'
+import { isMcpResourceTool, mcpArguments, mcpNameOf, mcpResultRows, prettyJson, stripMcpResourcePrefix } from '../../src/transcript/tool-calls-mcp.ts'
 
 describe('the name of an MCP tool', () => {
   it('reads as its server and tool, and a double underscore after the first belongs to the tool', () => {
@@ -17,22 +17,40 @@ describe('the name of an MCP tool', () => {
     expect(mcpNameOf('mcp__server__')).toEqual({ tool: 'server__' })
     expect(mcpNameOf('mcp____tool')).toEqual({ tool: '__tool' })
   })
+
+  it('recognizes built-in MCP resource tools and takes their server from arguments', () => {
+    expect(isMcpResourceTool('read_mcp_resource')).toBe(true)
+    expect(isMcpResourceTool('list_mcp_resources')).toBe(true)
+    expect(isMcpResourceTool('list_mcp_resource_templates')).toBe(true)
+    expect(isMcpResourceTool('mcp__s__t')).toBe(false)
+    expect(mcpNameOf('read_mcp_resource', 'docs')).toEqual({ server: 'docs', tool: 'read_mcp_resource' })
+    expect(mcpNameOf('read_mcp_resource')).toEqual({ tool: 'read_mcp_resource' })
+    expect(stripMcpResourcePrefix('MCP server: docs\n{"uri":"file:///a"}')).toBe('{"uri":"file:///a"}')
+    expect(stripMcpResourcePrefix('plain text')).toBe('plain text')
+  })
 })
 
 describe('the arguments of an MCP call', () => {
-  const of = (args: unknown) => mcpArguments(JSON.stringify(args))
+  const of = (args: unknown, omit?: ReadonlySet<string>) => mcpArguments(JSON.stringify(args), omit)
 
   it('has nothing to say about no arguments, or arguments that are not an object', () => {
     expect(of({})).toEqual({})
     expect(of([1])).toEqual({})
   })
 
-  it('reads a lone scalar as its value, on one line and within the line\'s bound', () => {
+  it('reads a lone scalar as its value, preserving fullArgs whenever clipped', () => {
     expect(of({ url: 'https://pi.dev' })).toEqual({ target: 'https://pi.dev' })
     expect(of({ limit: 3 })).toEqual({ target: '3' })
     expect(of({ all: null })).toEqual({ target: 'null' })
     expect(of({ query: 'two\n  lines' })).toEqual({ target: 'two lines' })
-    expect(of({ query: 'x'.repeat(90) }).target).toHaveLength(60)
+    const long = of({ query: 'x'.repeat(90) })
+    expect(long.target).toHaveLength(60)
+    expect(long.fullArgs).toBe(JSON.stringify({ query: 'x'.repeat(90) }, null, 2))
+  })
+
+  it('omits keys surfaced elsewhere (such as server on MCP resource tools)', () => {
+    expect(of({ server: 'docs', uri: 'file:///readme.md' }, new Set(['server']))).toEqual({ target: 'file:///readme.md' })
+    expect(of({ server: 'docs' }, new Set(['server']))).toEqual({})
   })
 
   it('reads several as key=value, quoting a string only where it could not be told apart', () => {
@@ -42,27 +60,48 @@ describe('the arguments of an MCP call', () => {
     expect(of({ a: '', b: true })).toEqual({ target: 'a="", b=true' })
   })
 
-  it('shows at most three on the line and counts the rest, which the row lists', () => {
-    expect(of({ a: 1, b: 2, c: 3, d: 4, e: 5 })).toEqual({ target: 'a=1, b=2, c=3, +2', args: 'd=4 · e=5' })
-  })
-
-  it('leaves what nests to the row, and counts it even when nothing is on the line beside it', () => {
-    expect(of({ title: 'x', labels: ['docs'] })).toEqual({ target: 'title=x, +1', args: 'labels=["docs"]' })
-    expect(of({ filter: { a: 1 } })).toEqual({ target: '+1', args: 'filter={"a":1}' })
-  })
-
-  it('gives a later scalar that does not fit to the row, cut there, while a shorter one after it keeps its place', () => {
-    const long = 'Draft the notes for 0.1.5 and link every merged change.'
-    expect(of({ title: 'Release notes', description: long, draft: true })).toEqual({
-      target: 'title="Release notes", draft=true, +1',
-      args: `description=${JSON.stringify(`${long.slice(0, 29)}…`)}`,
+  it('shows at most three on the line, counts the rest, and preserves fullArgs JSON', () => {
+    expect(of({ a: 1, b: 2, c: 3, d: 4, e: 5 })).toEqual({
+      target: 'a=1, b=2, c=3, +2',
+      args: 'd=4 · e=5',
+      fullArgs: JSON.stringify({ a: 1, b: 2, c: 3, d: 4, e: 5 }, null, 2),
     })
   })
 
-  it('cuts a first argument too long for the line rather than lose it', () => {
-    const { target } = of({ description: 'x'.repeat(90), draft: true })
+  it('shows concise inline placeholders for nested args and preserves fullArgs JSON', () => {
+    expect(of({ title: 'x', labels: ['docs'] })).toEqual({
+      target: 'title=x, labels=[1]',
+      args: 'labels=["docs"]',
+      fullArgs: JSON.stringify({ title: 'x', labels: ['docs'] }, null, 2),
+    })
+    expect(of({ filter: { a: 1 } })).toEqual({
+      target: 'filter={…}',
+      args: 'filter={"a":1}',
+      fullArgs: JSON.stringify({ filter: { a: 1 } }, null, 2),
+    })
+    expect(of({ emptyObj: {}, emptyArr: [] })).toEqual({
+      target: 'emptyObj={}, emptyArr=[]',
+      args: 'emptyObj={} · emptyArr=[]',
+      fullArgs: JSON.stringify({ emptyObj: {}, emptyArr: [] }, null, 2),
+    })
+  })
+
+  it('gives a later scalar that does not fit to the row, while preserving fullArgs', () => {
+    const long = 'Draft the notes for 0.1.5 and link every merged change.'
+    const payload = { title: 'Release notes', description: long, draft: true }
+    expect(of(payload)).toEqual({
+      target: 'title="Release notes", draft=true, +1',
+      args: `description=${JSON.stringify(`${long.slice(0, 29)}…`)}`,
+      fullArgs: JSON.stringify(payload, null, 2),
+    })
+  })
+
+  it('cuts a first argument too long for the line rather than lose it, preserving fullArgs', () => {
+    const payload = { description: 'x'.repeat(90), draft: true }
+    const { target, fullArgs } = of(payload)
     expect(target).toMatch(/^description=x+…, \+1$/u)
     expect(target!.length).toBeLessThan(70)
+    expect(fullArgs).toBe(JSON.stringify(payload, null, 2))
   })
 
   it('keeps a value a key leaves no room for to at least its ellipsis', () => {
@@ -82,10 +121,17 @@ describe('the result of an MCP call', () => {
     expect(mcpResultRows('ENG-212 Selection reset')).toBeUndefined()
     expect(mcpResultRows('42')).toBeUndefined()
     expect(mcpResultRows('null')).toBeUndefined()
+    expect(prettyJson('plain')).toBeUndefined()
+    expect(prettyJson('42')).toBeUndefined()
+    expect(prettyJson('{"a":1}')).toBe('{\n  "a": 1\n}')
+    expect(prettyJson('[1,2]')).toBe('[\n  1,\n  2\n]')
   })
 
-  it('reads a list as a row per item, an object by its values in the server\'s order', () => {
-    expect(of([{ number: 1423, title: 'Lost selection', state: 'open' }, 'plain', 3])).toEqual({ lines: ['1423 · Lost selection · open', 'plain', '3'], items: 3 })
+  it('reads a list preserving object key names in the server\'s order', () => {
+    expect(of([{ number: 1423, title: 'Lost selection', state: 'open' }, {}, 'plain', 3])).toEqual({
+      lines: ['number: 1423 · title: Lost selection · state: open', '{}', 'plain', '3'],
+      items: 4,
+    })
     expect(of([])).toEqual({ lines: [], items: 0 })
   })
 

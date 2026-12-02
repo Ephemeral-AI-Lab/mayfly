@@ -4,12 +4,14 @@ const checkpoint = name => ({ step: 'checkpoint', name })
 
 export const SPLIT_QUESTION_STEPS = Object.freeze([
   { step: 'until', text: 'Ask anything' },
-  ...send('native:question:one'), { step: 'until', text: 'Choose a delivery route' },
+  // The AskUserQuestion card and activity pane show the question text before the wizard opens;
+  // wait for an option inside the wizard itself so checkpoints and keys hit the prompt.
+  ...send('native:question:one'), { step: 'until', text: 'First route' },
   checkpoint('question-one'), { step: 'resize', cols: 40, rows: 16 }, checkpoint('question-one-narrow'),
   { step: 'resize', cols: 120, rows: 40 }, checkpoint('question-one-wide'),
   { step: 'resize', cols: 80, rows: 24 }, { step: 'key', name: '2' },
   { step: 'until', text: 'Native question finished: one' }, checkpoint('question-one-answered'),
-  ...send('native:question:wizard'), { step: 'until', text: 'Choose a delivery route' },
+  ...send('native:question:wizard'), { step: 'until', text: 'First route' },
   checkpoint('question-wizard-route'), { step: 'key', name: '1' },
   { step: 'until', text: 'Choose the scopes' }, checkpoint('question-wizard-scopes'),
   { step: 'key', name: 'space' }, { step: 'key', name: 'down' }, { step: 'key', name: 'space' }, { step: 'key', name: 'enter' },

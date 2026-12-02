@@ -151,10 +151,15 @@ function activityOf(member: AgentMember, entry: ChildEntry | undefined, t: Mayfl
 }
 
 /** The figures at the right edge: in, out, the rate while it streams, and the time last. A figure not there yet is left out. */
-function figuresOf(member: AgentMember, entry: ChildEntry | undefined, now: number): readonly MayflyInlineSpan[] {
+function figuresOf(
+  member: AgentMember,
+  entry: ChildEntry | undefined,
+  now: number,
+  receivedAt?: number,
+): readonly MayflyInlineSpan[] {
   const estimate = Math.floor((entry?.liveChars ?? 0) / 4)
   const out = (entry?.outputTokens ?? 0) + (isLive(member) ? estimate : 0)
-  const rate = isLive(member) ? remoteOutputRate(entry?.outputProgress, now) : ''
+  const rate = isLive(member) ? remoteOutputRate(entry?.outputProgress, now, receivedAt) : ''
   const counts = [
     entry?.inputTokens === undefined || entry.inputTokens === 0 ? undefined : `↑${formatTokens(entry.inputTokens)}`,
     out === 0 ? undefined : `↓${formatTokens(out)}`,
@@ -171,6 +176,7 @@ function rowOf(
   now: number,
   t: MayflyTranslate,
   group?: string | undefined,
+  receivedAt?: number,
 ): MayflyListItem {
   const activity = activityOf(member, entry, t)
   const unavailableActions = {
@@ -186,7 +192,7 @@ function rowOf(
       { spans: [{ text: member.label }], max: 32 },
       { spans: activity === '' ? [] : [{ text: activity, tone: member.state === 'failed' ? 'danger' : 'muted' }], shed: 1 },
     ],
-    right: figuresOf(member, entry, now),
+    right: figuresOf(member, entry, now, receivedAt),
     ...member.childId === undefined ? { disabled: true } : {},
     ...(Object.keys(unavailableActions).length === 0 ? {} : { unavailableActions }),
   }
@@ -376,6 +382,7 @@ export function agentsPanel(
   teamT: MayflyTranslate = t,
   swarm?: MayflySwarmStatus | undefined,
   displayedSessionId?: string | undefined,
+  progressReceivedAt?: ReadonlyMap<string, number>,
 ): MayflyUiNode | null {
   const byId = new Map(tree.flatMap(entry => entry.kind === 'child' ? [[String(entry.id), entry] as const] : []))
   if (swarm?.enabled === true) {
@@ -429,7 +436,7 @@ export function agentsPanel(
   const agentGroup = hasTasks ? t('Subagents') : undefined
   const items: MayflyListItem[] = [
     ...orderedTasks.map(task => taskRow(task, t, teamT)),
-    ...ordered.map(member => rowOf(member, entryOf(member), blockedText(entryOf(member), member), now, t, agentGroup)),
+    ...ordered.map(member => rowOf(member, entryOf(member), blockedText(entryOf(member), member), now, t, agentGroup, member.childId === undefined ? undefined : progressReceivedAt?.get(member.childId))),
   ]
   const showTeamAction = team !== undefined && (team.enabled || hasTasks || hasFailure)
   const actions = ui.actions({

@@ -225,21 +225,27 @@ describe('RemoteSideViews', () => {
   })
 
   it('publishes the displayed source without replaying command feedback and keeps primary navigation stable', () => {
-    const { side, transcript } = mount()
+    const onModel = vi.fn()
+    const { side, transcript } = mount({ onModel })
     const setView = vi.spyOn(transcript, 'setView')
     const a = binding('a'), b = binding('b')
     side.showPrimary()
+    expect(side.snapshot()).toBeUndefined()
+    expect(side.liveActivity()).toBeUndefined()
     expect(side.closeTarget()).toBeUndefined()
     side.present(a.face, { ref: ref('a'), cwd: '' })
     const source = setView.mock.lastCall?.[1]
     expect(typeof source).toBe('function')
     if (typeof source !== 'function') throw new Error('The side view must borrow its live source')
     expect(source()).toMatchObject({ kind: 'transcript' })
+    expect(side.snapshot()).toBe(source())
+    expect(side.liveActivity()).toBeUndefined()
     expect(side.navigation()).toEqual({ counterpart: 'primary', close: 'subagent' })
     const done = (seq: number, text?: string): SessionEventLikeEntry => ({ type: 'event', event: {
       type: 'command/done', seq: SessionSeq(seq), time: seq, data: { commandId: 'command', kind: 'success', ...text === undefined ? {} : { text } },
     } } as unknown as SessionEventLikeEntry)
     a.append(done(1, 'visible command'))
+    expect(onModel).toHaveBeenCalled()
     expect(JSON.stringify(source())).not.toContain('visible command')
     a.append(done(2))
     expect(JSON.stringify(source())).not.toContain('command/done')

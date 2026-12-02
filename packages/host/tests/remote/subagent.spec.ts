@@ -78,11 +78,47 @@ describe('subagentTree', () => {
     expect(rows[0]).toMatchObject({ label: 'Native workflow label', tokens: 0, toolCount: 0, settledMs: 0, activeSince: 0 })
     expect(rows[0]).toMatchObject({ inputTokens: 0 })
     expect(rows[0]).not.toHaveProperty('outputTokens')
-    if (phase === 'waiting') { expect(rows[0]).not.toHaveProperty('streamPhase'); expect(rows[0]).not.toHaveProperty('liveChars') }
-    else expect(rows[0]).toMatchObject({ streamPhase: phase, liveChars: 7 })
+    if (phase === 'waiting') {
+      expect(rows[0]).not.toHaveProperty('streamPhase')
+      expect(rows[0]).not.toHaveProperty('liveChars')
+      expect(rows[0]).not.toHaveProperty('outputProgress')
+    } else {
+      expect(rows[0]).toMatchObject({ streamPhase: phase, liveChars: 7, outputProgress: { chars: 7, initialChars: 7, startedAt: 1, updatedAt: 1 } })
+    }
     expect(rows[1]).toMatchObject({ stopBlocked: 'parent-not-live' })
     expect(rows[2]).not.toHaveProperty('label')
     expect(f.workflows.snapshot).toHaveBeenCalledOnce()
+  })
+
+  it('prefers live activeAttempt outputProgress over stale durable facts, including during tool-call preparation', async () => {
+    const f = fixture([child('leaf')])
+    f.resident('leaf', 'running')
+    f.opening.mockResolvedValueOnce({
+      done: false,
+      value: {
+        type: 'snapshot',
+        assistantStream: {
+          revision: 3,
+          activeAttempt: {
+            stream: [
+              { type: 'chunk', time: 100, chunk: { type: 'tool-call-delta', index: 0, id: 'c1', name: 'write', argumentsDelta: '{"file_path":"a.ts",' } },
+              { type: 'chunk', time: 600, chunk: { type: 'tool-call-delta', index: 0, id: 'c1', argumentsDelta: '"content":"hello world"}' } },
+            ],
+          },
+        },
+      },
+    } as never)
+    f.values.set('leaf', {
+      mayflyConversationFacts: {
+        epochTokens: 200,
+        outputProgress: { chars: 4, initialChars: 4, startedAt: 1, updatedAt: 1 },
+      },
+    })
+    const rows = await f.tree()
+    expect(rows[0]).toMatchObject({
+      liveChars: 44,
+      outputProgress: { chars: 44, initialChars: 20, startedAt: 100, updatedAt: 600 },
+    })
   })
 
   it('does not invent a workflow label or metrics and supports a passive cold root', async () => {
