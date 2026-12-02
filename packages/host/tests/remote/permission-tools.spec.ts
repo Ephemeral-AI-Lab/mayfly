@@ -228,19 +228,9 @@ describe('DangerFullAccessToolCoordinator', () => {
     await ctx.fiber.dispose()
   })
 
-  it('tolerates minimal host contexts without list, guard, on, or getSectionOrder', async () => {
+  it('tolerates unmounted services at construction time (late sibling mount) and getSectionOrder throwing', async () => {
     const ctx = new Context()
     const sections: Array<{ readonly order: number }> = []
-    ctx.provide('agents', { get: () => undefined })
-    ctx.provide('sessions', { get: () => undefined })
-    ctx.provide('permissionPresets', {})
-    ctx.provide('tools', {})
-    ctx.provide('systemPrompt', {
-      section: (spec: { readonly order: number }) => {
-        sections.push(spec)
-        return vi.fn()
-      },
-    })
     let coord!: DangerFullAccessToolCoordinator
     const fiber = ctx.plugin({
       name: 'minimal-danger-coord',
@@ -249,6 +239,19 @@ describe('DangerFullAccessToolCoordinator', () => {
       },
     })
     await fiber
+    // Provide sibling services AFTER DangerFullAccessToolCoordinator constructed (just like real Cordis loader!)
+    ctx.provide('agents', { get: () => undefined })
+    ctx.provide('sessions', { get: () => undefined })
+    ctx.provide('permissionPresets', {})
+    ctx.provide('tools', {})
+    ctx.provide('systemPrompt', {
+      getSectionOrder: () => { throw new Error('unknown anchor') },
+      section: (spec: { readonly order: number }) => {
+        sections.push(spec)
+        return vi.fn()
+      },
+    })
+    await new Promise(resolve => { setTimeout(resolve, 10) })
     const dummySession = { id: SessionId('s1'), header: {} } as unknown as Session
     expect(coord.isDangerFullAccessSession(dummySession)).toBe(false)
     expect(sections[0]?.order).toBe(250)

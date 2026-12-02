@@ -51,6 +51,15 @@ interface SessionHeaderWithParent {
   readonly parentSession?: string
 }
 
+interface AgentsServiceLike {
+  get?(id: SessionId): Agent | undefined
+  list?(): readonly Agent[]
+}
+
+interface SessionsServiceLike {
+  get?(id: SessionId): Session | undefined
+}
+
 /**
  * Fiber-owned coordinator restricting `ask_user_question` for Sessions running
  * under `danger-full-access` (including their delegated child subagents).
@@ -63,16 +72,23 @@ export class DangerFullAccessToolCoordinator {
   constructor(ctx: Context) {
     this.ctx = ctx
 
-    const listAgents = (ctx.agents as { list?: () => readonly Agent[] } | undefined)?.list
-    if (typeof listAgents === 'function') {
-      for (const agent of listAgents.call(ctx.agents)) {
+    const initialAgents = ctx.get('agents') as AgentsServiceLike | undefined
+    if (typeof initialAgents?.list === 'function') {
+      for (const agent of initialAgents.list()) {
         this.syncAgent(agent)
       }
     }
 
     ctx.inject(['systemPrompt'], promptCtx => {
       const sp = promptCtx.get('systemPrompt') as SystemPromptLike
-      const order = typeof sp.getSectionOrder === 'function' ? sp.getSectionOrder('TOOL_SUBAGENT') + 12 : 250
+      let order = 250
+      if (typeof sp.getSectionOrder === 'function') {
+        try {
+          order = sp.getSectionOrder('TOOL_SUBAGENT') + 12
+        } catch {
+          order = 250
+        }
+      }
       promptCtx.effect(() => sp.section({
         name: DANGER_FULL_ACCESS_PROMPT_SECTION,
         order,
@@ -82,6 +98,24 @@ export class DangerFullAccessToolCoordinator {
             ? DANGER_FULL_ACCESS_PROMPT_TEXT
             : ''
         ),
+      }))
+    })
+
+    ctx.inject(['tools'], toolCtx => {
+      const tools = toolCtx.get('tools') as RestrictableToolsLike | undefined
+      if (typeof tools?.guard !== 'function') return
+      toolCtx.effect(() => tools.guard!((name, _args, exec) => {
+        if (
+          !this.disposed
+          && name === ASK_USER_QUESTION_TOOL
+          && exec.agent !== undefined
+          && this.isDangerFullAccessSession(exec.agent.session)
+        ) {
+          throw new HarnessError(
+            'ask_user_question is disabled under permission preset "danger-full-access"; proceed autonomously without asking the user.',
+            'ASK_USER_DISABLED_IN_DANGER_FULL_ACCESS',
+          )
+        }
       }))
     })
 
@@ -108,23 +142,6 @@ export class DangerFullAccessToolCoordinator {
         }))
       }
 
-      const tools = ctx.get('tools') as RestrictableToolsLike | undefined
-      if (typeof tools?.guard === 'function') {
-        cleanups.push(tools.guard((name, _args, exec) => {
-          if (
-            !this.disposed
-            && name === ASK_USER_QUESTION_TOOL
-            && exec.agent !== undefined
-            && this.isDangerFullAccessSession(exec.agent.session)
-          ) {
-            throw new HarnessError(
-              'ask_user_question is disabled under permission preset "danger-full-access"; proceed autonomously without asking the user.',
-              'ASK_USER_DISABLED_IN_DANGER_FULL_ACCESS',
-            )
-          }
-        }))
-      }
-
       return () => {
         this.disposed = true
         for (const cleanup of cleanups.splice(0).reverse()) cleanup()
@@ -137,6 +154,7 @@ export class DangerFullAccessToolCoordinator {
   /** Whether `session` (or an ancestor Session in its lineage) is in `danger-full-access`. */
   isDangerFullAccessSession(session: Session | undefined): boolean {
     if (session === undefined) return false
+    const sessions = this.ctx.get('sessions') as SessionsServiceLike | undefined
     const visited = new Set<string>()
     let current: Session | undefined = session
     while (current !== undefined) {
@@ -146,7 +164,7 @@ export class DangerFullAccessToolCoordinator {
       if (this.isDirectSessionDangerFullAccess(current)) return true
       const parentId = (current.header as SessionHeaderWithParent | undefined)?.parentSession
       if (typeof parentId !== 'string' || parentId === '') break
-      current = this.ctx.sessions?.get(SessionId(parentId))
+      current = sessions?.get?.(SessionId(parentId))
     }
     return false
   }
@@ -177,12 +195,12 @@ export class DangerFullAccessToolCoordinator {
 
   private syncSessionTree(changedSessionId: string): void {
     if (this.disposed) return
-    const direct = this.ctx.agents?.get(SessionId(changedSessionId))
+    const agents = this.ctx.get('agents') as AgentsServiceLike | undefined
+    const direct = agents?.get?.(SessionId(changedSessionId))
     if (direct !== undefined) this.syncAgent(direct)
 
-    const listAgents = (this.ctx.agents as { list?: () => readonly Agent[] } | undefined)?.list
-    if (typeof listAgents !== 'function') return
-    for (const candidate of listAgents.call(this.ctx.agents)) {
+    if (typeof agents?.list !== 'function') return
+    for (const candidate of agents.list()) {
       if (String(candidate.id) === changedSessionId) continue
       if (this.hasAncestor(candidate.session, changedSessionId)) {
         this.syncAgent(candidate)
@@ -191,6 +209,7 @@ export class DangerFullAccessToolCoordinator {
   }
 
   private hasAncestor(session: Session | undefined, ancestorId: string): boolean {
+    const sessions = this.ctx.get('sessions') as SessionsServiceLike | undefined
     const visited = new Set<string>()
     let current = session
     while (current !== undefined) {
@@ -200,7 +219,7 @@ export class DangerFullAccessToolCoordinator {
       const parentId = (current.header as SessionHeaderWithParent | undefined)?.parentSession
       if (typeof parentId !== 'string' || parentId === '') return false
       if (parentId === ancestorId) return true
-      current = this.ctx.sessions?.get(SessionId(parentId))
+      current = sessions?.get?.(SessionId(parentId))
     }
     return false
   }
