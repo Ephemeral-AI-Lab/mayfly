@@ -519,5 +519,32 @@ describe('file & search rich tool rendering', () => {
       const rows = drawn({ queued: [], turns: [{ id: 'turn:1', number: 1, rows: [{ kind: 'tool', id: 'w1', state: 'ok', name: 'Read', target: 'packages/mayfly/src/transcript/very/long/path/tool-calls.ts', targetCut: 'middle', code: { text: 'const veryLongIdentifierName = 1234567890', language: 'typescript', start: 42, numbered: true } }] }] }, width)
       for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width)
     }
+    // Non-last expanded group items paint a clean 6-space margin instead of a severed 1-row `│` guide stub.
+    const multiGroupRows = drawn({
+      queued: [],
+      turns: [{
+        id: 'turn:1', number: 1,
+        rows: [{
+          kind: 'tools', id: 'g-clean', state: 'ok', name: 'Read', head: '2 files',
+          items: [
+            {
+              state: 'ok', label: 'src/a.ts', labelCut: 'middle', outcome: '2 lines',
+              code: { text: 'const a = 1\nconst b = 2', language: 'typescript', start: 1, numbered: true },
+              blocks: [{ label: 'output', output: { text: 'line 1\nline 2', lead: 'indent' }, more: '… +1 more' }],
+              more: '… +2 more',
+            },
+            { state: 'ok', label: 'src/b.ts', labelCut: 'middle', outcome: '1 line' },
+          ],
+        }],
+      }],
+    }, 80)
+    const cleanText = multiGroupRows.map(row => row.replace(/\x1b\[[0-9;]*m/gu, ''))
+    const codeRow = cleanText.find(row => row.includes('const a = 1'))!
+    expect(codeRow.startsWith('      ')).toBe(true)
+    expect(codeRow.startsWith('  │')).toBe(false)
+    const secLabelRow = cleanText.find(row => row.trim() === 'output')!
+    expect(secLabelRow.startsWith('      ')).toBe(true)
+    const moreRow = cleanText.find(row => row.includes('… +2 more'))!
+    expect(moreRow.startsWith('      ')).toBe(true)
   })
 })

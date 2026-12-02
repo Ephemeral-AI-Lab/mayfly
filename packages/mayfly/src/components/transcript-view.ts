@@ -266,21 +266,22 @@ function runItems(row: Extract<StreamRow, { readonly kind: 'tools' }>): readonly
       ? { id, label: item.label, body: ui.richText(spans, { overflow: 'truncate' }), bodyAlways: true, bodyLead: [span('')], under: row.id }
       : { ...line(id, spans), under: row.id }
     const guide = span(last ? '      ' : '  │   ', 'muted')
+    const blankGuide = span('      ')
     const branch = span(guide.text.slice(0, 4), 'muted')
     const sub: Partial<MayflyListItem> = { under: id, disabled: true }
     const body = (item.body ?? []).map((part, at): MayflyListItem => ({
       ...line(`${id}.body.${String(at)}`, [guide, ...ToolBody(part).slice(1)]), ...sub,
     }))
-    const command = item.command === undefined ? [] : commandItems(id, item.command, [branch, span('$ ', 'muted')], [guide], sub)
+    const command = item.command === undefined ? [] : commandItems(id, item.command, [branch, span('$ ', 'muted')], [blankGuide], sub)
     const output = item.output === undefined ? [] : outputItems(
       id,
       item.output,
       [branch, span('⎿ ', 'muted')],
-      item.output.lead === 'indent' ? [guide] : [span('      ')],
+      [blankGuide],
       sub,
     )
-    const fields = item.fields === undefined || item.fields.length === 0 ? [] : [fieldsItem(`${id}.fields`, item.fields, [guide], sub)]
-    const moreBefore = item.moreBefore === undefined ? [] : [{ ...line(`${id}.before`, [guide, span(item.moreBefore, 'muted')]), ...sub } satisfies MayflyListItem]
+    const fields = item.fields === undefined || item.fields.length === 0 ? [] : [fieldsItem(`${id}.fields`, item.fields, [blankGuide], sub)]
+    const moreBefore = item.moreBefore === undefined ? [] : [{ ...line(`${id}.before`, [blankGuide, span(item.moreBefore, 'muted')]), ...sub } satisfies MayflyListItem]
     const code = item.code === undefined ? [] : [{
       id: `${id}.code`,
       label: '',
@@ -291,7 +292,7 @@ function runItems(row: Extract<StreamRow, { readonly kind: 'tools' }>): readonly
         ...(item.code.start === undefined ? {} : { start: item.code.start }),
       }),
       bodyAlways: true,
-      bodyLead: [guide],
+      bodyLead: [blankGuide],
       ...sub,
     } satisfies MayflyListItem]
     const image = item.image === undefined ? [] : [{
@@ -299,21 +300,21 @@ function runItems(row: Extract<StreamRow, { readonly kind: 'tools' }>): readonly
       label: item.image.alt,
       body: ui.image({ attachmentId: item.image.attachmentId, alt: item.image.alt, maxRows: PROMPT_IMAGE_MAX_ROWS }),
       bodyAlways: true,
-      bodyLead: [guide],
+      bodyLead: [blankGuide],
       ...sub,
     } satisfies MayflyListItem]
     const blocks = item.blocks === undefined || item.blocks.length === 0
       ? []
-      : sectionBlockItems(id, item.blocks, [branch, span('⎿ ', 'muted')], [guide], sub)
+      : sectionBlockItems(id, item.blocks, [branch, span('⎿ ', 'muted')], [blankGuide], sub)
     const markdown = item.markdown === undefined ? [] : [{
       id: `${id}.markdown`,
       label: '',
       body: ui.markdown(item.markdown),
       bodyAlways: true,
-      bodyLead: [guide],
+      bodyLead: [blankGuide],
       ...sub,
     } satisfies MayflyListItem]
-    const more = item.more === undefined ? [] : [{ ...line(`${id}.more`, [guide, span(item.more, 'muted')]), ...sub } satisfies MayflyListItem]
+    const more = item.more === undefined ? [] : [{ ...line(`${id}.more`, [blankGuide, span(item.more, 'muted')]), ...sub } satisfies MayflyListItem]
     const fold = row.folded !== undefined && index === row.folded.after - 1
       ? [{ ...line(`${row.id}.more`, ToolGroupMore(row.folded.more)), under: row.id, disabled: true } satisfies MayflyListItem]
       : []

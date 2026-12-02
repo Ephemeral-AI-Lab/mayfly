@@ -1054,6 +1054,7 @@ describe('file & search full retention, str_replace_editor, and read metadata', 
     const readGroup = model.entries[0] as unknown as { kind: string, reads: Array<Record<string, unknown>> }
     expect(readGroup.kind).toBe('transcript-read-group')
     expect(readGroup.reads[0]).toMatchObject({
+      activity: 'read',
       path: 'src/a.ts', requestedRange: { first: 10, last: 12 }, range: { first: 10, last: 12 }, totalLines: 20,
       previewLines: [{ number: 10, text: 'const a = 1' }, { number: 11, text: 'const b = 2' }, { number: 12, text: 'const c = 3' }],
     })
@@ -1062,18 +1063,18 @@ describe('file & search full retention, str_replace_editor, and read metadata', 
     expect(readGroup.reads[3]).not.toHaveProperty('rawText')
     expect(readGroup.reads[4]).not.toHaveProperty('rawText')
     expect(model.entries[1]).toMatchObject({
-      kind: 'transcript-tool', family: 'edit',
+      kind: 'transcript-tool', family: 'edit', activity: 'write',
       change: { path: 'src/new.ts', added: 1, removed: 0, hunks: [], write: { created: true, lines: 1, head: ['export const x = 1'] } },
     })
     expect(model.entries[2]).toMatchObject({
-      kind: 'transcript-tool', family: 'edit',
+      kind: 'transcript-tool', family: 'edit', activity: 'edit',
       change: { path: 'src/a.ts', added: 1, removed: 1, hunks: [{ before: 'const a = 1', after: 'const a = 2' }] },
     })
     expect(model.entries[3]).toMatchObject({
       change: { path: 'src/a.ts', added: 0, removed: 1, hunks: [{ before: 'drop', after: '' }] },
     })
     expect(model.entries[4]).toMatchObject({
-      kind: 'transcript-tool', family: 'edit',
+      kind: 'transcript-tool', family: 'edit', activity: 'edit',
       change: { path: 'src/a.ts', added: 2, removed: 0, hunks: [{ before: '', after: 'added1\nadded2', header: 'after line 5' }] },
     })
     expect(model.entries[5]).not.toHaveProperty('change')

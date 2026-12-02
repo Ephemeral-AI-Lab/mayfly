@@ -361,6 +361,30 @@ describe('contentNodeSource', () => {
     }, 40)
     expect(plainText(twoUnitGroup.rows[0]!)).toBe('  └ ⊘ Wait for serve… · interrupted · 3s')
     expect(visibleWidth(twoUnitGroup.rows[0]!)).toBe(40)
+    // A lone bare group-item label followed by ` · <wide outcome>` is clamped rather than dropped to empty.
+    const wideOutcome = source({
+      kind: 'rich-text',
+      overflow: 'truncate',
+      spans: [
+        { text: '  └ ' },
+        { text: '✗ ' },
+        { text: 'missing.ts', elastic: 'middle' },
+        { text: " · lines 10-29 · ENOENT: no such file or directory, open 'missing.ts' · 0.3s" },
+      ],
+    }, 80)
+    expect(plainText(wideOutcome.rows[0]!)).toContain('missing.ts · lines 10-29')
+    expect(visibleWidth(wideOutcome.rows[0]!)).toBeLessThanOrEqual(80)
+    const wideLongPath = source({
+      kind: 'rich-text',
+      overflow: 'truncate',
+      spans: [
+        { text: '  └ ' },
+        { text: 'packages/mayfly/src/transcript/very-long-file.ts', elastic: 'middle' },
+        { text: ' · 1-200 of 900 · 50 KB cap · 0.4s' },
+      ],
+    }, 40)
+    expect(plainText(wideLongPath.rows[0]!)).toBe('  └ packages…file.ts · 1-200 of 900 · 5…')
+    expect(visibleWidth(wideLongPath.rows[0]!)).toBeLessThanOrEqual(40)
   })
 
   it('is marker-free and declares a width without reading a row', () => {

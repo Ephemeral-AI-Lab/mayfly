@@ -54,11 +54,18 @@ function elasticUnits(spans: readonly MayflyInlineSpan[]): number[][] {
   return units
 }
 
+function shortenElastic(span: MayflyInlineSpan, maxCells: number): string {
+  return span.elastic === 'middle' || span.elastic === 'start'
+    ? truncateMiddle(span.text, maxCells, span.elastic)
+    : `${sliceByColumn(span.text, 0, Math.max(1, maxCells - 1))}${OVERFLOW_ELLIPSIS}`
+}
+
 /**
  * The spans of a one-row line, fitted to its row: one wider than the row takes from its elastic spans first, so what follows
  * them is not clipped. The widest shortens behind an ellipsis (`true`/`'end'` at the end, `'middle'` in the middle,
  * `'start'` at the start); when that would keep too little, secondary/later elastic units drop from right to left before
- * giving up the primary elastic unit.
+ * giving up the primary elastic unit. A lone bare subject followed by ` · ` is clamped rather than dropped so group items
+ * never lose their label to a wide outcome.
  * @param spans - the line's spans.
  * @param width - the cells the row gives them.
  * @returns the spans to paint, the same array when nothing has to give.
@@ -88,11 +95,16 @@ export function fitSpans(spans: readonly MayflyInlineSpan[], width: number): rea
     }
     const room = widestWidth - over - 1
     if (room >= ELASTIC_MIN_CELLS) {
-      const widest = spans[widestIndex]!
-      const shortened = widest.elastic === 'middle' || widest.elastic === 'start'
-        ? truncateMiddle(widest.text, room + 1, widest.elastic)
-        : `${sliceByColumn(widest.text, 0, room)}${OVERFLOW_ELLIPSIS}`
+      const shortened = shortenElastic(spans[widestIndex]!, room + 1)
       return spans.flatMap((span, index) => dropped.has(index) ? [] : [index === widestIndex ? { ...span, text: shortened } : span])
+    }
+    if (keptUnits === 1 && activeUnit.length === 1) {
+      const nextKept = spans.find((_, index) => index > widestIndex && !dropped.has(index))
+      if (nextKept !== undefined && nextKept.text.startsWith(' · ')) {
+        const keepCells = Math.min(widestWidth, Math.max(ELASTIC_MIN_CELLS + 1, Math.floor(width * 0.4)))
+        const keptText = keepCells < widestWidth ? shortenElastic(spans[widestIndex]!, keepCells) : spans[widestIndex]!.text
+        return spans.flatMap((span, index) => dropped.has(index) ? [] : [index === widestIndex ? { ...span, text: keptText } : span])
+      }
     }
     keptUnits -= 1
     for (const index of activeUnit) dropped.add(index)

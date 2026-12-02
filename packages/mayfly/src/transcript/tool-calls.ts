@@ -1840,10 +1840,12 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
     richBlocks = (cap, expansion, tr) => mcpBlocks(mcp.fullArgs, images, inlineImage?.attachmentId, mcpText, state, cwd, cap, expansion, tr)
   } else if (web?.kind === 'search' && state === 'ok' && interruption === undefined) {
     richBlocks = (cap, expansion, tr) => webSearchBlocks(web, cap, expansion, tr)
-  } else if (webFetchBody !== undefined && webFetchBody.trim() !== '' && interruption === undefined) {
-    markdownBody = () => {
-      const mdLines = sanitizeLines(webFetchBody)
-      return { lines: mdLines, total: mdLines.length }
+  } else if (web?.kind === 'fetch' && state === 'ok' && interruption === undefined) {
+    if (webFetchBody !== undefined && webFetchBody.trim() !== '') {
+      markdownBody = () => {
+        const mdLines = sanitizeLines(webFetchBody)
+        return { lines: mdLines, total: mdLines.length }
+      }
     }
   } else if (entry.activity === 'subagents' && state !== 'pending' && interruption === undefined) {
     richBlocks = (cap, expansion, tr) => subagentBlocks(entry, parsedArgs, fields, cap, expansion, tr)
@@ -1927,6 +1929,7 @@ function loneCall(entry: ToolEntry, t: MayflyTranslate, cwd: string | undefined)
       if (entry.activity === 'skill' && state !== 'error') return NO_ROWS
       if ((isReadPath || inspect) && state === 'error') return NO_ROWS
       if (mcp !== undefined) return state === 'ok' ? mcpBody(images, mcpText) : mcpFailure(mcpText)
+      if (web?.kind === 'fetch' && state === 'ok') return webFetchBody === undefined || webFetchBody.trim() === '' ? NO_ROWS : headOf(webFetchBody, OPEN_BODY_ROWS)
       if (web?.kind === 'search') {
         return { rows: web.sources.map(source => bodyRow(source.title === undefined ? source.url : `${source.title} · ${shortUrl(source.url)}`)), total: web.sources.length }
       }
@@ -2163,6 +2166,7 @@ function changeLayout(
   if (content.kind === 'code' && content.tail === true) {
     const rows = cap === undefined ? content.head : content.head.slice(-cap)
     const left = content.total - rows.length
+    if (rows.length === 0) return left > 0 ? { moreBefore: earlier(left) } : {}
     return {
       code: { text: rows.join('\n'), start: content.total - rows.length + 1, ...(content.language === undefined ? {} : { language: content.language }) },
       ...(left > 0 ? { moreBefore: earlier(left) } : {}),
@@ -2187,6 +2191,7 @@ function changeLayout(
   if (content.kind === 'code') {
     const rows = cap === undefined ? content.head : content.head.slice(0, cap)
     const left = content.total - rows.length
+    if (rows.length === 0) return left > 0 ? { more: `${t('… +{count} more', { count: left })}${hint}` } : {}
     return {
       code: { text: rows.join('\n'), ...(content.language === undefined ? {} : { language: content.language }) },
       ...(left > 0 ? { more: `${t('… +{count} more', { count: left })}${hint}` } : {}),
@@ -2466,10 +2471,15 @@ export function standardRow(calls: readonly Call[], t: MayflyTranslate, now: num
       ]
     : calls.map(call => ({ call }))
   const itemExpansion: CallExpansion = groupOpen ? 'turn' : 'full'
+  const returned = calls.some(call => call.state === 'returned')
   return {
     kind: 'tools',
     id: first.id,
-    state: running ? 'pending' : failed > 0 ? (calls.some(call => call.state === 'ok') ? 'partial' : 'error') : calls.some(call => call.state === 'cancelled') ? 'cancelled' : 'ok',
+    state: running ? 'pending'
+      : failed > 0 ? (calls.some(call => call.state === 'ok' || call.state === 'returned') ? 'partial' : 'error')
+      : returned ? (calls.some(call => call.state === 'ok') ? 'partial' : 'returned')
+      : calls.some(call => call.state === 'cancelled') ? 'cancelled'
+      : 'ok',
     name: sanitizePluginText(first.server ?? (names.length === 1 ? names[0]! : kindOf(first.activity).title)),
     head: sanitizePluginText(head),
     ...(failed === 0 ? {} : { failed: t('{count} failed', { count: failed }) }),

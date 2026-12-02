@@ -149,8 +149,13 @@ function callFacts(entry: ConversationToolEntry): { readonly name: string, reado
 
 /** The process activity and live detail every mapped tool call carries. */
 function processFacts(resolved: ResolvedTool): { readonly activity: ReturnType<typeof toolActivity>, readonly detail: string } {
+  let activity = toolActivity(resolved.entry.name, resolved.call, resolved.result)
+  if (resolved.entry.name === 'str_replace_editor' && activity === 'tools') {
+    const command = readArgumentRecord(resolved.args)['command']
+    activity = command === 'view' ? 'read' : command === 'create' ? 'write' : 'edit'
+  }
   return {
-    activity: toolActivity(resolved.entry.name, resolved.call, resolved.result),
+    activity,
     detail: toolDetail(resolved.entry.name, resolved.args),
   }
 }
