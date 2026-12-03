@@ -1,7 +1,7 @@
 /**
  * Shared-message-board Swarm Mode (`swarm`, `post_message`, `read_board`,
- * `swarm_wait`) for both local delegation-capable presets (`standard`,
- * `mayfly-cordis`, `cordis`, `ptc`) and `mayfly-cloud` (LayerFS 2.0 CoW),
+ * `swarm_wait`) for both local delegation-capable presets (`mayfly-standard`,
+ * `standard`, `mayfly-cordis`, `cordis`, `ptc`) and `mayfly-cloud` (LayerFS 2.0 CoW),
  * strictly excluding non-delegating presets such as `minimal`.
  *
  * @module @ephemeral-ai/mayfly-host/sandbox/swarm
@@ -33,7 +33,16 @@ export const SANDBOX_SWARM_TOOL_NAMES = [
   'swarm_wait',
 ] as const
 
-/** Legacy hierarchical delegation tools hidden when Swarm Mode is active on a Session. */
+/** Canonical preset id for Mayfly's clean default preset (pure Swarm, no legacy subagent/team/workflow tools). */
+export const MAYFLY_STANDARD_PRESET_ID = 'mayfly-standard'
+
+/** Canonical preset id for Mayfly's E2B + LayerFS 2.0 cloud sandbox preset (pure CoW Swarm). */
+export const MAYFLY_CLOUD_PRESET_ID = 'mayfly-cloud'
+
+/** Presets natively supporting Swarm Mode directly over Host `ctx.subagents` without mounting `dsh-tool-subagent`. */
+export const NATIVE_SWARM_PRESET_IDS = [MAYFLY_STANDARD_PRESET_ID, MAYFLY_CLOUD_PRESET_ID] as const
+
+/** Legacy hierarchical delegation, workflow, and team tools hidden when Swarm Mode is active on a Session. */
 export const SWARM_HIDDEN_DELEGATION_TOOLS = [
   'subagent',
   'subagent_fork',
@@ -41,6 +50,12 @@ export const SWARM_HIDDEN_DELEGATION_TOOLS = [
   'send_message',
   'list_agents',
   'list_subagent_models',
+  'interrupt_agent',
+  'workflow',
+  'team_task_create',
+  'team_task_list',
+  'team_task_get',
+  'team_task_update',
 ] as const
 
 /** Presets where subagent delegation is intentionally disabled and Swarm Mode is forbidden. */
@@ -272,13 +287,17 @@ export function resolveSwarmSessionPreset(
 }
 
 /**
- * Check whether a preset supports Swarm Mode (strictly rejecting `minimal` and
- * any mounted preset composition that lacks `@deepseek-ai/dsh-tool-subagent`).
+ * Check whether a preset supports Swarm Mode (allowing native Swarm presets
+ * such as `mayfly-standard`, while strictly rejecting `minimal` and any other
+ * mounted preset composition that lacks `@deepseek-ai/dsh-tool-subagent`).
  */
 export function checkSwarmPresetSupport(
   hostCtx: Context,
   presetId: string | undefined,
 ): SwarmPresetSupportResult {
+  if (presetId !== undefined && (NATIVE_SWARM_PRESET_IDS as readonly string[]).includes(presetId)) {
+    return { supported: true, presetId }
+  }
   if (presetId !== undefined && (UNSUPPORTED_SWARM_PRESET_IDS as readonly string[]).includes(presetId)) {
     return {
       supported: false,
@@ -2320,6 +2339,14 @@ interface SwarmSystemPromptLike {
   getContextOrder(name: 'SUBAGENT_DELEGATION'): number
 }
 
+const MAYFLY_STANDARD_SWARM_COORDINATOR_POLICY_SECTION = [
+  'Mayfly Swarm Mode (you are `@coordinator` on the shared message board):',
+  '- When to use Swarm: Handle simple, focused, or sequential tasks directly yourself. Spawn Swarm workers only when parallel work across independent files/modules, isolated Git worktrees, or an independent reviewer/researcher genuinely saves time or improves quality.',
+  '- Shared board + workspace modes: Coordinate peer workers via `swarm`, `post_message`, `read_board`, and `swarm_wait`. `swarm({ action: "add", name: "<role>", brief: "..." })` defaults to `workspace: "inherit"` (sharing your working directory with zero setup overhead — assign disjoint file scopes in each worker\'s `brief`, or use for read-only researchers/verifiers). Pass `workspace: "share"` when concurrent edits or builds would collide in a Git repository (each worker gets an isolated Git worktree on branch `swarm/<name>-*`), or `workspace: "branch"` for an isolated clone.',
+  '- Peer coordination & zero-token waiting: Workers post directly on the shared board (`@all`, `@<peer>`, `@coordinator`) to share interface contracts and progress. After spawning workers (launch 2-4 independent `swarm({ action: "add" })` calls in one response, or pass `tasks: [...]` for sharded slices), call `swarm_wait({ since: headSeq })` to sleep at zero token cost until `@coordinator` is mentioned or all workers settle (`woke: "quiescent"`). Send follow-ups to a `waiting` worker via `post_message` (`@<worker> ...`) + `swarm_wait` rather than killing and recreating it.',
+  '- Coordinator integration: For `"inherit"` workers, review their edits directly in your workspace. For `"share"` Git worktree workers, merge their committed `swarm/<name>-*` branch (`git merge <branch>`) BEFORE calling `swarm({ action: "kill" })` (which removes the worktree directory), then run final verification.',
+].join('\n')
+
 const LOCAL_SWARM_COORDINATOR_POLICY_SECTION = [
   'Mayfly Swarm Mode (you are `@coordinator` on the shared message board; supersedes `subagent`/`subagent_fork` delegation instructions):',
   '- Shared board + workspace modes: Coordinate peer workers via `swarm`, `post_message`, `read_board`, and `swarm_wait`. On local presets (`standard`, `mayfly-cordis`, `cordis`, `ptc`), `swarm({ action: "add", name: "<role>", brief: "..." })` defaults to `workspace: "inherit"` (sharing your working directory with zero setup overhead — assign disjoint file scopes in each worker\'s `brief`, or use for read-only researchers/verifiers). Pass `workspace: "share"` when concurrent edits or builds would collide in a Git repository (each worker gets an isolated Git worktree on branch `swarm/<name>-*`), or `workspace: "branch"` for an isolated clone.',
@@ -2370,9 +2397,13 @@ export function registerLocalSwarmPromptContributions(
     text: ({ agent }) => {
       const actor = resolveLocalActor(agent)
       if (actor === undefined) return ''
-      return actor.role === 'coordinator'
-        ? LOCAL_SWARM_COORDINATOR_POLICY_SECTION
-        : formatLocalSwarmWorkerPolicySection(actor)
+      if (actor.role !== 'coordinator') {
+        return formatLocalSwarmWorkerPolicySection(actor)
+      }
+      const presetId = resolveSwarmSessionPreset(ctx, actor.rootSessionId, agent)
+      return presetId === MAYFLY_STANDARD_PRESET_ID
+        ? MAYFLY_STANDARD_SWARM_COORDINATOR_POLICY_SECTION
+        : LOCAL_SWARM_COORDINATOR_POLICY_SECTION
     },
   })
 

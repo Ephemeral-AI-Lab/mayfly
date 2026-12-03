@@ -8,10 +8,12 @@
 
 import type {
   CredentialInfo,
+  PromptContentPart,
   SettingsDescribeValue,
   SettingsNamespaceView,
   SettingsPathOpView,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import type { CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types'
 import type {
   MayflySandboxActionKind,
   MayflySandboxStatus,
@@ -85,12 +87,10 @@ type ParsedSandboxCommand =
 type ParsedSwarmCommand =
   | { readonly kind: 'status' | 'off' }
   | { readonly kind: 'on', readonly title?: string | undefined }
+  | { readonly kind: 'prompt', readonly prompt: string }
 
 const SANDBOX_USAGE =
   'usage: /sandbox [config | status | wake | pause | import [path...] [--branch <name>] | export [path...] [--branch <name>] | rebuild | destroy]'
-
-const SWARM_USAGE =
-  'usage: /swarm [on [title] | off | status]'
 
 const MAYFLY_CLOUD_PRESET_ID = 'mayfly-cloud'
 const E2B_API_KEY_REF = 'E2B_API_KEY'
@@ -252,16 +252,17 @@ function parseSandboxCommand(rawInput: string): ParsedSandboxCommand | undefined
   return { kind: verb, branch, paths }
 }
 
-function parseSwarmCommand(rawInput: string): ParsedSwarmCommand | undefined {
+function parseSwarmCommand(rawInput: string, hasAttachments = false): ParsedSwarmCommand {
   const trimmed = rawInput.trim()
-  if (trimmed === '' || trimmed === 'on') return { kind: 'on' }
-  if (trimmed === 'off') return { kind: 'off' }
-  if (trimmed === 'status') return { kind: 'status' }
-  if (trimmed.startsWith('on ')) {
-    const title = trimmed.slice(3).trim()
-    return title === '' ? { kind: 'on' } : { kind: 'on', title }
+  if (trimmed === '') return hasAttachments ? { kind: 'prompt', prompt: '' } : { kind: 'on' }
+  if (/^off$/iu.test(trimmed)) return { kind: 'off' }
+  if (/^status$/iu.test(trimmed)) return { kind: 'status' }
+  const onMatch = /^on(?:\s+([\s\S]+))?$/iu.exec(trimmed)
+  if (onMatch !== null) {
+    const title = onMatch[1]?.trim()
+    return title !== undefined && title !== '' ? { kind: 'on', title } : { kind: 'on' }
   }
-  return undefined
+  return { kind: 'prompt', prompt: trimmed }
 }
 
 function buildTransferActionFields(
@@ -525,17 +526,76 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
     }
   }
 
-  readonly executeSwarm = async (rawInput: string, parent: AbortSignal): Promise<void> => {
+  readonly executeSwarm = async (
+    rawInput: string,
+    parent: AbortSignal,
+    attachments: readonly CommandSubmitAttachment[] = [],
+  ): Promise<void> => {
     if (this.stopped || parent.aborted) return
-    const parsed = parseSwarmCommand(rawInput)
-    if (parsed === undefined) {
-      this.options.notice.set(this.t(SWARM_USAGE), 'error')
+    const parsed = parseSwarmCommand(rawInput, attachments.length > 0)
+    if (attachments.length > 0 && parsed.kind !== 'prompt') {
+      this.options.notice.set(this.t('Attachments only accompany a prompt: /swarm <prompt>'), 'error')
       return
     }
-    const current = this.options.hosts.current()
+    let current = this.options.hosts.current()
     if (current === undefined) {
-      this.options.notice.set(this.t('No session is active'), 'error')
-      return
+      if (parsed.kind === 'on' || parsed.kind === 'off') {
+        if (this.options.startupSwarm === undefined) {
+          this.options.notice.set(this.t('No session is active'), 'error')
+          return
+        }
+        const enabled = parsed.kind === 'on'
+        this.options.startupSwarm.set(enabled)
+        this.options.notice.set(
+          this.t(enabled ? 'Swarm mode on for the next session' : 'Swarm mode off for the next session'),
+          'info',
+        )
+        return
+      }
+      if (parsed.kind === 'status') {
+        if (this.options.startupSwarm?.pending() === true) {
+          this.options.notice.set(this.t('Swarm mode on for the next session'), 'info')
+        } else {
+          this.options.notice.set(this.t('No session is active'), 'error')
+        }
+        return
+      }
+      if (this.options.ensureSession === undefined) {
+        this.options.notice.set(this.t('No session is active'), 'error')
+        return
+      }
+      try {
+        const created = await this.options.ensureSession(parent)
+        if (this.stopped || parent.aborted) return
+        const live = this.options.hosts.current()
+        if (
+          live === undefined
+          || live.client !== created.client
+          || live.binding !== created.binding
+          || live.ref.host !== created.ref.host
+          || live.ref.sessionId !== created.ref.sessionId
+        ) {
+          return
+        }
+        await this.options.preparePrompt?.(live, parent, 'swarm')
+        if (this.stopped || parent.aborted) return
+        const prepared = this.options.hosts.current()
+        if (
+          prepared === undefined
+          || prepared.client !== created.client
+          || prepared.binding !== created.binding
+          || prepared.ref.host !== created.ref.host
+          || prepared.ref.sessionId !== created.ref.sessionId
+        ) {
+          return
+        }
+        current = prepared
+      } catch (error) {
+        if (!this.stopped && !parent.aborted) {
+          this.options.notice.set(remoteErrorMessage(error), 'error')
+        }
+        return
+      }
     }
     const operation = this.sessionOperation(current, parent)
     if (operation === undefined) return
@@ -560,12 +620,13 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
         return
       }
       operation.assertWritable()
+      const enableSwarm = parsed.kind === 'on' || parsed.kind === 'prompt'
       const result = await remoteValue(
         current.client.remote.mayflyHost.sandboxAction(
           {
             sessionId: current.ref.sessionId,
             action: 'configure-swarm',
-            swarmEnabled: parsed.kind === 'on',
+            swarmEnabled: enableSwarm,
             ...(parsed.kind === 'on' && parsed.title !== undefined ? { swarmTitle: parsed.title } : {}),
           },
           operation.signal,
@@ -574,6 +635,19 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
       if (!operation.valid()) return
       this.poller.accept(current.ref, result.status)
       this.options.ctx.emit('mayfly/swarm-state-changed')
+      if (parsed.kind === 'prompt') {
+        const content: PromptContentPart[] = [
+          ...(attachments as readonly PromptContentPart[]),
+          ...(parsed.prompt === '' ? [] : [{ type: 'text' as const, text: parsed.prompt }]),
+        ]
+        const promptResult = await current.binding.session.prompt(content, 'queue', operation.signal)
+        if (!operation.valid()) return
+        if (!promptResult.ok) {
+          this.options.notice.set(promptResult.error.message, 'error')
+          return
+        }
+        return
+      }
       this.options.notice.set(result.message, 'info')
     } catch (error) {
       if (operation.valid()) {
@@ -1642,8 +1716,10 @@ export function mountSandboxFeature(options: RemoteFeatureContext): () => void {
   })
   const unregisterSwarm = options.commands.register({
     name: 'swarm',
-    description: 'Enable, disable, or inspect Swarm shared-board multi-agent mode',
-    input: { hint: '[on [title]|off|status]' },
+    scope: 'sessionless',
+    acceptsAttachments: true,
+    description: 'Run a prompt in Swarm mode or enable, disable, or inspect Swarm shared-board mode',
+    input: { hint: '[<prompt>|on [title]|off|status]' },
     execute: controller.executeSwarm,
   })
   return () => {

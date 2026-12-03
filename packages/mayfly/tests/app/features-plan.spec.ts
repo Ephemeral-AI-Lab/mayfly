@@ -522,7 +522,7 @@ describe('mountPlanFeature', () => {
     const dispose = mountPlanFeature(f.context)
     expect([...f.entries.keys()]).toEqual(['plan', 'mode'])
     expect(f.command('plan')).toMatchObject({ description: 'Enter or leave plan mode for the next session', scope: 'sessionless', input: { hint: '[off|message]' } })
-    expect(f.command('mode')).toMatchObject({ description: 'Switch plan mode, agent team, or permissions', scope: 'sessionless' })
+    expect(f.command('mode')).toMatchObject({ description: 'Switch plan mode, swarm mode, tool modules, or permissions', scope: 'sessionless' })
     expect(f.command('mode').input).toBeUndefined()
     expect(f.registerKeymap).toHaveBeenCalledOnce()
     expect(f.keymapBinding()).toMatchObject({ id: 'mayfly.interaction.cycle-mode', keys: ['shift+tab'], scope: 'editor', description: 'Toggle plan mode' })
@@ -916,5 +916,251 @@ describe('mountPlanFeature', () => {
     expect(raced.preparePrompt).not.toHaveBeenCalled()
     expect(raced.executeNative).not.toHaveBeenCalled()
     stopRace()
+  })
+
+  it('supports Swarm mode, mayfly-standard team hiding, and mayfly.tools toggles inside /mode', async () => {
+    // 1. Sessionless Swarm toggle + default preset hides team + read-only/unavailable settings errors
+    const s = fixture({ session: false })
+    let pendingSwarm = false
+    const startupSwarm = {
+      pending: () => pendingSwarm,
+      set: vi.fn((enabled: boolean) => { pendingSwarm = enabled }),
+    }
+    Object.assign(s.context, { startupSwarm })
+    let writableSettings = true
+    let settingsRevision = 4
+    let toolsValue = { todo: true, schedule: true, web: true, goal: true, swarm: false }
+    const settingsDescribe = vi.fn(async () => ({
+      ok: true,
+      value: {
+        writable: writableSettings,
+        namespaces: [{ ns: 'mayfly', revision: settingsRevision, value: { tools: { ...toolsValue } } }],
+      },
+    }))
+    const settingsMutate = vi.fn(async (_ns: string, ops: ReadonlyArray<{ path: readonly string[], value: unknown }>) => {
+      for (const op of ops) {
+        const k = op.path[1] as keyof typeof toolsValue
+        toolsValue = { ...toolsValue, [k]: Boolean(op.value) }
+      }
+      settingsRevision += 1
+      return { ok: true, value: { revision: settingsRevision } }
+    })
+    const agentPresetsList = vi.fn(async () => ({
+      ok: true,
+      value: { presets: [{ id: 'mayfly-standard', isDefault: true }] },
+    }))
+    Object.assign(s.client.remote, {
+      settings: { describe: settingsDescribe, mutate: settingsMutate },
+      agentPresets: { list: agentPresetsList },
+    })
+
+    const stopS = mountPlanFeature(s.context)
+    await s.command('mode').execute('')
+    await flush()
+    const viewJson = JSON.stringify(s.panels[0]!.options.view())
+    expect(viewJson).toContain('"id":"swarm"')
+    expect(viewJson).not.toContain('"id":"team"')
+    expect(viewJson).toContain('"id":"tool:todo"')
+    expect(viewJson).toContain('"id":"tool:web"')
+
+    // Sessionless swarm on & off
+    expect(await s.actMode('swarm')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Swarm mode on for the next session' },
+    })
+    expect(pendingSwarm).toBe(true)
+    expect(await s.actMode('swarm')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Swarm mode off for the next session' },
+    })
+    expect(pendingSwarm).toBe(false)
+
+    // Tool toggles via settings.mutate
+    expect(await s.actMode('tool:todo')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: '{label} disabled' },
+    })
+    expect(settingsMutate).toHaveBeenCalledWith('mayfly', [{ op: 'set', path: ['tools', 'todo'], value: false }], 4)
+    expect(await s.actMode('tool:todo')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: '{label} enabled' },
+    })
+
+    // Settings mutate error + stale scope cancel + read-only settings + missing mutate
+    settingsMutate.mockResolvedValueOnce({ ok: false, error: { message: 'settings conflict' } } as never)
+    expect(await s.actMode('tool:web')).toEqual({ kind: 'failed', message: 'settings conflict' })
+
+    const mutateGate = Promise.withResolvers<unknown>()
+    settingsMutate.mockReturnValueOnce(mutateGate.promise as never)
+    const pendingTool = s.actMode('tool:schedule')
+    s.reconnect()
+    mutateGate.reject(new Error('late tool err'))
+    expect(await pendingTool).toEqual({ kind: 'cancelled', dismiss: true })
+
+    // Reopen with readonly settings
+    writableSettings = false
+    await s.command('mode').execute('')
+    await flush()
+    expect(await s.actMode('tool:goal')).toEqual({ kind: 'failed', message: 'Settings are read-only' })
+
+    // Missing settings.mutate returns Settings unavailable
+    Object.assign(s.client.remote, { settings: { describe: settingsDescribe } })
+    expect(await s.actMode('tool:goal')).toEqual({ kind: 'failed', message: 'Settings unavailable' })
+
+    // Missing startupSwarm returns Swarm mode is unavailable
+    delete (s.context as { startupSwarm?: unknown }).startupSwarm
+    expect(await s.actMode('swarm')).toEqual({ kind: 'failed', message: 'Swarm mode is unavailable' })
+    stopS()
+
+    // 2. Active session Swarm toggle, team refusal when Swarm active, non-root Swarm refusal, and live event refresh
+    const a = fixture({ plan: { active: false, pending: false } })
+    let swarmEnabled = false
+    const sandboxStatus = vi.fn(async () => ({ ok: true, value: { swarmEnabled } }))
+    const sandboxAction = vi.fn(async (req: { swarmEnabled?: boolean }) => {
+      swarmEnabled = req.swarmEnabled === true
+      return { ok: true, value: { action: 'configure-swarm', status: { swarmEnabled }, message: 'ok' } }
+    })
+    const agentPresetFace = {
+      getSnapshot: () => 'standard',
+      subscribe: () => () => {},
+    }
+    const origFaceOf = a.selection.binding.session.projections.faceOf
+    a.selection.binding.session.projections.faceOf = vi.fn((key: string) =>
+      key === 'agentPreset' ? agentPresetFace : origFaceOf(key as never),
+    ) as typeof origFaceOf
+    Object.assign(a.client.remote, {
+      mayflyHost: {
+        capabilities: async () => ({ ok: true, value: { features: ['permissionCatalogDetails', 'sandbox'] } }),
+        permissionCatalogDetails: a.permissionDetails,
+        sandboxStatus,
+        sandboxAction,
+      },
+      settings: { describe: settingsDescribe, mutate: settingsMutate },
+    })
+    const swarmListeners = new Set<() => void>()
+    Object.assign(a.context.ctx, {
+      on: (name: string, fn: () => void) => {
+        if (name === 'mayfly/swarm-state-changed') swarmListeners.add(fn)
+        return () => { swarmListeners.delete(fn) }
+      },
+    })
+    const stopA = mountPlanFeature(a.context)
+    await a.command('mode').execute('')
+    await flush()
+    expect(await a.actMode('swarm')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Swarm mode enabled' },
+    })
+    expect(sandboxAction).toHaveBeenCalledWith(
+      { sessionId: a.selection.ref.sessionId, action: 'configure-swarm', swarmEnabled: true },
+      expect.any(AbortSignal),
+    )
+    // With Swarm active, enabling Agent team inside /mode is refused
+    expect(await a.actMode('team')).toEqual({
+      kind: 'failed',
+      message: 'Swarm mode is active; run /swarm off first',
+    })
+    // Disable swarm -> success
+    expect(await a.actMode('swarm')).toEqual({
+      kind: 'completed',
+      feedback: { severity: 'success', message: 'Swarm mode disabled' },
+    })
+    // Swarm action error & stale reconnect cancel
+    sandboxAction.mockRejectedValueOnce(new Error('swarm denied'))
+    expect(await a.actMode('swarm')).toEqual({ kind: 'failed', message: 'swarm denied' })
+    const swarmGate = Promise.withResolvers<unknown>()
+    sandboxAction.mockReturnValueOnce(swarmGate.promise as never)
+    const pendingSwarmAct = a.actMode('swarm')
+    a.reconnect()
+    swarmGate.reject(new Error('late swarm err'))
+    expect(await pendingSwarmAct).toEqual({ kind: 'cancelled', dismiss: true })
+
+    // Live mayfly settings/document-updated and mayfly/swarm-state-changed refresh metadata
+    await a.command('mode').execute('')
+    await flush()
+    a.event('settings/document-updated', 'mayfly', 10)
+    for (const fn of swarmListeners) fn()
+    await flush()
+    stopA()
+
+    // Active mayfly-cloud session also hides Agent team inside /mode
+    const cloudMode = fixture({ plan: { active: false, pending: false } })
+    const cloudPresetFace = {
+      getSnapshot: () => 'mayfly-cloud',
+      subscribe: () => () => {},
+    }
+    const origCloudFaceOf = cloudMode.selection.binding.session.projections.faceOf
+    cloudMode.selection.binding.session.projections.faceOf = vi.fn((key: string) =>
+      key === 'agentPreset' ? cloudPresetFace : origCloudFaceOf(key as never),
+    ) as typeof origCloudFaceOf
+    Object.assign(cloudMode.client.remote, {
+      mayflyHost: {
+        capabilities: async () => ({ ok: true, value: { features: ['permissionCatalogDetails', 'sandbox'] } }),
+        permissionCatalogDetails: cloudMode.permissionDetails,
+        sandboxStatus: async () => ({ ok: true, value: { swarmEnabled: true } }),
+        sandboxAction,
+      },
+      settings: { describe: settingsDescribe, mutate: settingsMutate },
+    })
+    const stopCloudMode = mountPlanFeature(cloudMode.context)
+    await cloudMode.command('mode').execute('')
+    await flush()
+    const cloudViewJson = JSON.stringify(cloudMode.panels[0]!.options.view())
+    expect(cloudViewJson).toContain('"id":"swarm"')
+    expect(cloudViewJson).not.toContain('"id":"team"')
+    expect(cloudViewJson).toContain('"id":"tool:schedule"')
+    expect(cloudViewJson).toContain('"id":"tool:goal"')
+    stopCloudMode()
+
+    // Non-root session refuses Swarm toggle
+    const sub = fixture({ kind: 'subagent', plan: { active: false, pending: false } })
+    Object.assign(sub.client.remote, {
+      mayflyHost: {
+        capabilities: async () => ({ ok: true, value: { features: ['sandbox'] } }),
+        sandboxStatus: async () => ({ ok: true, value: { swarmEnabled: false } }),
+        sandboxAction,
+      },
+    })
+    const stopSub2 = mountPlanFeature(sub.context)
+    await sub.command('mode').execute('')
+    await flush()
+    expect(await sub.actMode('swarm')).toEqual({
+      kind: 'failed',
+      message: 'Swarm mode can only be configured on a root session',
+    })
+    stopSub2()
+
+    // Metadata probe failures degrade gracefully without breaking /mode
+    const degraded = fixture({ plan: { active: false, pending: false } })
+    Object.assign(degraded.client.remote, {
+      settings: { describe: vi.fn(async () => { throw new Error('settings probe failed') }) },
+      agentPresets: { list: vi.fn(async () => { throw new Error('presets probe failed') }) },
+      permissionPresets: { catalog: vi.fn(async () => { throw new Error('catalog probe failed') }) },
+      mayflyHost: {
+        capabilities: vi.fn(async () => { throw new Error('capabilities probe failed') }),
+        permissionCatalogDetails: degraded.permissionDetails,
+        sandboxStatus: vi.fn(async () => { throw new Error('status probe failed') }),
+      },
+    })
+    const stopDegraded = mountPlanFeature(degraded.context)
+    await degraded.command('mode').execute('')
+    await flush()
+    expect(JSON.stringify(degraded.panels[0]!.options.view())).not.toContain('"id":"swarm"')
+    stopDegraded()
+
+    // Sandbox status rejection after capable probe keeps /mode usable
+    const statusFail = fixture({ plan: { active: false, pending: false } })
+    Object.assign(statusFail.client.remote, {
+      mayflyHost: {
+        capabilities: vi.fn(async () => ({ ok: true, value: { features: ['sandbox'] } })),
+        permissionCatalogDetails: statusFail.permissionDetails,
+        sandboxStatus: vi.fn(async () => { throw new Error('status read failed') }),
+      },
+    })
+    const stopStatusFail = mountPlanFeature(statusFail.context)
+    await statusFail.command('mode').execute('')
+    await flush()
+    expect(JSON.stringify(statusFail.panels[0]!.options.view())).toContain('"id":"swarm"')
+    stopStatusFail()
   })
 })

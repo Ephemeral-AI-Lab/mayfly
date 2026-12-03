@@ -23,11 +23,14 @@ import {
   type TeamModeFacts,
 } from '../../interaction/team-model.ts'
 import type { RemoteFeatureSelection } from '../features.ts'
+import { hasMayflyHostFeature } from '../features/capabilities.ts'
 import { RemoteFeatureController, type RemoteFeatureOperation, remoteErrorMessage, remoteValue } from '../features/official.ts'
+import { remoteAgentPresetSelection } from '../features/presets.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
 import type { RemoteOperationsContext } from './support.ts'
 
 const COLD_ROLE = 'remote-agents-cold'
+const MAYFLY_SWARM_NATIVE_PRESETS = new Set(['mayfly-standard', 'mayfly-cloud'])
 
 class RemoteTeamController extends RemoteFeatureController<RemoteOperationsContext['base']> {
   private readonly t: MayflyTranslate
@@ -59,6 +62,29 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
       team: readTeamProjection(projections.faceOf('agentTeam').getSnapshot()),
       modelSelection: projections.faceOf('modelSelection').getSnapshot(),
     })
+  }
+
+  private async enableRefusal(
+    current: RemoteFeatureSelection,
+    operation: RemoteFeatureOperation,
+    signal: AbortSignal = operation.signal,
+  ): Promise<string | undefined> {
+    const presetId = remoteAgentPresetSelection(current.binding.session.projections.faceOf('agentPreset')?.getSnapshot())
+    if (presetId != null && MAYFLY_SWARM_NATIVE_PRESETS.has(presetId)) {
+      return this.t('{preset} uses Swarm mode (/swarm) instead of Agent team', { preset: presetId })
+    }
+    const hasSandbox = await hasMayflyHostFeature(current.client, 'sandbox', signal).catch(() => false)
+    if (!operation.valid() || signal.aborted || !hasSandbox || typeof current.client.remote.mayflyHost?.sandboxStatus !== 'function') {
+      return undefined
+    }
+    const status = await remoteValue(
+      current.client.remote.mayflyHost.sandboxStatus({ sessionId: current.ref.sessionId }, signal),
+    ).catch(() => undefined)
+    if (!operation.valid() || signal.aborted) return undefined
+    if (status?.swarmEnabled === true) {
+      return this.t('Swarm mode is active; run /swarm off first')
+    }
+    return undefined
   }
 
   private confirmDisable(current: RemoteFeatureSelection, operation: RemoteFeatureOperation): Promise<boolean> {
@@ -114,6 +140,14 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
       if (mode.enabled === desired) {
         this.teamContext.base.notice.set(this.t(desired ? 'Agent teamwork is already on' : 'Agent teamwork is already off'), 'info')
         return
+      }
+      if (desired) {
+        const refusal = await this.enableRefusal(current, operation)
+        if (!operation.valid()) return
+        if (refusal !== undefined) {
+          this.teamContext.base.notice.set(refusal, 'error')
+          return
+        }
       }
       if (!desired && mode.confirmDisable) {
         const confirmed = await this.confirmDisable(current, operation)
@@ -187,6 +221,11 @@ class RemoteTeamController extends RemoteFeatureController<RemoteOperationsConte
       try {
         operation.assertWritable()
         const desired = !currentFacts.mode.enabled
+        if (desired) {
+          const refusal = await this.enableRefusal(current, operation, signal)
+          if (!operation.valid() || owner.signal.aborted) return { kind: 'cancelled' }
+          if (refusal !== undefined) return { kind: 'failed', message: refusal }
+        }
         await remoteValue(current.client.remote.agentTeams.setEnabled(current.ref.sessionId, desired, signal))
         if (!operation.valid() || owner.signal.aborted) return { kind: 'cancelled' }
         browser?.refresh()

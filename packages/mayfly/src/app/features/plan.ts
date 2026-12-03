@@ -5,13 +5,15 @@
  */
 
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
+import type { SettingsDescribeValue } from '@deepseek-ai/dsh-api-remotes/client'
 import type { MayflyTranslate, MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 import type { EditorRuleModes } from '../../components/conversation-status.ts'
 import type {} from '../editor.ts'
-import { MODE_LIST_ID, modePanelModel, type ModePanelFacts } from '../../interaction/mode-model.ts'
+import { MODE_LIST_ID, modePanelModel, type ModePanelFacts, type ModeToolModulesFacts } from '../../interaction/mode-model.ts'
 import { mountTeamLocale, readSubagentIdentity, readTeamProjection, teamModeFacts } from '../../interaction/team-model.ts'
 import type { HostClient } from '../../client/types.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../features.ts'
+import { hasMayflyHostFeature } from './capabilities.ts'
 import { isRemoteFeatureSelection } from './contracts.ts'
 import { isRemoteHostConnected, RemoteFeatureLifecycle } from './lifecycle.ts'
 import {
@@ -23,11 +25,44 @@ import {
 } from './official.ts'
 import { RemoteConfigurationHost } from './configuration-host.ts'
 import type { RemotePermissionCatalog } from './permissions.ts'
+import { remoteAgentPresetSelection } from './presets.ts'
 import { openRemoteBrowser, type RemoteBrowserPanel } from '../panels/browser.ts'
 
 interface PlanProjection {
   readonly active: boolean
   readonly pending: boolean
+}
+
+type ToolModuleKey = 'todo' | 'schedule' | 'web' | 'goal'
+
+interface MayflyToolsSettingsSnapshot {
+  readonly facts: ModeToolModulesFacts
+  readonly revision: number | undefined
+}
+
+const MAYFLY_SWARM_NATIVE_PRESETS = new Set(['mayfly-standard', 'mayfly-cloud'])
+
+function parseMayflyToolsSettings(described: SettingsDescribeValue | undefined): MayflyToolsSettingsSnapshot | undefined {
+  if (described === undefined) return undefined
+  const mayflyNs = described.namespaces.find(entry => String(entry.ns) === 'mayfly')
+  if (mayflyNs === undefined) return undefined
+  const rawValue = mayflyNs.value
+  const rawTools = rawValue !== null && typeof rawValue === 'object' && !Array.isArray(rawValue)
+    ? (rawValue as Record<string, unknown>)['tools']
+    : undefined
+  const tools = rawTools !== null && typeof rawTools === 'object' && !Array.isArray(rawTools)
+    ? rawTools as Record<string, unknown>
+    : {}
+  return {
+    facts: {
+      writable: described.writable === true,
+      todo: typeof tools['todo'] === 'boolean' ? tools['todo'] : true,
+      schedule: typeof tools['schedule'] === 'boolean' ? tools['schedule'] : true,
+      web: typeof tools['web'] === 'boolean' ? tools['web'] : true,
+      goal: typeof tools['goal'] === 'boolean' ? tools['goal'] : true,
+    },
+    revision: mayflyNs.revision,
+  }
 }
 
 const zh = {
@@ -36,12 +71,27 @@ const zh = {
   'Plan mode off for the next session': '下一个会话将退出计划模式',
   'Send a message first: /plan with a message needs a session': '请先发送消息：带内容的 /plan 需要会话',
   'Toggle plan mode': '切换计划模式',
-  'Switch plan mode, agent team, or permissions': '切换计划模式、智能体团队或权限',
+  'Switch plan mode, swarm mode, tool modules, or permissions': '切换计划模式、Swarm 模式、工具模块或权限',
   'mode command is unavailable: /plan': '模式命令不可用：/plan',
   'Mode': '模式',
   'Session modes': '当前会话模式',
   'Next session modes': '下个会话模式',
   'Plan mode': '计划模式',
+  'Swarm mode': 'Swarm 模式',
+  'Swarm mode is unavailable': 'Swarm 模式不可用',
+  'Swarm mode can only be configured on a root session': '只能在根会话中配置 Swarm 模式',
+  'Swarm mode on for the next session': '下一个会话将启用 Swarm 模式',
+  'Swarm mode off for the next session': '下一个会话将关闭 Swarm 模式',
+  'Swarm mode enabled': '已开启 Swarm 模式',
+  'Swarm mode disabled': '已关闭 Swarm 模式',
+  'Todo tool': 'Todo 工具',
+  'Schedule tools': '定时任务工具',
+  'Web tools': '联网工具',
+  'Goal tools (/goal)': '目标工具（/goal）',
+  'Settings are read-only': '设置为只读',
+  'Settings unavailable': '设置不可用',
+  '{label} enabled': '已开启 {label}',
+  '{label} disabled': '已关闭 {label}',
   'Permissions': '权限',
   'on': '开启',
   'off': '关闭',
@@ -245,6 +295,11 @@ class RemotePlanController {
     let catalog: RemotePermissionCatalog | undefined
     let yolo = this.yolo
     let permTicket = 0
+    let modeMetaTicket = 0
+    let sandboxCapable = false
+    let swarmEnabled = false
+    let defaultPresetId: string | undefined
+    let toolsSnapshot: MayflyToolsSettingsSnapshot | undefined
     let closed = false
     let panel: RemoteBrowserPanel | undefined
     const offs: Array<() => void> = []
@@ -273,21 +328,52 @@ class RemotePlanController {
     }
     this.modeClose = cleanup
 
+    const activePresetId = (): string | undefined => {
+      if (current === undefined) return defaultPresetId
+      return remoteAgentPresetSelection(current.binding.session.projections.faceOf('agentPreset')?.getSnapshot()) ?? defaultPresetId
+    }
+
     const teamFacts = (): ModePanelFacts['team'] => {
+      const preset = activePresetId()
+      const hidden = preset !== undefined && MAYFLY_SWARM_NATIVE_PRESETS.has(preset)
       if (current === undefined) {
         return this.options.startupTeam === undefined
-          ? { root: false, enabled: false, confirmDisable: false }
-          : { root: true, enabled: this.options.startupTeam.pending(), confirmDisable: false }
+          ? { root: false, enabled: false, confirmDisable: false, hidden }
+          : { root: true, enabled: this.options.startupTeam.pending(), confirmDisable: false, hidden }
       }
       const projections = current.binding.session.projections
       const origin = current.client.sessions?.list?.getSnapshot().byId[current.ref.sessionId]?.origin
-      return teamModeFacts({
-        kind: current.kind,
-        subagent: readSubagentIdentity(projections.faceOf('subagent').getSnapshot()),
-        origin,
-        team: readTeamProjection(projections.faceOf('agentTeam').getSnapshot()),
-        modelSelection: projections.faceOf('modelSelection').getSnapshot(),
-      })
+      return {
+        ...teamModeFacts({
+          kind: current.kind,
+          subagent: readSubagentIdentity(projections.faceOf('subagent').getSnapshot()),
+          origin,
+          team: readTeamProjection(projections.faceOf('agentTeam').getSnapshot()),
+          modelSelection: projections.faceOf('modelSelection').getSnapshot(),
+        }),
+        hidden,
+      }
+    }
+
+    const swarmFacts = (): ModePanelFacts['swarm'] => {
+      if (current === undefined) {
+        if (this.options.startupSwarm === undefined) return undefined
+        const pending = this.options.startupSwarm.pending()
+        return {
+          root: true,
+          enabled: pending,
+          pending,
+          available: true,
+        }
+      }
+      const isRoot = teamFacts().root
+      if (!sandboxCapable) return undefined
+      return {
+        root: isRoot,
+        enabled: swarmEnabled,
+        available: true,
+        ...isRoot ? {} : { disabledReason: this.t('Swarm mode can only be configured on a root session') },
+      }
     }
 
     const planFacts = (): ModePanelFacts['plan'] => {
@@ -310,21 +396,51 @@ class RemotePlanController {
       return list?.find(option => option.value === value)?.name ?? value
     }
 
-    const facts = (): ModePanelFacts => ({
-      hasSession: current !== undefined,
-      readonly: current?.access === 'readonly',
-      plan: planFacts(),
-      team: teamFacts(),
-      permissions: {
-        preset: presetLabel(),
-        yolo,
-        canOpen: client !== undefined && this.options.openPermissions !== undefined && current?.access !== 'readonly',
-      },
-    })
+    const facts = (): ModePanelFacts => {
+      const swarm = swarmFacts()
+      return {
+        hasSession: current !== undefined,
+        readonly: current?.access === 'readonly',
+        plan: planFacts(),
+        ...swarm === undefined ? {} : { swarm },
+        team: teamFacts(),
+        ...toolsSnapshot === undefined ? {} : { tools: toolsSnapshot.facts },
+        permissions: {
+          preset: presetLabel(),
+          yolo,
+          canOpen: client !== undefined && this.options.openPermissions !== undefined && current?.access !== 'readonly',
+        },
+      }
+    }
 
     const refresh = (): void => {
       if (!isCurrentScope()) cleanup()
       else panel?.refresh()
+    }
+
+    const refreshModeMeta = (): void => {
+      if (!isCurrentScope() || client === undefined || !isRemoteHostConnected(client)) return
+      const ticket = ++modeMetaTicket
+      const settingsApi = (client.remote as { readonly settings?: { readonly describe?: () => ReturnType<HostClient['remote']['settings']['describe']> } }).settings
+      const presetsApi = (client.remote as { readonly agentPresets?: { readonly list?: () => ReturnType<HostClient['remote']['agentPresets']['list']> } }).agentPresets
+      void Promise.all([
+        typeof settingsApi?.describe === 'function' ? remoteValue(settingsApi.describe()).catch(() => undefined) : Promise.resolve(undefined),
+        typeof presetsApi?.list === 'function' ? remoteValue(presetsApi.list()).catch(() => undefined) : Promise.resolve(undefined),
+        current !== undefined ? hasMayflyHostFeature(client, 'sandbox', combined).catch(() => false) : Promise.resolve(false),
+      ]).then(async ([described, presetList, hasSandbox]) => {
+        if (!isCurrentScope() || ticket !== modeMetaTicket) return
+        toolsSnapshot = parseMayflyToolsSettings(described)
+        if (presetList !== undefined) {
+          defaultPresetId = presetList.presets.find(p => p.isDefault)?.id
+        }
+        sandboxCapable = hasSandbox
+        if (current !== undefined && hasSandbox && typeof client.remote.mayflyHost?.sandboxStatus === 'function') {
+          const status = await remoteValue(client.remote.mayflyHost.sandboxStatus({ sessionId: current.ref.sessionId }, combined)).catch(() => undefined)
+          if (!isCurrentScope() || ticket !== modeMetaTicket) return
+          if (status !== undefined) swarmEnabled = status.swarmEnabled === true
+        }
+        panel?.refresh()
+      })
     }
 
     const refreshPermissions = (): void => {
@@ -382,6 +498,36 @@ class RemotePlanController {
           }
         }
 
+        if (chosen === 'swarm') {
+          if (current === undefined) {
+            if (this.options.startupSwarm === undefined) return { kind: 'failed', message: this.t('Swarm mode is unavailable') }
+            const next = !this.options.startupSwarm.pending()
+            this.options.startupSwarm.set(next)
+            panel?.refresh()
+            return { kind: 'completed', feedback: { severity: 'success', message: this.t(next ? 'Swarm mode on for the next session' : 'Swarm mode off for the next session') } }
+          }
+          if (!teamFacts().root) return { kind: 'failed', message: this.t('Swarm mode can only be configured on a root session') }
+          const desired = !swarmEnabled
+          const opSignal = AbortSignal.any([combined, context.signal])
+          try {
+            const res = await remoteValue(
+              current.client.remote.mayflyHost.sandboxAction(
+                { sessionId: current.ref.sessionId, action: 'configure-swarm', swarmEnabled: desired },
+                opSignal,
+              ),
+            )
+            if (!isCurrentScope() || context.signal.aborted) return { kind: 'cancelled', dismiss: true }
+            swarmEnabled = res.status.swarmEnabled === true
+            this.options.ctx.emit('mayfly/swarm-state-changed')
+            panel?.refresh()
+            return { kind: 'completed', feedback: { severity: 'success', message: this.t(swarmEnabled ? 'Swarm mode enabled' : 'Swarm mode disabled') } }
+          } catch (error) {
+            return isCurrentScope() && !context.signal.aborted
+              ? { kind: 'failed', message: remoteErrorMessage(error) }
+              : { kind: 'cancelled', dismiss: true }
+          }
+        }
+
         if (chosen === 'team') {
           if (current === undefined) {
             if (this.options.startupTeam === undefined) return { kind: 'failed', message: this.teamT('Team mode is unavailable') }
@@ -393,12 +539,56 @@ class RemotePlanController {
           const mode = teamFacts()
           if (!mode.root) return { kind: 'failed', message: this.teamT('Team mode can only be configured on a root session') }
           const desired = !mode.enabled
+          if (desired && swarmEnabled) return { kind: 'failed', message: this.teamT('Swarm mode is active; run /swarm off first') }
           const opSignal = AbortSignal.any([combined, context.signal])
           try {
             await remoteValue(current.client.remote.agentTeams.setEnabled(current.ref.sessionId, desired, opSignal))
             if (!isCurrentScope() || context.signal.aborted) return { kind: 'cancelled', dismiss: true }
             panel?.refresh()
             return { kind: 'completed', feedback: { severity: 'success', message: this.teamT(desired ? 'Agent teamwork enabled' : 'Agent teamwork disabled') } }
+          } catch (error) {
+            return isCurrentScope() && !context.signal.aborted
+              ? { kind: 'failed', message: remoteErrorMessage(error) }
+              : { kind: 'cancelled', dismiss: true }
+          }
+        }
+
+        if (chosen.startsWith('tool:')) {
+          const key = chosen.slice(5) as ToolModuleKey
+          if (client === undefined || toolsSnapshot === undefined || typeof client.remote.settings?.mutate !== 'function') {
+            return { kind: 'failed', message: this.t('Settings unavailable') }
+          }
+          if (!toolsSnapshot.facts.writable) {
+            return { kind: 'failed', message: this.t('Settings are read-only') }
+          }
+          const nextValue = !toolsSnapshot.facts[key]
+          const labels: Readonly<Record<ToolModuleKey, string>> = {
+            todo: this.t('Todo tool'),
+            schedule: this.t('Schedule tools'),
+            web: this.t('Web tools'),
+            goal: this.t('Goal tools (/goal)'),
+          }
+          try {
+            const saved = await remoteValue(
+              client.remote.settings.mutate(
+                'mayfly',
+                [{ op: 'set', path: ['tools', key], value: nextValue }],
+                toolsSnapshot.revision,
+              ),
+            )
+            if (!isCurrentScope() || context.signal.aborted) return { kind: 'cancelled', dismiss: true }
+            toolsSnapshot = {
+              facts: { ...toolsSnapshot.facts, [key]: nextValue },
+              revision: saved.revision,
+            }
+            panel?.refresh()
+            return {
+              kind: 'completed',
+              feedback: {
+                severity: 'success',
+                message: this.t(nextValue ? '{label} enabled' : '{label} disabled', { label: labels[key] }),
+              },
+            }
           } catch (error) {
             return isCurrentScope() && !context.signal.aborted
               ? { kind: 'failed', message: remoteErrorMessage(error) }
@@ -428,21 +618,26 @@ class RemotePlanController {
 
     offs.push(this.options.hosts.subscribe(refresh))
     offs.push(this.options.subscribeLocale(() => { if (isCurrentScope()) panel?.refresh() }))
+    const offSwarmEvent = (this.options.ctx as unknown as { on?: (name: string, fn: () => void) => () => void }).on?.('mayfly/swarm-state-changed', refreshModeMeta)
+    if (offSwarmEvent !== undefined) offs.push(offSwarmEvent)
     if (client !== undefined) {
       offs.push(client.state.subscribe(() => {
         if (!isCurrentScope()) cleanup()
-        else { refreshPermissions(); panel?.refresh() }
+        else { refreshPermissions(); refreshModeMeta(); panel?.refresh() }
       }))
       offs.push(client.remote.$on('permission-presets/catalog-changed', refreshPermissions))
       offs.push(onRemoteSettingsDocumentUpdated(client, ns => {
         if (ns === 'permission' || ns === 'shell' || ns === 'approval') refreshPermissions()
+        if (ns === 'mayfly') refreshModeMeta()
       }))
       refreshPermissions()
+      refreshModeMeta()
     }
     if (current !== undefined) {
       const projections = current.binding.session.projections
-      for (const key of ['plan', 'agentTeam', 'subagent', 'modelSelection'] as const) {
-        offs.push(projections.faceOf(key).subscribe(() => { if (isCurrentScope()) panel?.refresh() }))
+      for (const key of ['plan', 'agentTeam', 'subagent', 'modelSelection', 'agentPreset'] as const) {
+        const face = projections.faceOf(key)
+        if (face !== undefined) offs.push(face.subscribe(() => { if (isCurrentScope()) panel?.refresh() }))
       }
       offs.push(projections.faceOf('permissions').subscribe(refreshPermissions))
       if (current.client.sessions?.list !== undefined) {
@@ -466,7 +661,7 @@ export function mountPlanFeature(options: RemoteFeatureContext): () => void {
     options.commands.register({
       name: 'mode',
       scope: 'sessionless',
-      description: 'Switch plan mode, agent team, or permissions',
+      description: 'Switch plan mode, swarm mode, tool modules, or permissions',
       execute: controller.executeMode,
     }),
   ]

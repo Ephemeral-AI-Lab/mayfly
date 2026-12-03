@@ -10,6 +10,26 @@ Host 保留原生 Web 传输和浏览器服务，同时禁用 Web 专用的
 
 独立前端是 `@ephemeral-ai/mayfly` TUI；Host 不内嵌该前端。
 
+## Mayfly 托管 preset（`mayfly-standard` 与 `mayfly-cloud`）
+
+Host bundle 注册 `mayfly-standard`（`Mayfly Standard`，`order: 0`），并通过
+`agent-preset-registry` 将其设为 Host 默认 preset，同时保留上游 `standard` 等
+preset 供 `/preset` 手动切换。该预设只保留精简编码核心（`bash`/`pwsh`、`fs`、
+`fs-search`、`jobs`、`skill`、`compaction`、`ask-user`、`present`）与可自由组合的
+工具模块（`mayfly.tools` 中的 `todo`、`schedule`、`web`、`goal`、`swarm`，均默认开启，
+Swarm 直接常驻免去额外激活轮次与缓存波动，并可在 `/mode` 或 `/settings` 随时开关）。
+它移除或抑制了旧版 `tool-subagent*`、`tool-workflow`/`workflow-ptc`、`tool-office`
+与 Agent Teams，统一由原生 Swarm（直接调用或 `/swarm` / `/swarm <prompt>`）承担多代理协作，
+配合按需的 `/plan`（靠 `tools.guard` 拦截而不触发中途 `tool-removal` 缓存重建）以及
+人工触发的 `/goal <prompt>`（默认隐藏 `create_goal`，仅在非 Plan 模式激活 `/goal` 后暴露
+`get_goal`/`update_goal`），并动态同步系统提示词与当前可见工具集合。
+
+`mayfly-cloud`（`Mayfly Cloud Sandbox`，`order: 6`）在 E2B 兼容云沙箱 + LayerFS 2.0
+分支隔离（`branch_*`、`sandbox_import`、`sandbox_export`）中采用同一套精简架构：移除旧版
+`tool-subagent*` / `tool-workflow` 与 Agent Teams，默认常驻云端 CoW Swarm（worker 默认获得
+`workspace: "share"` 隔离 `subagent-*` LayerFS 分支），并补齐 `tool-schedule`、保缓存 `/plan`、
+人工 `/goal <prompt>` 与 `mayfly.tools` 动态开关治理。
+
 ## Mayfly 创造模式 preset
 
 Host bundle 通过原生 `@deepseek-ai/dsh-agent-preset` 注册表注册

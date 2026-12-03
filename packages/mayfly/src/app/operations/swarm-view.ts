@@ -13,6 +13,7 @@ import {
   SWARM_VIEW_COPY_ID,
   SWARM_VIEW_LIST_ID,
   SWARM_VIEW_OPEN_AUTHOR_ID,
+  isSwarmActiveInUi,
   swarmPanel,
   swarmSummary,
 } from '../panels/swarm.ts'
@@ -100,22 +101,23 @@ class RemoteSwarmViewController {
   private readonly publish = (): void => {
     if (this.disposed) return
     const swarm = this.seam.swarm.snapshot()
-    if (swarm === undefined || !swarm.enabled) {
+    if (!isSwarmActiveInUi(swarm)) {
       this.readRootId = undefined
       this.lastReadSeq = 0
       this.pane.setSummary(null)
       this.pane.set(null)
       return
     }
-    if (swarm.rootSessionId !== this.readRootId) {
-      this.readRootId = swarm.rootSessionId
+    const activeSwarm = swarm!
+    if (activeSwarm.rootSessionId !== this.readRootId) {
+      this.readRootId = activeSwarm.rootSessionId
       this.lastReadSeq = 0
     }
-    if (this.entered && swarm.headSeq > this.lastReadSeq) {
-      this.lastReadSeq = swarm.headSeq
+    if (this.entered && activeSwarm.headSeq > this.lastReadSeq) {
+      this.lastReadSeq = activeSwarm.headSeq
     }
-    this.pane.setSummary(swarmSummary(swarm, this.lastReadSeq, this.t))
-    this.pane.set(swarmPanel(swarm, this.t))
+    this.pane.setSummary(swarmSummary(activeSwarm, this.lastReadSeq, this.t))
+    this.pane.set(swarmPanel(activeSwarm, this.t))
   }
 
   private readonly act = async (

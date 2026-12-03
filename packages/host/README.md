@@ -11,6 +11,31 @@ operating the Web GUI.
 
 The independent frontend is the `@ephemeral-ai/mayfly` TUI; the Host does not embed it.
 
+## Mayfly managed presets (`mayfly-standard` and `mayfly-cloud`)
+
+The Host bundle registers `mayfly-standard` (`Mayfly Standard`, `order: 0`) and
+sets it as the Host's default preset via `agent-preset-registry` while keeping
+upstream `standard` and other presets selectable via `/preset`. It mounts a
+clean coding core (`bash`/`pwsh`, `fs`, `fs-search`, `jobs`, `skill`,
+`compaction`, `ask-user`, `present`) with composable tool modules (`todo`,
+`schedule`, `web`, `goal`, `swarm`) persisted under `mayfly.tools` (all
+enabled by default so Swarm is immediately ready without extra indirection or
+mid-session cache churn, and toggleable via `/mode` or `/settings`). Legacy
+`tool-subagent*`, `tool-workflow`/`workflow-ptc`, `tool-office`, and Agent Teams
+tools are omitted or suppressed in favor of pure Swarm (`/swarm`,
+`/swarm <prompt>`, or direct coordinator tool calls), `/plan` (guarded without
+mid-session `tool-removal` cache rebases), and human-triggered `/goal <prompt>`
+(with `create_goal` hidden and `get_goal`/`update_goal` revealed only once a
+goal is active outside Plan mode). System-prompt sections are dynamically
+synchronized with the currently visible tool catalog.
+
+`mayfly-cloud` (`Mayfly Cloud Sandbox`, `order: 6`) applies the same
+streamlined pure-Swarm and `mayfly.tools` architecture inside an E2B-compatible
+cloud sandbox backed by LayerFS 2.0 branches (`branch_*`, `sandbox_import`,
+`sandbox_export`), with cloud CoW Swarm enabled by default (workers default to
+isolated `workspace: "share"` `subagent-*` LayerFS branches) alongside
+`tool-schedule`, cache-preserving `/plan`, and human-triggered `/goal <prompt>`.
+
 ## Mayfly creative preset
 
 The Host bundle registers `mayfly-cordis` (`Mayfly Cordis`) through the native

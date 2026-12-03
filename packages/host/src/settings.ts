@@ -36,6 +36,14 @@ const SANDBOX = z.object({
   setupCompleted: z.boolean().default(false),
 })
 
+const TOOLS = z.object({
+  todo: z.boolean().default(true),
+  schedule: z.boolean().default(true),
+  web: z.boolean().default(true),
+  goal: z.boolean().default(true),
+  swarm: z.boolean().default(true),
+})
+
 /** Complete volatile Mayfly preference schema; presentation application stays TUI-local. */
 export const Config: z<Record<string, unknown>> = z.object({
   updateCheck: z.boolean().default(true).volatile(),
@@ -63,6 +71,7 @@ export const Config: z<Record<string, unknown>> = z.object({
   startup: z.union([z.const('conversation'), z.const('splash')]).default('conversation').volatile(),
   mouse: z.union([z.const('on'), z.const('scroll'), z.const('off')]).default('on').volatile(),
   sandbox: SANDBOX.default({}).volatile(),
+  tools: TOOLS.default({}).volatile(),
 })
 
 export const name = 'mayfly-settings'
@@ -73,5 +82,6 @@ export function apply(ctx: Context, config?: Readonly<Record<string, unknown>>):
   ctx.effect(() => ctx.settings.configure({ auto: true }, ctx.fiber))
   ctx.inject(['mayflySandbox'], sandboxCtx => {
     sandboxCtx.effect(() => sandboxCtx.mayflySandbox.registerSettingsSource(() => config?.['sandbox']))
+    sandboxCtx.effect(() => sandboxCtx.mayflySandbox.registerToolsSettingsSource(() => config?.['tools']))
   })
 }

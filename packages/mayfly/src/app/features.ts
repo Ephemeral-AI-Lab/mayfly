@@ -64,6 +64,12 @@ interface RemoteStartupTeam {
   set(enabled: boolean): void
 }
 
+/** App-owned next-Session Swarm Mode intent, applied before the first prompt is admitted. */
+interface RemoteStartupSwarm {
+  pending(): boolean
+  set(enabled: boolean): void
+}
+
 /** Readonly displayed conversation transcript and live-attempt activity seam (primary or active side view). */
 export interface RemoteDisplayedActivitySource {
   /** Current displayed `TranscriptModel` (durable + live entries), for semantic tool summaries. */
@@ -95,10 +101,11 @@ export interface RemoteFeatureMountContext {
   readonly selectSession?: (sessionId: SessionId, signal?: AbortSignal) => Promise<void>
   readonly startupPlan?: RemoteStartupPlan
   readonly startupTeam?: RemoteStartupTeam
+  readonly startupSwarm?: RemoteStartupSwarm
   /** Create and select a session for task-starting sessionless commands. */
   readonly ensureSession?: (signal?: AbortSignal) => Promise<RemoteFeatureSelection>
   /** Finish pending startup mode writes before admitting a first prompt/command. */
-  readonly preparePrompt?: (selection: RemoteFeatureSelection, signal?: AbortSignal, intent?: 'plan') => Promise<void>
+  readonly preparePrompt?: (selection: RemoteFeatureSelection, signal?: AbortSignal, intent?: 'plan' | 'swarm') => Promise<void>
   /** Open the existing `/permissions` picker from the `/mode` quick-switcher. */
   readonly openPermissions?: (signal?: AbortSignal) => Promise<void>
   readonly notice: RemoteNotice

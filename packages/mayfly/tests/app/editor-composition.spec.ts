@@ -225,6 +225,17 @@ describe('Remote editor composition', () => {
     const sessionless = source.register({ name: 'internal-global', hidden: true, scope: 'sessionless', description: 'Internal global', execute })
     expect(f.options.local.resolve?.('internal-global')).toMatchObject({ name: 'internal-global', scope: 'sessionless' })
     sessionless()
+    const attachExecute = vi.fn(async () => {})
+    const offSwarm = source.register({
+      name: 'swarm',
+      scope: 'sessionless',
+      acceptsAttachments: true,
+      description: 'Swarm with attachments',
+      execute: attachExecute,
+    })
+    await expect(commands.execute('/swarm inspect attached', attachments, signal)).resolves.toMatchObject({ accepted: true })
+    expect(attachExecute).toHaveBeenCalledExactlyOnceWith(' inspect attached', signal, attachments)
+    offSwarm()
     f.select(selected)
     off()
     expect(f.options.local.resolve?.('export')).toBeUndefined()

@@ -65,6 +65,7 @@ const HOST_SERVICES = new Set([
   'connection',
   'credentials',
   'fs',
+  'goals',
   'invocation',
   'llm',
   'permissionPresets',

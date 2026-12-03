@@ -734,6 +734,7 @@ describe('MayflySandboxService', () => {
     }
     expect(service.isSessionBound('e2b-main')).toBe(true)
     expect(service.getStatus('e2b-main').state).toBe('cold')
+    expect(service.getStatus('e2b-main').swarmEnabled).toBe(true)
     expect(fake.createdCount()).toBe(0)
 
     // Routed fs/subprocess wakes cold sandbox on first resolve/spawn and maps to real LayerFS mountPath
@@ -4172,15 +4173,15 @@ describe('MayflySandboxService', () => {
 
     const mainAgent = { id: 'sess-prompt' as SessionId } as Agent
     const entry = service.bindSession({ sessionId: 'sess-prompt', hostRoot, agent: mainAgent, driver })
-    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW subagent isolation')
-    expect(evalContext(mainAgent)).toContain('Pre-edit topology check:')
+    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS single-branch policy')
+    expect(evalContext(mainAgent)).toContain('Single-branch LayerFS workflow (Swarm Mode is off):')
 
-    // 1-2 file mutations via SandboxFileSystem keep pre-edit topology gate active; 3rd mutation transitions to concise status
+    // 1-2 file mutations via SandboxFileSystem keep workflow hint active; 3rd mutation transitions to concise status
     const target1 = await entry.fileSystem.resolve(path.join(hostRoot, 'src/shared.py'))
     await entry.fileSystem.writeText(target1, 'val = 1\n')
     await entry.fileSystem.editText(target1, { oldString: 'val = 1', newString: 'val = 10', replaceAll: false })
     expect(entry.mainMutationCount).toBe(2)
-    expect(evalContext(mainAgent)).toContain('Pre-edit topology check:')
+    expect(evalContext(mainAgent)).toContain('Single-branch LayerFS workflow (Swarm Mode is off):')
 
     const target2 = await entry.fileSystem.resolve(path.join(hostRoot, 'src/extra.py'))
     await entry.fileSystem.writeText(target2, 'extra = True\n')
@@ -4189,14 +4190,14 @@ describe('MayflySandboxService', () => {
     await entry.fileSystem.moveFile(target2, target3, {})
     await entry.fileSystem.deleteFile(target3)
     expect(entry.mainMutationCount).toBe(6)
-    expect(evalContext(mainAgent)).not.toContain('Pre-edit topology check:')
+    expect(evalContext(mainAgent)).not.toContain('Single-branch LayerFS workflow')
 
     // Rebuild resets mainMutationCount & spawnedSubagentBranches back to initial pre-edit state
     await service.performAction('sess-prompt', { sessionId: 'sess-prompt' as SessionId, action: 'rebuild' }, new AbortController().signal)
     expect(entry.mainMutationCount).toBe(0)
-    expect(evalContext(mainAgent)).toContain('Pre-edit topology check:')
+    expect(evalContext(mainAgent)).toContain('Single-branch LayerFS workflow (Swarm Mode is off):')
 
-    // Spawn two subagents out of alphabetical order -> sorted activeSubagentBranches + subagent worker prompt state
+    // Spawn two subagents out of alphabetical order -> sorted activeSubagentBranches + worker prompt state
     branchFiles.get('work')!.set('src/shared.py', Buffer.from('val = 1\n', 'utf8'))
     const subB = { id: 'sub-zeta' as SessionId, session: { header: { parentSession: 'sess-prompt' } } } as unknown as Agent
     const subA = { id: 'sub-alpha' as SessionId, session: { header: { parentSession: 'sess-prompt' } } } as unknown as Agent
@@ -4207,27 +4208,24 @@ describe('MayflySandboxService', () => {
     branchFiles.get(subABranch)!.set('src/shared.py', Buffer.from('val = 2\n', 'utf8'))
 
     expect(evalContext(mainAgent)).toContain(`activeSubagentBranches=[${subABranch}, ${subBBranch}]`)
-    expect(evalContext(mainAgent)).not.toContain('Pre-edit topology check:')
-    expect(evalSection(subA)).toContain(`Mayfly Cloud CoW subagent worker contract (branch "${subABranch}")`)
+    expect(evalContext(mainAgent)).not.toContain('Single-branch LayerFS workflow')
+    expect(evalSection(subA)).toContain(`Mayfly Cloud CoW worker contract (branch "${subABranch}")`)
     expect(evalContext(subA)).toContain(`isolated CoW branch "${subABranch}"`)
 
-    // Native agentTeams service integration: false, true, and thrown error fallback
-    let teamMode: 'off' | 'on' | 'throw' = 'off'
-    ctx.provide('agentTeams')
-    ctx.set('agentTeams', {
-      isEnabled: (target: Agent) => {
-        expect(target).toBe(mainAgent)
-        if (teamMode === 'throw') throw new Error('UNAUTHORIZED')
-        return teamMode === 'on'
-      },
-    } as never)
-    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW subagent isolation')
-    teamMode = 'on'
-    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW Agent Teams override')
-    expect(evalContext(mainAgent)).toContain('Agent Teams CoW integration reminder:')
-    expect(evalSection(subA)).toContain(`Mayfly Cloud CoW subagent worker contract (branch "${subABranch}")`)
-    teamMode = 'throw'
-    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW subagent isolation')
+    // Enabling Cloud Swarm switches prompt section/context to CoW Swarm Coordinator mode and back cleanly
+    await service.performAction(
+      'sess-prompt',
+      { sessionId: 'sess-prompt' as SessionId, action: 'configure-swarm', swarmEnabled: true },
+      new AbortController().signal,
+    )
+    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS CoW Swarm Mode')
+    expect(evalContext(mainAgent)).toContain('Swarm CoW workflow (0 workers spawned yet):')
+    await service.performAction(
+      'sess-prompt',
+      { sessionId: 'sess-prompt' as SessionId, action: 'configure-swarm', swarmEnabled: false },
+      new AbortController().signal,
+    )
+    expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS single-branch policy')
 
     // branch_merge conflict synthesizes inline unified diff comparing target (work) -> source (subABranch)
     const conflictOut = await registeredTools.get('branch_merge')!.execute(
@@ -4638,6 +4636,105 @@ describe('MayflySandboxService', () => {
       fn({ sessionId: 'sess-std' })
     }
     expect(service.getStatus('sess-std').swarmEnabled).toBeUndefined()
+
+    // 4. mayfly-standard enables Swarm by default (mayfly.tools.swarm defaults to true),
+    // respects explicit /swarm off, auto-enables on preset switch, and respects mayfly.tools.swarm = false
+    const msRoot = {
+      id: 'sess-ms-auto' as SessionId,
+      status: 'running',
+      ctx: {
+        tools: {
+          get: () => undefined,
+          restrict: vi.fn(() => () => {}),
+        },
+      },
+      session: { id: 'sess-ms-auto' as SessionId, header: { cwd: hostRoot, agentPreset: 'mayfly-standard' } },
+    } as unknown as Agent
+    liveAgents.set('sess-ms-auto', msRoot)
+    sessions.set('sess-ms-auto', { header: { cwd: hostRoot, agentPreset: 'mayfly-standard' } })
+    await service.handleAgentCreated({ agent: msRoot })
+    expect(service.getStatus('sess-ms-auto').swarmEnabled).toBe(true)
+
+    // Explicit /swarm off is respected and not re-enabled on subsequent handleAgentCreated
+    await service.performAction(
+      'sess-ms-auto',
+      { sessionId: 'sess-ms-auto' as SessionId, action: 'configure-swarm', swarmEnabled: false },
+      sig,
+    )
+    expect(service.getStatus('sess-ms-auto').swarmEnabled).toBeUndefined()
+    await service.handleAgentCreated({ agent: msRoot })
+    expect(service.getStatus('sess-ms-auto').swarmEnabled).toBeUndefined()
+
+    // Switching a root session TO mayfly-standard auto-enables Swarm once when mayfly.tools.swarm is true
+    sessions.set('sess-switch-ms', { header: { cwd: hostRoot, agentPreset: 'standard' } })
+    service.handlePresetSelected('sess-switch-ms', 'mayfly-standard')
+    expect(service.getStatus('sess-switch-ms').swarmEnabled).toBe(true)
+
+    // Non-mayfly-standard root is not auto-enabled
+    await service.handleAgentCreated({ agent: stdRoot })
+    expect(service.getStatus('sess-std').swarmEnabled).toBeUndefined()
+
+    // Explicit mayfly.tools.swarm = false keeps new mayfly-standard and mayfly-cloud sessions without Swarm
+    const unregisterToolsSource = service.registerToolsSettingsSource(() => ({
+      todo: true, schedule: true, web: true, goal: true, swarm: false,
+    }))
+    const msOptOut = {
+      id: 'sess-ms-optout' as SessionId,
+      status: 'running',
+      ctx: { tools: { get: () => undefined, restrict: vi.fn(() => () => {}) } },
+      session: { id: 'sess-ms-optout' as SessionId, header: { cwd: hostRoot, agentPreset: 'mayfly-standard' } },
+    } as unknown as Agent
+    liveAgents.set('sess-ms-optout', msOptOut)
+    sessions.set('sess-ms-optout', { header: { cwd: hostRoot, agentPreset: 'mayfly-standard' } })
+    await service.handleAgentCreated({ agent: msOptOut })
+    expect(service.getStatus('sess-ms-optout').swarmEnabled).toBeUndefined()
+
+    const cloudOptOut = {
+      id: 'sess-cloud-optout' as SessionId,
+      status: 'running',
+      ctx: { tools: { get: () => undefined, restrict: vi.fn(() => () => {}) } },
+      session: { id: 'sess-cloud-optout' as SessionId, header: { cwd: hostRoot, agentPreset: MAYFLY_CLOUD_PRESET_ID } },
+    } as unknown as Agent
+    liveAgents.set('sess-cloud-optout', cloudOptOut)
+    sessions.set('sess-cloud-optout', { header: { cwd: hostRoot, agentPreset: MAYFLY_CLOUD_PRESET_ID } })
+    await service.handleAgentCreated({ agent: cloudOptOut })
+    expect(service.isSessionBound('sess-cloud-optout')).toBe(true)
+    expect(service.getStatus('sess-cloud-optout').swarmEnabled).toBeUndefined()
+    unregisterToolsSource()
+
+    // 5. mayfly-cloud auto-enables CoW Swarm on handleAgentCreated & handlePresetSelected,
+    // preserves default-on across mayfly-cloud <-> mayfly-standard / minimal round-trips, and respects /swarm off
+    const cloudAuto = {
+      id: 'sess-cloud-auto' as SessionId,
+      status: 'running',
+      ctx: { tools: { get: () => undefined, restrict: vi.fn(() => () => {}) } },
+      session: { id: 'sess-cloud-auto' as SessionId, header: { cwd: hostRoot, agentPreset: MAYFLY_CLOUD_PRESET_ID } },
+    } as unknown as Agent
+    liveAgents.set('sess-cloud-auto', cloudAuto)
+    sessions.set('sess-cloud-auto', { header: { cwd: hostRoot, agentPreset: MAYFLY_CLOUD_PRESET_ID } })
+    await service.handleAgentCreated({ agent: cloudAuto })
+    expect(service.getStatus('sess-cloud-auto').swarmEnabled).toBe(true)
+
+    // Switching mayfly-cloud -> mayfly-standard -> minimal -> mayfly-cloud preserves default-on Swarm
+    service.handlePresetSelected('sess-cloud-auto', 'mayfly-standard')
+    expect(service.getStatus('sess-cloud-auto').swarmEnabled).toBe(true)
+    service.handlePresetSelected('sess-cloud-auto', 'minimal')
+    expect(service.getStatus('sess-cloud-auto').swarmEnabled).toBeUndefined()
+    service.handlePresetSelected('sess-cloud-auto', MAYFLY_CLOUD_PRESET_ID)
+    expect(service.isSessionBound('sess-cloud-auto')).toBe(true)
+    expect(service.getStatus('sess-cloud-auto').swarmEnabled).toBe(true)
+
+    // Explicit /swarm off on mayfly-cloud is respected across preset switches and re-creation
+    await service.performAction(
+      'sess-cloud-auto',
+      { sessionId: 'sess-cloud-auto' as SessionId, action: 'configure-swarm', swarmEnabled: false },
+      sig,
+    )
+    expect(service.getStatus('sess-cloud-auto').swarmEnabled).toBeUndefined()
+    service.handlePresetSelected('sess-cloud-auto', 'mayfly-standard')
+    expect(service.getStatus('sess-cloud-auto').swarmEnabled).toBeUndefined()
+    await service.handleAgentCreated({ agent: cloudAuto })
+    expect(service.getStatus('sess-cloud-auto').swarmEnabled).toBeUndefined()
 
     await service.dispose()
     expect(service.getSwarmStatus('sess-swarm')).toBeNull()

@@ -159,9 +159,11 @@ async function fixture(opts: FixtureOptions = {}) {
   mountRemoteProductivityLocales(f.ctx)
 
   const agentPresetFace = projection<unknown>(opts.initialPreset ?? null)
+  const promptMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => good(undefined))
   const currentSel = f.options.hosts.current()
   if (currentSel !== undefined) {
     if (opts.access !== undefined) Object.assign(currentSel, { access: opts.access })
+    Object.assign(currentSel.binding.session, { prompt: promptMock })
     const origFaceOf = currentSel.binding.session.projections.faceOf
     currentSel.binding.session.projections.faceOf = ((key: string) =>
       key === 'agentPreset' ? agentPresetFace : origFaceOf(key as never)) as typeof origFaceOf
@@ -308,6 +310,7 @@ async function fixture(opts: FixtureOptions = {}) {
 
   return {
     ...f,
+    promptMock,
     capabilities,
     sandboxStatus,
     sandboxAction,
@@ -3018,14 +3021,110 @@ describe('first-time mayfly-cloud preset auto-popup onboarding', () => {
     expect(await pendingMutateAbort).toEqual({ kind: 'cancelled' })
   })
 
-  it('supports /swarm command (bare, on [title], off, status, usage/capability/preset errors, and cancellation)', async () => {
+  it('supports /swarm command (prompt, attachments, sessionless startupSwarm, bare, on [title], off, status, errors, and cancellation)', async () => {
     const empty = await fixture({ selected: false })
     await empty.run('swarm', '')
     expect(empty.options.notice.set).toHaveBeenLastCalledWith('No session is active', 'error')
+    await empty.run('swarm', 'status')
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('No session is active', 'error')
+    await empty.run('swarm', 'refactor auth')
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('No session is active', 'error')
+
+    // Sessionless startupSwarm toggles on/off/status cleanly
+    let pendingSwarm = false
+    Object.assign(empty.options, {
+      startupSwarm: {
+        pending: () => pendingSwarm,
+        set: (enabled: boolean) => { pendingSwarm = enabled },
+      },
+    })
+    await empty.run('swarm', 'on')
+    expect(pendingSwarm).toBe(true)
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('Swarm mode on for the next session', 'info')
+    await empty.run('swarm', 'status')
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('Swarm mode on for the next session', 'info')
+    await empty.run('swarm', 'off')
+    expect(pendingSwarm).toBe(false)
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('Swarm mode off for the next session', 'info')
+    await empty.run('swarm', 'status')
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('No session is active', 'error')
+
+    // Sessionless /swarm <prompt> auto-creates a session, prepares Swarm, enables it, and sends the prompt
+    const ensureSession = vi.fn(async () => {
+      empty.select(true)
+      const sel = empty.options.hosts.current()!
+      Object.assign(sel.binding.session, { prompt: empty.promptMock })
+      return sel
+    })
+    const preparePrompt = vi.fn(async () => {})
+    Object.assign(empty.options, { ensureSession, preparePrompt })
+    empty.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true }),
+      message: 'Swarm Mode enabled for session',
+    }))
+    await empty.run('swarm', 'audit auth and payment modules in parallel')
+    expect(ensureSession).toHaveBeenCalledOnce()
+    expect(preparePrompt).toHaveBeenCalledWith(expect.anything(), expect.any(AbortSignal), 'swarm')
+    expect(empty.sandboxAction).toHaveBeenLastCalledWith(
+      { sessionId: 'session', action: 'configure-swarm', swarmEnabled: true },
+      expect.any(AbortSignal),
+    )
+    expect(empty.promptMock).toHaveBeenLastCalledWith(
+      [{ type: 'text', text: 'audit auth and payment modules in parallel' }],
+      'queue',
+      expect.any(AbortSignal),
+    )
+
+    // Sessionless /swarm <prompt> error & stale selection fences
+    empty.select(false)
+    ensureSession.mockRejectedValueOnce(new Error('create failed'))
+    await empty.run('swarm', 'fail create')
+    expect(empty.options.notice.set).toHaveBeenLastCalledWith('create failed', 'error')
+    ensureSession.mockImplementationOnce(async () => {
+      const sel = empty.options.hosts.current()
+      return sel ?? ({ ref: { host: empty.client.key, sessionId: 'ghost' }, client: empty.client, binding: {} } as never)
+    })
+    await empty.run('swarm', 'raced selection')
+    expect(preparePrompt).toHaveBeenCalledTimes(1)
 
     const f = await fixture({ selected: true })
-    await f.run('swarm', 'invalid-arg')
-    expect(f.options.notice.set).toHaveBeenLastCalledWith('usage: /swarm [on [title] | off | status]', 'error')
+
+    // Attachments rejected on non-prompt subcommands, accepted on /swarm <prompt> and bare /swarm
+    const attachment = { type: 'file' as const, receiptId: 'r-1' }
+    await f.options.commands.execute('swarm', 'on', new AbortController().signal, [attachment])
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('Attachments only accompany a prompt: /swarm <prompt>', 'error')
+
+    f.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true }),
+      message: 'Swarm Mode enabled for session',
+    }))
+    await f.options.commands.execute('swarm', 'review attached file', new AbortController().signal, [attachment])
+    expect(f.promptMock).toHaveBeenLastCalledWith(
+      [attachment, { type: 'text', text: 'review attached file' }],
+      'queue',
+      expect.any(AbortSignal),
+    )
+
+    // Bare /swarm with attachment sends attachment-only prompt
+    f.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true }),
+      message: 'Swarm Mode enabled for session',
+    }))
+    await f.options.commands.execute('swarm', '', new AbortController().signal, [attachment])
+    expect(f.promptMock).toHaveBeenLastCalledWith([attachment], 'queue', expect.any(AbortSignal))
+
+    // Prompt error surfaces cleanly
+    f.sandboxAction.mockResolvedValueOnce(good({
+      action: 'configure-swarm',
+      status: statusOf({ enabled: false, state: 'cold', sandboxId: null, swarmEnabled: true }),
+      message: 'Swarm Mode enabled for session',
+    }))
+    f.promptMock.mockResolvedValueOnce(bad('prompt rejected'))
+    await f.run('swarm', 'do parallel work')
+    expect(f.options.notice.set).toHaveBeenLastCalledWith('prompt rejected', 'error')
 
     f.capabilities.mockResolvedValueOnce(good({ features: [] }))
     await f.run('swarm', 'on')

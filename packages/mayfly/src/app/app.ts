@@ -87,6 +87,7 @@ export class RemoteApp {
   private pendingPlan = false
   private pendingPlanExplicit = false
   private pendingTeam = false
+  private pendingSwarm = false
   private pendingPreset: string | undefined
   private newGeneration = 0
   private planPreparation: {
@@ -99,6 +100,15 @@ export class RemoteApp {
     promise?: Promise<void>
   } | undefined
   private teamPreparation: {
+    readonly ref: SessionRef
+    readonly client: HostClient
+    readonly binding: NonNullable<HostRegistry['currentReference']>['binding']
+    readonly selectionGeneration: number
+    readonly connectionGeneration: number
+    readonly enabled: boolean
+    promise?: Promise<void>
+  } | undefined
+  private swarmPreparation: {
     readonly ref: SessionRef
     readonly client: HostClient
     readonly binding: NonNullable<HostRegistry['currentReference']>['binding']
@@ -123,8 +133,20 @@ export class RemoteApp {
   readonly startupTeam = {
     pending: (): boolean => this.pendingTeam,
     set: (enabled: boolean): void => {
-      const changed = enabled !== this.pendingTeam
+      const changed = enabled !== this.pendingTeam || (enabled && this.pendingSwarm)
       this.pendingTeam = enabled
+      if (enabled) this.pendingSwarm = false
+      if (changed) this.publishTopology()
+    },
+  }
+
+  /** Sessionless Swarm Mode preference; the first created Session consumes it once. */
+  readonly startupSwarm = {
+    pending: (): boolean => this.pendingSwarm,
+    set: (enabled: boolean): void => {
+      const changed = enabled !== this.pendingSwarm || (enabled && this.pendingTeam)
+      this.pendingSwarm = enabled
+      if (enabled) this.pendingTeam = false
       if (changed) this.publishTopology()
     },
   }
@@ -301,9 +323,15 @@ export class RemoteApp {
       connectionGeneration: this.registry.get(ref.host)!.state.getSnapshot().generation,
       enabled: true,
     } : undefined
+    this.swarmPreparation = sessionId === undefined && this.pendingSwarm ? {
+      ref, binding, client: this.registry.get(ref.host)!, selectionGeneration: generation,
+      connectionGeneration: this.registry.get(ref.host)!.state.getSnapshot().generation,
+      enabled: true,
+    } : undefined
     this.pendingPlan = false
     this.pendingPlanExplicit = false
     this.pendingTeam = false
+    this.pendingSwarm = false
     this.pendingPreset = undefined
     this.publishTopology()
     return ref
@@ -335,8 +363,8 @@ export class RemoteApp {
     return promise
   }
 
-  /** Finish initial mode writes; an explicit plan command supersedes an unstarted startup plan selection. */
-  async preparePrompt(ref: SessionRef, signal?: AbortSignal, intent?: 'plan'): Promise<void> {
+  /** Finish initial mode writes; explicit plan/swarm commands supersede unstarted startup selections. */
+  async preparePrompt(ref: SessionRef, signal?: AbortSignal, intent?: 'plan' | 'swarm'): Promise<void> {
     this.assertActive()
     signal?.throwIfAborted()
     const displayed = this.displayedView?.()
@@ -362,9 +390,23 @@ export class RemoteApp {
       () => { this.teamPreparation = undefined },
       ref,
       signal,
-      false,
+      intent === 'swarm',
       async preparation => {
         const result = await preparation.client.remote.agentTeams.setEnabled(ref.sessionId, preparation.enabled)
+        if (!result.ok) throw new Error(result.error.message)
+      },
+    )
+    await this.runPreparation(
+      () => this.swarmPreparation,
+      () => { this.swarmPreparation = undefined },
+      ref,
+      signal,
+      intent === 'swarm',
+      async preparation => {
+        const result = await preparation.client.remote.mayflyHost.sandboxAction(
+          { sessionId: ref.sessionId, action: 'configure-swarm', swarmEnabled: preparation.enabled },
+          signal,
+        )
         if (!result.ok) throw new Error(result.error.message)
       },
     )
@@ -412,9 +454,11 @@ export class RemoteApp {
     this.creating = undefined
     this.planPreparation = undefined
     this.teamPreparation = undefined
+    this.swarmPreparation = undefined
     this.pendingPlan = false
     this.pendingPlanExplicit = false
     this.pendingTeam = false
+    this.pendingSwarm = false
     this.pendingPreset = undefined
     this.registry.clearSelection()
     this.conversation.attach(null)
@@ -561,6 +605,7 @@ export class RemoteApp {
         this.creating = undefined
         this.planPreparation = undefined
         this.teamPreparation = undefined
+        this.swarmPreparation = undefined
         this.defaultModelGeneration += 1
         this.attachmentWait?.abort()
         this.conversation.setModelCatalog(host, undefined)

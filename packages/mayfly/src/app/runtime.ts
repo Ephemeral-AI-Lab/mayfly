@@ -466,6 +466,7 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       notice: editor.notice,
       startupPlan: app.startupPlan,
       startupTeam: app.startupTeam,
+      startupSwarm: app.startupSwarm,
       ensureSession: async (signal) => {
         const ref = await app!.ensureSession(options.cwd, signal)
         const selected = displayedSelection()

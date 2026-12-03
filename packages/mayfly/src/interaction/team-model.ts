@@ -25,6 +25,8 @@ const TEAM_ZH: Readonly<Record<string, string>> = {
   'Agent teamwork is already on': '智能体团队协作已处于开启状态',
   'Agent teamwork is already off': '智能体团队协作已处于关闭状态',
   'Team mode is unavailable': '团队模式不可用',
+  '{preset} uses Swarm mode (/swarm) instead of Agent team': '{preset} 使用 Swarm 模式（/swarm），不启用智能体团队',
+  'Swarm mode is active; run /swarm off first': 'Swarm 模式正在启用；请先运行 /swarm off',
   'Disable agent teamwork?': '确认停用智能体团队协作？',
   'Disabling agent teamwork during a conversation stops the use of shared task tools and team coordination instructions. Disabling it may affect cache reuse, increase subsequent token usage and costs, and affect collaboration on the current task.':
     '对话过程中停用智能体团队协作，将停止共享任务工具和团队协调指令。停用后可能影响缓存复用、增加后续 token 用量与开销，并影响当前任务的协作效果。',

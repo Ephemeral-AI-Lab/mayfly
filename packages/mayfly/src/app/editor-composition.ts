@@ -104,7 +104,9 @@ export function mountEditorComposition(options: EditorCompositionOptions): Edito
       // A live Session's plan command owns its native ordered attachments and
       // actual success/refusal; sessionless mode intent stays with the feature.
       if (invocation.name === 'plan' && invocation.session !== undefined) return { kind: 'unhandled' }
-      if (invocation.attachments.length > 0) {
+      const isFrontendCommand = FRONTEND_COMMANDS.some(command => command.name === invocation.name)
+      const featureCommand = !isFrontendCommand ? options.featureCommands?.resolve(invocation.name) : undefined
+      if (invocation.attachments.length > 0 && featureCommand?.acceptsAttachments !== true) {
         return { kind: 'error', text: `/${invocation.name} does not accept attachments; no command was sent` }
       }
       if (invocation.name === 'skills') {
@@ -115,9 +117,11 @@ export function mountEditorComposition(options: EditorCompositionOptions): Edito
         await controller.pasteImage()
         return { kind: 'success' }
       }
-      if (!FRONTEND_COMMANDS.some(command => command.name === invocation.name)
-        && await options.featureCommands?.execute(invocation.name, invocation.rawInput, invocation.signal) === true) {
-        return { kind: 'success' }
+      if (!isFrontendCommand) {
+        const executed = invocation.attachments.length > 0
+          ? await options.featureCommands?.execute(invocation.name, invocation.rawInput, invocation.signal, invocation.attachments)
+          : await options.featureCommands?.execute(invocation.name, invocation.rawInput, invocation.signal)
+        if (executed === true) return { kind: 'success' }
       }
       const result = await options.app.execute(invocation.line, invocation.signal)
       return { kind: 'success', exit: result.exit }

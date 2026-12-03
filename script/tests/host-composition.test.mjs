@@ -11,6 +11,7 @@ const verification = /MAYFLY_COMPOSED_CONFIG="\$COMPOSED" node - "\$HOST_PKG" <<
 const rows = [
   { id: 'web-runtime', config: { surfaceContext: false } },
   { id: 'harness-dev-context', disabled: true },
+  { id: 'preset-mayfly-standard', config: { id: 'mayfly-standard' } },
   { id: 'preset-mayfly-cordis', config: { id: 'mayfly-cordis' } },
 ]
 
@@ -28,11 +29,12 @@ test('installer accepts the split Host composition including native nested group
   }
 })
 
-test('installer rejects enabled or missing browser prompt and shell context, and a missing creative preset', () => {
+test('installer rejects enabled or missing browser prompt and shell context, and a missing standard or creative preset', () => {
   for (const [index, replacement, message] of [
     [0, { ...rows[0], config: { surfaceContext: true } }, 'shell context'],
     [1, { ...rows[1], disabled: false }, 'model prompt'],
-    [2, { ...rows[2], config: { id: 'cordis' } }, 'creative preset'],
+    [2, { ...rows[2], config: { id: 'standard' } }, 'standard preset'],
+    [3, { ...rows[3], config: { id: 'cordis' } }, 'creative preset'],
   ]) {
     for (const entries of [rows.filter((_, i) => i !== index), rows.map((row, i) => i === index ? replacement : row)]) {
       const result = verify(entries)

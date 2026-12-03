@@ -21,7 +21,7 @@ interface SubmitOptions {
   readonly session: () => EditorFeatureSession | undefined
   readonly ensureSession?: () => Promise<EditorFeatureSession>
   /** Complete startup preparation after capturing the exact admitted binding. */
-  readonly preparePrompt?: (selected: EditorFeatureSession, signal: AbortSignal, intent?: 'plan') => Promise<void>
+  readonly preparePrompt?: (selected: EditorFeatureSession, signal: AbortSignal, intent?: 'plan' | 'swarm') => Promise<void>
   readonly commands: EditorCommands
   readonly skills: EditorSkills
   readonly attachments: EditorAttachments
@@ -52,6 +52,7 @@ function emptyDraft(text: string): MayflySubmittedDraft {
 function shouldAutoCreateSessionForCommand(name: string, input: string, attachmentCount: number): boolean {
   if (name === 'plan') return (input !== '' && input !== 'off') || attachmentCount > 0
   if (name === 'goal') return (input !== '' && !/^(?:clear|pause|resume)$/iu.test(input)) || attachmentCount > 0
+  if (name === 'swarm') return (input !== '' && !/^(?:status|off|on(?:\s|$))/iu.test(input)) || attachmentCount > 0
   return false
 }
 
@@ -274,10 +275,13 @@ export class EditorSubmit {
           if (!this.adoptSession(record, controller, created)) return
         }
         const planPrepare = parsed.name === 'plan' && (input !== 'off' || attachments.length === 0)
-        if (record.selected !== undefined && this.options.preparePrompt !== undefined && (planPrepare || needsSession)) {
+        const swarmPrepare = parsed.name === 'swarm' && (input !== 'off' && input !== 'status')
+        if (record.selected !== undefined && this.options.preparePrompt !== undefined && (planPrepare || swarmPrepare || needsSession)) {
           await (planPrepare
             ? this.options.preparePrompt(record.selected, controller.signal, 'plan')
-            : this.options.preparePrompt(record.selected, controller.signal))
+            : swarmPrepare
+              ? this.options.preparePrompt(record.selected, controller.signal, 'swarm')
+              : this.options.preparePrompt(record.selected, controller.signal))
           if (this.disposed || controller.signal.aborted || !this.isCurrent(record.selected)) { this.fail(record, false); return }
         }
         const result = await this.options.commands.execute(line, attachments, controller.signal, () => { this.fail(record, false) })

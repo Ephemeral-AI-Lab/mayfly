@@ -24,6 +24,15 @@ export const SWARM_VIEW_COPY_ID = 'swarm-copy'
 /** Maximum body lines shown inline inside the bottom Swarm view before offering copy. */
 const SWARM_BODY_MAX_LINES = 6
 
+/** Whether a Swarm session has visible activity (workers, board posts, or an explicit title) worth surfacing in bottom views. */
+export function isSwarmActiveInUi(swarm: MayflySwarmStatus | undefined): boolean {
+  return swarm?.enabled === true && (
+    swarm.members.length > 1
+    || swarm.messages.length > 0
+    || (typeof swarm.title === 'string' && swarm.title.trim() !== '')
+  )
+}
+
 /** Format a Swarm member's workspace isolation tag (`wt:<branch>`, `clone:<branch>`, cloud branch, or `inherit`). */
 export function formatSwarmWorkspace(
   member: Pick<MayflySwarmMember | MayflySwarmMemberIdentity, 'role' | 'workspace' | 'branch'>,

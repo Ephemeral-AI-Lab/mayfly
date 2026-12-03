@@ -15,7 +15,7 @@ import { partialStrings } from '../../transcript/partial-json.ts'
 import { formatTokens } from '../../transcript/status-context-model.ts'
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import { remoteOutputRate } from '../status/activity.ts'
-import { formatSwarmWorkspace } from './swarm.ts'
+import { formatSwarmWorkspace, isSwarmActiveInUi } from './swarm.ts'
 import { remoteItemSummary, remoteViewList } from './view-items.ts'
 
 /** The list control of the panel. */
@@ -80,7 +80,7 @@ export function agentsActive(
   team?: TeamProjection | undefined,
   swarm?: MayflySwarmStatus | undefined,
 ): boolean {
-  return swarm?.enabled === true
+  return isSwarmActiveInUi(swarm)
     || agentsLive(members)
     || team?.failure !== undefined
     || team?.tasks.some(task => task.status !== 'completed') === true
@@ -117,8 +117,8 @@ export function agentsSummary(
   team?: TeamProjection | undefined,
   swarm?: MayflySwarmStatus | undefined,
 ): MayflyPaneSummary | null {
-  if (swarm?.enabled === true) {
-    const active = swarm.members.filter(member => member.state !== 'killed')
+  if (isSwarmActiveInUi(swarm)) {
+    const active = swarm!.members.filter(member => member.state !== 'killed')
     const working = active.filter(member => member.state === 'working').length
     const mark: MayflyInlineSpan = working > 0 ? { text: '●', tone: 'accent' } : { text: '○', tone: 'muted' }
     return { node: remoteItemSummary(mark, t('agents'), working, active.length) }
@@ -385,12 +385,13 @@ export function agentsPanel(
   progressReceivedAt?: ReadonlyMap<string, number>,
 ): MayflyUiNode | null {
   const byId = new Map(tree.flatMap(entry => entry.kind === 'child' ? [[String(entry.id), entry] as const] : []))
-  if (swarm?.enabled === true) {
-    const coordinatorModel = swarm.members.find(member => member.role === 'coordinator')?.model ?? null
-    const items = orderSwarmMembers(swarm.members).map(({ member, helper }) => swarmRowOf(
+  if (isSwarmActiveInUi(swarm)) {
+    const activeSwarm = swarm!
+    const coordinatorModel = activeSwarm.members.find(member => member.role === 'coordinator')?.model ?? null
+    const items = orderSwarmMembers(activeSwarm.members).map(({ member, helper }) => swarmRowOf(
       member,
       helper,
-      swarm,
+      activeSwarm,
       coordinatorModel,
       byId.get(member.sessionId),
       displayedSessionId,

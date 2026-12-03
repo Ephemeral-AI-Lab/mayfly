@@ -2089,4 +2089,64 @@ describe('RemoteApp rewind', () => {
     await expect(app.preparePrompt(ref3)).rejects.toThrow('team disabled on host')
     expect(setEnabled).toHaveBeenCalledTimes(2)
   })
+
+  it('applies startupSwarm once on the first newly created session, excludes startupTeam, and fences stale generations', async () => {
+    const fixture = clientFixture(HostKey('http://host/'))
+    const { conversation, status, panels } = appFixture()
+    const sandboxAction = vi.fn(async () => ({ ok: true as const, value: { action: 'configure-swarm', status: { swarmEnabled: true }, message: 'ok' } }))
+    Object.assign(fixture.client.remote, { mayflyHost: { sandboxAction } })
+    let generation = 1
+    fixture.client.state.getSnapshot = () => ({ status: 'connected', generation })
+    const app = new RemoteApp(conversation, status, panels, () => fixture.client, '/workspace')
+    await app.attach('http://host/')
+
+    // Mutual exclusion between startupSwarm and startupTeam
+    expect(app.startupSwarm.pending()).toBe(false)
+    app.startupTeam.set(true)
+    app.startupSwarm.set(true)
+    expect(app.startupSwarm.pending()).toBe(true)
+    expect(app.startupTeam.pending()).toBe(false)
+    app.startupTeam.set(true)
+    expect(app.startupTeam.pending()).toBe(true)
+    expect(app.startupSwarm.pending()).toBe(false)
+    app.startupSwarm.set(true)
+
+    const ref = await app.ensureSession()
+    expect(app.startupSwarm.pending()).toBe(false)
+    await Promise.all([app.preparePrompt(ref), app.preparePrompt(ref)])
+    expect(sandboxAction).toHaveBeenCalledExactlyOnceWith(
+      { sessionId: ref.sessionId, action: 'configure-swarm', swarmEnabled: true },
+      undefined,
+    )
+
+    // /swarm intent supersedes unstarted swarmPreparation cleanly
+    app.clearSession()
+    app.startupSwarm.set(true)
+    const refIntent = await app.ensureSession()
+    await app.preparePrompt(refIntent, undefined, 'swarm')
+    expect(sandboxAction).toHaveBeenCalledTimes(1)
+
+    // clearSession clears pending startupSwarm
+    app.clearSession()
+    app.startupSwarm.set(true)
+    app.clearSession()
+    expect(app.startupSwarm.pending()).toBe(false)
+
+    // Stale generation fence rejects
+    app.startupSwarm.set(true)
+    const ref2 = await app.ensureSession()
+    generation += 1
+    await expect(app.preparePrompt(ref2)).rejects.toThrow('superseded')
+    expect(sandboxAction).toHaveBeenCalledTimes(1)
+
+    // Failure does not retry silently
+    app.clearSession()
+    app.startupSwarm.set(true)
+    sandboxAction.mockResolvedValueOnce({ ok: false, error: { message: 'swarm refused' } } as never)
+    const ref3 = await app.ensureSession()
+    await expect(app.preparePrompt(ref3)).rejects.toThrow('swarm refused')
+    await expect(app.preparePrompt(ref3)).rejects.toThrow('swarm refused')
+    expect(sandboxAction).toHaveBeenCalledTimes(2)
+    app.dispose()
+  })
 })

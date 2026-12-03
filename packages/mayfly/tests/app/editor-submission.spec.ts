@@ -678,4 +678,30 @@ describe('editor submission through the real core editor', () => {
     expect(host.updateQueue).toHaveBeenCalledOnce()
     expect(f.notices).toEqual([])
   })
+
+  it('auto-creates a Session for /swarm <prompt> with swarm preparation while keeping /swarm [on|off|status] sessionless', async () => {
+    const host = wire()
+    const create = vi.fn(async () => { f.select(host.selected); return host.selected })
+    const prepare = vi.fn(async () => {})
+    const f = submissionFixture(undefined, create, prepare)
+    f.local.list = () => [{ name: 'swarm', description: 'Swarm mode', scope: 'sessionless' }]
+    f.local.execute = vi.fn(() => ({ kind: 'success' as const }))
+
+    for (const suffix of ['', ' on', ' on Alpha', ' off', ' status']) {
+      f.enter(`/swarm${suffix}`)
+      await flush()
+    }
+    expect(create).not.toHaveBeenCalled()
+    expect(prepare).not.toHaveBeenCalled()
+
+    f.enter('/swarm refactor auth and billing in parallel')
+    await flush()
+    expect(create).toHaveBeenCalledOnce()
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(host.selected, expect.any(AbortSignal), 'swarm')
+    expect(f.local.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+      name: 'swarm',
+      rawInput: ' refactor auth and billing in parallel',
+      session: host.selected,
+    }))
+  })
 })

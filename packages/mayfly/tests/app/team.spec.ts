@@ -521,4 +521,42 @@ describe('RemoteTeamController (/team command, toggle, and browser overlay)', ()
     await f4.run('team')
     expect(f4.panels).toHaveLength(0)
   })
+
+  it('refuses enabling Agent team on mayfly-standard, mayfly-cloud, or when Swarm mode is active', async () => {
+    for (const preset of ['mayfly-standard', 'mayfly-cloud'] as const) {
+      const f = await opsFixture()
+      const agentPreset = projection<unknown>(preset)
+      Object.assign(f.state, { agentPreset })
+      await f.run('team', 'on')
+      expect(f.setEnabled).not.toHaveBeenCalled()
+      expect(f.options.notice.set).toHaveBeenLastCalledWith(
+        `${preset} uses Swarm mode (/swarm) instead of Agent team`,
+        'error',
+      )
+      await f.run('team')
+      expect(await f.act({ kind: 'activate', actionId: TEAM_TOGGLE_ACTION, controlId: 'actions', pagePath: [] })).toEqual({
+        kind: 'failed',
+        message: `${preset} uses Swarm mode (/swarm) instead of Agent team`,
+      })
+    }
+
+    // Non-mayfly-standard session with Swarm active refuses /team on both from command and panel
+    const sw = await opsFixture()
+    Object.assign(sw.state, { agentPreset: projection<unknown>('standard') })
+    Object.assign(sw.client.remote, {
+      mayflyHost: {
+        capabilities: async () => good({ features: ['sandbox'] }),
+        sandboxStatus: async () => good({ swarmEnabled: true }),
+      },
+    })
+    await sw.run('team', 'on')
+    expect(sw.setEnabled).not.toHaveBeenCalled()
+    expect(sw.options.notice.set).toHaveBeenLastCalledWith('Swarm mode is active; run /swarm off first', 'error')
+
+    await sw.run('team')
+    expect(await sw.act({ kind: 'activate', actionId: TEAM_TOGGLE_ACTION, controlId: 'actions', pagePath: [] })).toEqual({
+      kind: 'failed',
+      message: 'Swarm mode is active; run /swarm off first',
+    })
+  })
 })

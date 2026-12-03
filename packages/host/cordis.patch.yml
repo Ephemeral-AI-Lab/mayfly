@@ -20,6 +20,11 @@
 - id: directory-picker
   name: '@deepseek-ai/dsh-host-directory-picker-browse'
 
+# Default new Sessions to Mayfly Standard while retaining upstream presets.
+- id: agent-preset-registry
+  config:
+    default: mayfly-standard
+
 - insert:
     - id: plugin-market
       name: '@deepseek-ai/dsh-plugin-market'

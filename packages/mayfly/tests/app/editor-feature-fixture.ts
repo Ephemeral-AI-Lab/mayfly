@@ -61,7 +61,7 @@ const cleanup = new Set<() => void>()
 afterEach(() => { for (const dispose of cleanup) dispose(); cleanup.clear() })
 
 /** Only external Host I/O and terminal scheduling are doubled; all editor feature classes are real. */
-export function submissionFixture(initial?: EditorFeatureSession, ensureSession?: () => Promise<EditorFeatureSession>, preparePrompt?: (selected: EditorFeatureSession, signal: AbortSignal, intent?: 'plan') => Promise<void>, targetNotice?: RemoteNotice) {
+export function submissionFixture(initial?: EditorFeatureSession, ensureSession?: () => Promise<EditorFeatureSession>, preparePrompt?: (selected: EditorFeatureSession, signal: AbortSignal, intent?: 'plan' | 'swarm') => Promise<void>, targetNotice?: RemoteNotice) {
   const requestRender = vi.fn()
   const components = new MayflyComponentsService(new Context(), {
     theme: { colors: new Proxy({}, { get: () => (text: string) => text }) },

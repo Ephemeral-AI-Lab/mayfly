@@ -51,12 +51,27 @@ process; it must never import the terminal UI, pi-tui, or a renderer.
   Host directory and source preset, and returns no inherited history floor.
   Caller cancellation, source/controller replacement, exact Agent replacement
   and service unload retire results without cancelling Host-owned work.
-- `src/settings.ts` is the `mayfly` settings namespace schema; presentation
-  application stays in the TUI. `cordis.patch.yml` composes the Host profile
-  over `dsh-base`/`dsh-web-app`. Keep its Web services, transport, and browser
+- `src/settings.ts` is the `mayfly` settings namespace schema (including volatile
+  `tools` module toggles: `todo`, `schedule`, `web`, `goal`, `swarm`);
+  presentation application stays in the TUI. `cordis.patch.yml` composes the
+  Host profile over `dsh-base`/`dsh-web-app` and sets `agent-preset-registry`
+  `default: mayfly-standard`. Keep its Web services, transport, and browser
   runner, but disable the Web-only `harness-dev-context` prompt plugin and
   `web-runtime.surfaceContext`: terminal users must not be described to the
   model as browser GUI users, or given a browser-only shell URL.
+- `presets/mayfly-standard.patch.yml` registers the default `mayfly-standard`
+  (`Mayfly Standard`, `order: 0`) preset with a focused coding core, default-on
+  pure Swarm (`mayfly.tools.swarm` defaults to `true`, toggleable via `/mode`
+  and `/swarm`), composable `todo`/`schedule`/`web` modules, and on-demand
+  `/plan` and human-triggered `/goal` (omitting legacy `tool-subagent*`,
+  `tool-workflow`/`workflow-ptc`, `tool-office`, and `tool-plugin-manager`).
+  `src/remote/tool-policy.ts` (`MayflyToolPolicyCoordinator`) governs both
+  managed presets (`mayfly-standard` and `mayfly-cloud`), synchronizing live
+  `mayfly.tools` switches, cache-preserving Plan ↔ Goal mutual exclusion
+  (`tools.guard` blocks non-planning tools without mid-session `tool-removal`
+  KV cache rebases), worker subagent tool stripping, and
+  `'system-prompt/assemble'` section filtering/rewriting so visible system
+  prompts always match visible tools.
 - `src/startup.ts` prints the authenticated URL once after Loader settlement.
   For a managed child it sends readiness only over parent IPC and consumes a native exit request on the same channel; unload retires both listeners. An unmanaged development Host retains its explicit readiness line. Tokens never enter argv or ordinary diagnostics.
 - `presets/mayfly-cordis.patch.yml` registers the native creative preset after
@@ -76,7 +91,12 @@ process; it must never import the terminal UI, pi-tui, or a renderer.
   from `presets/mayfly-cloud/skills/` (`cloud-sandbox-environment` and
   `layerfs-branch-workflows`) outside that isolated group so skill discovery
   reads the Host payload while coding tools execute inside the E2B + LayerFS
-  2.0 cloud sandbox.
+  2.0 cloud sandbox. Like `mayfly-standard`, `mayfly-cloud` omits legacy
+  `tool-subagent*`/`tool-workflow`/`workflow-ptc` and Agent Teams in favor of
+  default-on cloud CoW Swarm (`mayfly.tools.swarm`), mounts `tool-schedule`,
+  `command-goal`, and `tool-goal`, and shares `MayflyToolPolicyCoordinator`
+  governance for live `mayfly.tools` toggles and cache-preserving `/plan` ↔
+  human `/goal`.
 
 ## Verification
 

@@ -90,6 +90,7 @@
     "bundle": {
       "patch": [
         "./cordis.patch.yml",
+        "./presets/mayfly-standard.patch.yml",
         "./presets/mayfly-cordis.patch.yml",
         "./presets/mayfly-cloud.patch.yml"
       ]

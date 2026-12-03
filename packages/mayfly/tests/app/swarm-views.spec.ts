@@ -25,6 +25,7 @@ import {
 } from '../../src/app/panels/agents.ts'
 import {
   formatSwarmWorkspace,
+  isSwarmActiveInUi,
   swarmPanel,
   swarmSummary,
   SWARM_VIEW_COPY_ID,
@@ -211,6 +212,18 @@ describe('Swarm panel and workspace formatters', () => {
       members: [member({ sessionId: 'root-1', name: 'coordinator', role: 'coordinator', state: 'waiting', workspace: 'inherit', branch: null, addedBy: null })],
     })))
     expect(sumIdle).toMatch(/○.*agents.*0\/1/u)
+
+    // Quiet idle default Swarm (coordinator-only, no messages, no explicit title) stays hidden in bottom views
+    const quietSwarm = swarmStatus({
+      title: null,
+      headSeq: 0,
+      messages: [],
+      members: [member({ sessionId: 'root-1', name: 'coordinator', role: 'coordinator', state: 'waiting', workspace: 'inherit', branch: null, addedBy: null })],
+    })
+    expect(isSwarmActiveInUi(quietSwarm)).toBe(false)
+    expect(agentsActive([], undefined, quietSwarm)).toBe(false)
+    expect(agentsSummary([], t, undefined, quietSwarm)).toBeNull()
+    expect(agentsPanel([], [], () => undefined, NOW, t, undefined, t, quietSwarm)).toBeNull()
 
     const tree: readonly MayflySubagentTreeEntry[] = [
       { kind: 'child', id: SessionId('w-work'), parentId: SessionId('root-1'), depth: 1, label: 'auth-impl', activity: 'running', hasChildren: false, mode: 'continuable', currentTool: 'bash', inputTokens: 12_000, outputTokens: 2_000, liveChars: 400, outputProgress: { chars: 4000, initialChars: 200, startedAt: NOW - 2000, updatedAt: NOW } },

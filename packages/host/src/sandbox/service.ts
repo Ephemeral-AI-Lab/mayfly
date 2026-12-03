@@ -18,6 +18,7 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { DangerFullAccessToolCoordinator } from '../remote/permission-tools.ts'
+import { MayflyToolPolicyCoordinator } from '../remote/tool-policy.ts'
 import type {
   MayflyGitStatus,
   MayflySandboxActionRequest,
@@ -106,6 +107,8 @@ import {
   parseStorageTier,
 } from './storage-mount.ts'
 import {
+  MAYFLY_CLOUD_PRESET_ID,
+  MAYFLY_STANDARD_PRESET_ID,
   SandboxSwarmCoordinator,
   checkSwarmPresetSupport,
   checkSwarmSessionSupport,
@@ -248,7 +251,7 @@ const VALIDATE_SYMLINKS_SCRIPT = [
 export const HOST_BASE_BRANCH = 'host-base'
 
 /** Native Agent preset ID that runs inside a managed cloud sandbox. */
-export const MAYFLY_CLOUD_PRESET_ID = 'mayfly-cloud'
+export { MAYFLY_CLOUD_PRESET_ID }
 
 function ignoreRejection(): undefined { return undefined }
 
@@ -755,6 +758,8 @@ export class MayflySandboxService extends Service {
   private readonly inheritedSubagents = new Set<string>()
   private readonly subagentRuntimes = new Map<string, { readonly ctx: Context, readonly runtime: SandboxSessionRuntime }>()
   private readonly swarm: SandboxSwarmCoordinator
+  private readonly toolPolicy: MayflyToolPolicyCoordinator
+  private readonly autoSwarmEvaluated = new Set<string>()
   private readonly lifetime = new AbortController()
   private settingsSource: (() => unknown) | undefined
   private generation = 0
@@ -809,6 +814,10 @@ export class MayflySandboxService extends Service {
       promptCtx.effect(() => registerLocalSwarmPromptContributions(promptCtx, this.swarm))
     })
     void new DangerFullAccessToolCoordinator(ctx)
+    this.toolPolicy = new MayflyToolPolicyCoordinator(ctx, {
+      isSwarmEnabled: sessionId => this.swarm.isSwarmEnabled(sessionId),
+      resolveRootSessionId: sessionId => this.resolveRootSessionId(sessionId),
+    })
 
     ctx.effect(() => {
       const cleanups: Array<() => void> = []
@@ -843,6 +852,7 @@ export class MayflySandboxService extends Service {
         }))
         cleanups.push(onEvent.call(ctx, 'workspace/session-archived', (payload: unknown) => {
           if (isRecord(payload) && typeof payload['sessionId'] === 'string') {
+            this.autoSwarmEvaluated.delete(payload['sessionId'])
             this.swarm.unbindRootSession(payload['sessionId'])
           }
         }))
@@ -1100,6 +1110,9 @@ export class MayflySandboxService extends Service {
       .map(([childId]) => childId)
     this.sessionToWorkspace.delete(sessionId)
     this.sessionAgents.delete(sessionId)
+    if (this.swarm.isSwarmEnabled(sessionId)) {
+      this.autoSwarmEvaluated.delete(sessionId)
+    }
     this.swarm.unbindRootSession(sessionId)
 
     const entry = this.workspaces.get(hostRoot)
@@ -1194,6 +1207,14 @@ export class MayflySandboxService extends Service {
   }
 
   /**
+   * Register the live `mayfly-settings` config source so `mayfly.tools`
+   * module toggles take effect immediately across live `mayfly-standard` and `mayfly-cloud` Agents.
+   */
+  registerToolsSettingsSource(reader: () => unknown): () => void {
+    return this.toolPolicy.registerToolsSettingsSource(reader)
+  }
+
+  /**
    * Mount isolated `fs` and `subprocess` routing services inside the
    * `mayfly-cloud` preset scope, delegating unbound calls back to the Host root.
    */
@@ -1277,6 +1298,7 @@ export class MayflySandboxService extends Service {
           this.bindInheritedSubagent(parentEntry, parentSessionId, parentBinding, agent)
           this.swarm.recordWorkerBranch(agent.id, parentBinding.branchName)
           this.swarm.onAgentCreated(agent)
+          this.toolPolicy.syncAgent(agent)
           return
         }
 
@@ -1287,22 +1309,24 @@ export class MayflySandboxService extends Service {
         })
         this.swarm.recordWorkerBranch(agent.id, childBinding.branchName)
         this.swarm.onAgentCreated(agent)
+        this.toolPolicy.syncAgent(agent)
         return
       }
       this.swarm.consumePendingSpawn(agent.id)
       this.swarm.onAgentCreated(agent)
+      this.toolPolicy.syncAgent(agent)
       return
     }
     const presetId = this.resolveAgentPreset(agent)
-    if (presetId !== MAYFLY_CLOUD_PRESET_ID) {
-      this.swarm.onAgentCreated(agent)
-      return
-    }
     const hostRoot = typeof header?.cwd === 'string' && header.cwd.trim() !== ''
       ? header.cwd
       : process.cwd()
-    this.bindSession({ sessionId: agent.id, hostRoot, agent })
+    if (presetId === MAYFLY_CLOUD_PRESET_ID) {
+      this.bindSession({ sessionId: agent.id, hostRoot, agent })
+    }
+    this.maybeAutoEnableSwarm(agent.id, presetId, hostRoot)
     this.swarm.onAgentCreated(agent)
+    this.toolPolicy.syncAgent(agent)
   }
 
   /** Clean up bound cloud sandbox or subagent workspace when its live Agent disposes. */
@@ -1340,21 +1364,37 @@ export class MayflySandboxService extends Service {
     if (presetId !== null && !checkSwarmPresetSupport(this.ownerCtx, presetId).supported) {
       if (this.swarm.isSwarmEnabled(sessionId)) {
         this.swarm.configureSession(sessionId, { enabled: false })
+        this.autoSwarmEvaluated.delete(sessionId)
       }
     }
     if (presetId === MAYFLY_CLOUD_PRESET_ID) {
-      if (this.isSessionBound(sessionId)) return
       const agents = this.ownerCtx.get('agents') as { get?: (id: string) => Agent | undefined } | undefined
       const agent = agents?.get?.(sessionId)
       const agentHeader = (agent as { readonly session?: { readonly header?: { readonly cwd?: string } } } | undefined)?.session?.header
       const hostRoot = (typeof agentHeader?.cwd === 'string' && agentHeader.cwd.trim() !== '' ? agentHeader.cwd : undefined)
         ?? this.resolveSessionHostRoot(sessionId)
         ?? process.cwd()
-      this.bindSession({ sessionId, hostRoot, ...(agent === undefined ? {} : { agent }) })
+      if (!this.isSessionBound(sessionId)) {
+        this.bindSession({ sessionId, hostRoot, ...(agent === undefined ? {} : { agent }) })
+      }
+      this.maybeAutoEnableSwarm(sessionId, presetId, hostRoot)
+      this.toolPolicy.syncSessionTree(sessionId)
       return
     }
     if (this.sessionToWorkspace.has(sessionId)) {
       void this.unbindSession(sessionId).catch(ignoreRejection)
+    }
+    const hostRoot = this.resolveSessionHostRoot(sessionId) ?? process.cwd()
+    this.maybeAutoEnableSwarm(sessionId, presetId ?? undefined, hostRoot)
+    this.toolPolicy.syncSessionTree(sessionId)
+  }
+
+  private maybeAutoEnableSwarm(sessionId: string, presetId: string | undefined, hostRoot: string): void {
+    if (presetId !== MAYFLY_STANDARD_PRESET_ID && presetId !== MAYFLY_CLOUD_PRESET_ID) return
+    if (this.subagentToParent.has(sessionId) || this.autoSwarmEvaluated.has(sessionId)) return
+    this.autoSwarmEvaluated.add(sessionId)
+    if (this.toolPolicy.readToolModules().swarm && !this.swarm.isSwarmEnabled(sessionId)) {
+      this.swarm.configureSession(sessionId, { enabled: true, hostRoot })
     }
   }
 
@@ -1737,6 +1777,7 @@ export class MayflySandboxService extends Service {
       await entry.isolatedCtx.fiber.dispose()
     }
     this.swarm.dispose()
+    this.autoSwarmEvaluated.clear()
     for (const childId of [...this.inheritedSubagents]) {
       this.releaseInheritedSubagent(childId)
     }
@@ -3423,7 +3464,8 @@ export class MayflySandboxService extends Service {
         )
       }
       if (liveAgent !== undefined) {
-        const agentTeams = this.ownerCtx.get('agentTeams') as { isEnabled?: (target: Agent) => boolean } | undefined
+        const ctx = this.ownerCtx
+        const agentTeams = ctx.get('agentTeams') as { isEnabled?: (target: Agent) => boolean } | undefined
         if (typeof agentTeams?.isEnabled === 'function') {
           let teamActive = false
           try {
@@ -3454,11 +3496,13 @@ export class MayflySandboxService extends Service {
     }
 
     const rootSessionId = this.resolveRootSessionId(sessionId) ?? sessionId
+    this.autoSwarmEvaluated.add(rootSessionId)
     this.swarm.configureSession(rootSessionId, {
       enabled,
       title: request.swarmTitle,
       hostRoot: normalizedRoot,
     })
+    this.toolPolicy.syncSessionTree(rootSessionId)
     return {
       action: 'configure-swarm',
       status: this.getStatus(sessionId),
@@ -3794,18 +3838,6 @@ export class MayflySandboxService extends Service {
             .listBindings()
             .map(sub => sub.branchName)
             .sort((a, b) => a.localeCompare(b))
-        let teamEnabled = false
-        if (binding.isMainAgent && swarmActor === undefined) {
-          const ctx = this.ownerCtx
-          const agentTeams = ctx.get('agentTeams') as { isEnabled?: (target: Agent) => boolean } | undefined
-          if (typeof agentTeams?.isEnabled === 'function') {
-            try {
-              teamEnabled = agentTeams.isEnabled(agent) === true
-            } catch {
-              teamEnabled = false
-            }
-          }
-        }
         return {
           binding,
           currentBranch: entry.currentBranch,
@@ -3813,7 +3845,6 @@ export class MayflySandboxService extends Service {
           activeSubagentBranches,
           mainMutationCount: entry.mainMutationCount,
           spawnedSubagentCount: entry.spawnedSubagentBranches.size,
-          teamEnabled,
           ...(swarmActor === undefined
             ? {}
             : {

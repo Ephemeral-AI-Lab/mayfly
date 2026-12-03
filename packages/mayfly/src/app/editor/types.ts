@@ -140,7 +140,7 @@ export interface EditorFeatureOptions {
   /** Create the first Host Session on submission, never merely on editor mount. */
   readonly ensureSession?: () => Promise<EditorFeatureSession>
   /** Complete startup preparation after capturing the exact admitted binding. */
-  readonly preparePrompt?: (selected: EditorFeatureSession, signal: AbortSignal, intent?: 'plan') => Promise<void>
+  readonly preparePrompt?: (selected: EditorFeatureSession, signal: AbortSignal, intent?: 'plan' | 'swarm') => Promise<void>
   /** Restore focus through the mounted editor shell, when the frontend owns one. */
   readonly focusEditor?: () => void
   /** Foundation-owned startup prelude navigation before ordinary editor actions. */

@@ -95,17 +95,17 @@ fallback only when no working-directory service is composed.
 | Session lifecycle | `ctx.sessionController` | create/prompt/cancel/fork/rename/page/follow/projections/selectModel |
 | Session registry | `ctx.sessions` | live Session list; `flush` before a durable `/save` read |
 | Agents | `ctx.agents` | exact live Agent lookup only |
-| Agent presets | `ctx.agentPresets` | `composedPreset()` for `mayfly-cloud` cloud sandbox session auto-binding |
+| Agent presets | `ctx.agentPresets` | `composedPreset()` for `mayfly-cloud` cloud sandbox auto-binding and managed-preset policy (`mayfly-standard`, `mayfly-cloud`) |
 | Tools | `ctx.tools` | schemas/get/execute for the exact Agent |
-| System prompt | `ctx.systemPrompt` | `section` and `context` contributions for `mayfly-cloud` CoW subagent role and topology guidance |
+| System prompt | `ctx.systemPrompt` | `section` and `context` contributions for `mayfly-cloud` CoW Swarm/branch guidance and managed-preset tool guidance |
 | Commands | `ctx.commands` | register Mayfly-only names; execute native commands |
 | Approvals | `approval/request` event | answer through the decision card; no parallel approval store |
 | Questions | `ctx.userQuestions` | typed `remote.userQuestions.attachWait` (timed foreground claim stream) and `answer`; read projection |
 | Plan | `ctx.planMode` / `/plan` | display projection; write through service/command |
-| Goal | `ctx.goals` / `/goal` | display projection; write through service/command |
+| Goal | `ctx.goals` / `/goal` | display projection; write through service/command; Host `MayflyToolPolicyCoordinator` reads active goal state and disarms an armed goal on Plan mode entry |
 | Jobs | `ctx.jobs` | list/get/readAt/kill; durable `job/registered`/`job/settled` |
 | Subagents | `ctx.subagents` | `startActivation`, `listChildren`/`listDescendants`, `interruptByUser` (`i` in `/agents` and Agents view), catalog/control |
-| Agent Teams | `ctx.agentTeams` | `remote.agentTeams.setEnabled` (root-only toggle in `/model`, `/mode`, `/team on\|off`, `/team`, and headless `--team`), `agentTeam` projection (merged into `mayfly.view.agents`, `/team`), and `ctx.agentTeams.isEnabled` read in Host `mayflySandbox` for CoW Team Lead/teammate guidance |
+| Agent Teams | `ctx.agentTeams` | `remote.agentTeams.setEnabled` (root-only toggle in `/model`, `/mode`, `/team on\|off`, `/team`, and headless `--team`), `agentTeam` projection (merged into `mayfly.view.agents`, `/team`), and `ctx.agentTeams.isEnabled` checked in Host `mayflySandbox` for Swarm ↔ Agent Teams mutual exclusion on non-managed presets |
 | Schedule | `ctx.schedule` | `catalog`, `list`, `create`, `edit`, `run`, `history`, `deleteInactive`, `deliveryLimits`, `schedule/changed` (`/schedule` `This session`/`All tasks` + `mayfly.view.schedule`) |
 | Settings | `ctx.settings` / `ctx.settingsController` | describe/mutate; `session-log-deepseek` consent labels; atomic `subagent-model-selection-settings` (`enabled` + `allowedModels`); never patch YAML |
 | Web providers | `ctx.web` | `remote.web.listProviders()` + `web/providers-changed` dynamic choices in `/settings` |
@@ -155,7 +155,7 @@ restart semantics, and never spawns a package-manager process or edits a
 profile file.
 
 `tool-schedule` is a preset row, not a Host attachment. The shipped
-`standard`, `ptc`, `cordis`, and `mayfly-cordis` presets mount it; `minimal`
+`mayfly-standard`, `mayfly-cloud`, `standard`, `ptc`, `cordis`, and `mayfly-cordis` presets mount it; `minimal`
 does not. The Host `schedule` service stays Host-wide and comes enabled from
 the composed `dsh-web-app` row; a profile can disable it. `/schedule` defaults
 to `This session` (filtering tasks whose `involvedSessionIds` include the exact

@@ -137,6 +137,7 @@ const find = (id, entries = rows) => {
 }
 assert.equal(find('web-runtime')?.config?.surfaceContext, false, 'Web-only shell context must be disabled')
 assert.equal(find('harness-dev-context')?.disabled, true, 'Web-only model prompt must be disabled')
+assert.equal(find('preset-mayfly-standard')?.config?.id, 'mayfly-standard', 'Mayfly default standard preset must be registered')
 assert.equal(find('preset-mayfly-cordis')?.config?.id, 'mayfly-cordis', 'Mayfly creative preset must be registered')
 NODE
 

@@ -1216,4 +1216,52 @@ describe('registerSandboxSwarmTools', () => {
     expect(coordinator.getSnapshot('std-1')).toBeNull()
     await expect(coordinator.killWorkerByName('std-1', 'reader', sig)).rejects.toMatchObject({ code: 'SWARM_UNAVAILABLE' })
   })
+
+  it('natively supports mayfly-standard and mayfly-cloud without dsh-tool-subagent and uses clean coordinator policy wording', async () => {
+    const ctx = new Context()
+    ctx.provide('agentPresets')
+    ctx.set('agentPresets', {
+      inspectCompositions: () => [
+        { id: 'mayfly-standard', modules: [{ moduleName: '@deepseek-ai/dsh-tool-fs' }, { moduleName: '@deepseek-ai/dsh-tool-bash' }] },
+        { id: 'mayfly-cloud', modules: [{ moduleName: '@deepseek-ai/dsh-tool-fs' }, { moduleName: '@deepseek-ai/dsh-tool-bash' }] },
+        { id: 'custom-no-subagent', modules: [{ moduleName: '@deepseek-ai/dsh-tool-fs' }] },
+      ],
+    } as never)
+    expect(checkSwarmPresetSupport(ctx, 'mayfly-standard')).toEqual({ supported: true, presetId: 'mayfly-standard' })
+    expect(checkSwarmPresetSupport(ctx, 'mayfly-cloud')).toEqual({ supported: true, presetId: 'mayfly-cloud' })
+    expect(checkSwarmPresetSupport(ctx, 'custom-no-subagent').supported).toBe(false)
+    expect(SWARM_HIDDEN_DELEGATION_TOOLS).toContain('interrupt_agent')
+    expect(SWARM_HIDDEN_DELEGATION_TOOLS).toContain('workflow')
+    expect(SWARM_HIDDEN_DELEGATION_TOOLS).toContain('team_task_create')
+
+    const sections = new Map<string, (c: { readonly agent?: Agent }) => string>()
+    ctx.provide('systemPrompt')
+    ctx.set('systemPrompt', {
+      getSectionOrder: () => 50,
+      getContextOrder: () => 50,
+      section: (spec: { name: string, text: (c: { readonly agent?: Agent }) => string }) => {
+        sections.set(spec.name, spec.text)
+        return () => { sections.delete(spec.name) }
+      },
+      context: () => () => {},
+    } as never)
+
+    const { coordinator } = createSwarmHarness()
+    const msRoot = makeFakeAgent('ms-1', { status: 'running', provider: 'deepseek', model: 'deepseek-chat' })
+    ;(msRoot as unknown as { session: unknown }).session = {
+      id: 'ms-1',
+      header: { cwd: '/tmp', agentPreset: 'mayfly-standard' },
+    }
+    coordinator.configureSession('ms-1', { enabled: true })
+    const dispose = registerLocalSwarmPromptContributions(ctx, coordinator)
+    const sectionText = sections.get(LOCAL_SWARM_PROMPT_SECTION_NAME)!({ agent: msRoot })
+    expect(sectionText).toContain('Mayfly Swarm Mode')
+    expect(sectionText).toContain('Handle simple, focused, or sequential tasks directly yourself')
+    expect(sectionText).toContain('`swarm`')
+    expect(sectionText).not.toContain('subagent_fork')
+    expect(sectionText).not.toContain('instead of `subagent`')
+    dispose()
+    coordinator.dispose()
+    await ctx.fiber.dispose()
+  })
 })

@@ -589,17 +589,17 @@ describe('registerSandboxBranchTools', () => {
     expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: unboundAgent })).toBe('')
     expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: unboundAgent })).toBe('')
 
-    // Main Agent pre-edit state: static section + dynamic context with pre-edit topology gate
+    // Main Agent fallback when Swarm is disabled: single-branch LayerFS policy + concise workflow hint
     const mainSectionBefore = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })
-    expect(mainSectionBefore).toContain('supersedes any generic shared-directory overwrite or disjoint-scope warnings above')
-    expect(mainSectionBefore).toContain('Parallel CoW subagents')
+    expect(mainSectionBefore).toContain('Mayfly Cloud LayerFS single-branch policy (Swarm Mode is currently disabled)')
     expect(mainSectionBefore).toContain('branch_publish')
+    expect(mainSectionBefore).not.toContain('subagent_fork')
 
     const mainCtxPreEdit = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
     expect(mainCtxPreEdit).toContain('currentBranch="work", publishedMainLayer=none, activeSubagentBranches=[none]')
-    expect(mainCtxPreEdit).toContain('Pre-edit topology check:')
+    expect(mainCtxPreEdit).toContain('Single-branch LayerFS workflow (Swarm Mode is off):')
 
-    // Main Agent after spawning subagents & switching branches: section stays 100% identical (KV-cache preserved!), context drops pre-edit gate
+    // Main Agent after spawning subagents & switching branches: section stays 100% identical (KV-cache preserved!), context transitions to concise status
     mainState = {
       ...mainState,
       binding: makeBinding(mainAgent, true, 'merge-1'),
@@ -614,47 +614,21 @@ describe('registerSandboxBranchTools', () => {
       'LayerFS sandbox state: currentBranch="merge-1", publishedMainLayer=layer-2, activeSubagentBranches=[subagent-a, subagent-b].',
     )
 
-    // Main Agent committing to direct single-branch implementation (mainMutationCount >= 3, 0 subagents) also drops pre-edit gate
+    // Main Agent committing to direct single-branch implementation (mainMutationCount >= 3, 0 subagents) also drops workflow hint
     mainState = {
       ...mainState,
       activeSubagentBranches: [],
       spawnedSubagentCount: 0,
       mainMutationCount: 3,
     }
-    expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })).not.toContain('Pre-edit topology check:')
-
-    // Agent Teams Lead mode (`teamEnabled: true`): overrides shared-filesystem TEAM_POLICY and guides parallel CoW + branch_merge
-    mainState = {
-      ...mainState,
-      mainMutationCount: 0,
-      spawnedSubagentCount: 0,
-      teamEnabled: true,
-    }
-    const teamSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })
-    expect(teamSection).toContain('Mayfly Cloud LayerFS CoW Agent Teams override')
-    expect(teamSection).toContain('Overlapping write scopes ARE safe')
-    expect(teamSection).toContain('NEVER spawn wait-only QA teammates')
-    const teamCtxPreSpawn = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
-    expect(teamCtxPreSpawn).toContain('Agent Teams CoW workflow (0 teammates spawned yet):')
-    expect(teamCtxPreSpawn).toContain('launch ALL `subagent` calls together in ONE response')
-
-    mainState = {
-      ...mainState,
-      activeSubagentBranches: ['subagent-feat-1', 'subagent-feat-2'],
-      spawnedSubagentCount: 2,
-      teamEnabled: true,
-    }
-    expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })).toBe(teamSection)
-    const teamCtxPostSpawn = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
-    expect(teamCtxPostSpawn).toContain('Agent Teams CoW integration reminder:')
-    expect(teamCtxPostSpawn).toContain('branch_merge')
+    expect(evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })).not.toContain('Single-branch LayerFS workflow')
 
     // Swarm Coordinator mode (`swarm.enabled: true, role: 'coordinator'`)
     mainState = {
       ...mainState,
       activeSubagentBranches: [],
       spawnedSubagentCount: 0,
-      teamEnabled: false,
+      mainMutationCount: 0,
       swarm: {
         enabled: true,
         role: 'coordinator',
@@ -667,10 +641,13 @@ describe('registerSandboxBranchTools', () => {
     }
     const swarmCoordSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: mainAgent })
     expect(swarmCoordSection).toContain('Mayfly Cloud LayerFS CoW Swarm Mode')
+    expect(swarmCoordSection).toContain('When to use Swarm:')
     expect(swarmCoordSection).toContain('shared message board')
+    expect(swarmCoordSection).not.toContain('subagent_fork')
     const swarmCoordPre = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: mainAgent })
     expect(swarmCoordPre).toContain('Swarm CoW workflow (0 workers spawned yet):')
     expect(swarmCoordPre).toContain('title="Bench Swarm"')
+    expect(swarmCoordPre).toContain('stay single-branch on "merge-1"')
 
     mainState = {
       ...mainState,
@@ -715,16 +692,17 @@ describe('registerSandboxBranchTools', () => {
     expect(evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })).toContain('Workspace mode "inherit"')
     subSwarmState = undefined
 
-    // Child Subagent gets focused CoW worker contract (zero artificial timeout + branch summary prefix + anti-deadlock rules)
+    // Non-Swarm worker fallback gets focused CoW worker contract without legacy subagent/team tool names
     const subSection = evalEntry(sections, SANDBOX_PROMPT_SECTION_NAME, { agent: subAgent })
-    expect(subSection).toContain('Mayfly Cloud CoW subagent worker contract (branch "subagent-worker-1")')
+    expect(subSection).toContain('Mayfly Cloud CoW worker contract (branch "subagent-worker-1")')
     expect(subSection).toContain('LayerFS branch: "subagent-worker-1"')
     expect(subSection).toContain('Never block on sibling branches')
     expect(subSection).toContain('job_output({ wait: true, timeout_ms })')
-    expect(subSection).toContain('delete any temporary debug, scratch, or reproduction files')
+    expect(subSection).not.toContain('wait_agent')
+    expect(subSection).not.toContain('team_task_')
     const subCtx = evalEntry(contexts, SANDBOX_PROMPT_CONTEXT_NAME, { agent: subAgent })
     expect(subCtx).toContain('LayerFS worker context: isolated CoW branch "subagent-worker-1"')
-    expect(subCtx).toContain('never wait/sleep for other teammates')
+    expect(subCtx).toContain('never wait/sleep for other workers')
 
     dispose()
     expect(sections.size).toBe(0)

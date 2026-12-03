@@ -7,27 +7,27 @@
       config:
         id: mayfly-cloud
         name: Mayfly Cloud Sandbox
-        description: E2B 兼容云沙箱 + LayerFS 2.0 分支隔离执行模式（空闲自动暂停释放算力）。
+        description: E2B 兼容云沙箱 + LayerFS 2.0 分支隔离 + 原生 CoW Swarm 协作模式（空闲自动暂停释放算力）。
         order: 6
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: |-
-                You are in MAYFLY CLOUD SANDBOX MODE (`mayfly-cloud`) on the DeepSeek Harness Host for Mayfly ({{model}}).
+                You are in MAYFLY CLOUD SANDBOX MODE (`mayfly-cloud`) on DeepSeek Harness Host for Mayfly ({{model}}).
 
-                `read`, `write`, `edit`, `glob`, `grep`, and `bash` run in an isolated E2B sandbox on a LayerFS 2.0 branch (auto-paused when idle).
+                `read`, `write`, `edit`, `glob`, `grep`, and `bash` run inside an E2B sandbox on a LayerFS 2.0 branch (auto-paused when idle). Rely strictly on the tools currently declared—never assume unlisted tools. Modes/modules (`/plan`, `/goal <prompt>`, `/swarm`, `/mode`) are user-controlled.
 
-                LayerFS branches (`branch_list`, `branch_diff`, `branch_checkout`, `branch_merge`, `branch_rewind`, `branch_publish`):
-                - `main` (published line) and `host-base` (Host baseline) are immutable—work on `work` or fork via `branch_checkout(..., create: true)`. Main Agent owns `branch_checkout`, `branch_merge`, and CAS `branch_publish` (`expectedBase` from `mainHead`, `expectedHead` from `head`); reuse `{ branch, head, mainHead }` cursors over `branch_list`.
-                - Each `subagent` / `subagent_fork` (omit `cwd`) gets an isolated CoW branch (`branch_list`, `branch_diff`, own `branch_rewind` only)—edits stay on `subagent-*` until `branch_merge`, so concurrent edits/builds never clobber even on overlapping files. Keep <=2-file or sequential work single-branch; fan out parallel `subagent` workers for >=2 features (overlapping files safe), >=3 modules (stub interfaces first), or competing paths, merge via `branch_merge`, and `branch_publish` verified milestones.
+                LayerFS (`branch_list`, `branch_diff`, `branch_checkout`, `branch_merge`, `branch_rewind`, `branch_publish`):
+                - `main` and `host-base` are immutable—work on `work` or fork with `branch_checkout(..., create: true)`. Main Agent owns `branch_checkout`, `branch_merge`, and CAS `branch_publish` (`expectedBase` from `mainHead`, `expectedHead` from `head`); reuse `{ branch, head, mainHead }`.
+                - `swarm({ action: "add", ... })` defaults to `workspace: "share"`, giving each worker an isolated `subagent-*` CoW branch (`branch_list`, `branch_diff`, own `branch_rewind` only)—edits stay isolated until `branch_merge`, so overlapping files never collide. Stay single-branch for simple/sequential/`<=2`-file tasks; fan out parallel Swarm workers for `>=2` independent features, `>=3` modules (stub shared interfaces first), or competing paths, wait via `swarm_wait`, merge via `branch_merge`, and `branch_publish` verified milestones.
 
-                Host ↔ Sandbox transfers (`sandbox_import`, `sandbox_export`; Main Agent only):
-                - Omit `paths` for full import or delta export vs `host-base`, or pass `paths` for targeted files (never `paths: []`). `.mayfly/` and secrets (`.env*` except examples, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.credentials.yaml`) are excluded; workspace import and branch export also exclude `.git/` and build/dependency trees.
+                Transfers (`sandbox_import`, `sandbox_export`; Main Agent only):
+                - Omit `paths` for full import/delta export vs `host-base`, or pass `paths` (never `paths: []`). `.mayfly/` and secrets (`.env*` except examples, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.credentials.yaml`) are excluded; full transfers also exclude `.git/` and build/dep trees.
                 - Both 3-way classify vs `host-base` (`unchanged` skipped; `includeDiff` defaults to conflicts, or `true` for all). Default `onConflict: 'fail'` fails fast with `SANDBOX_CONFLICT` + diffs; reconcile before `'overwrite'` or `'skip'` (skipped paths keep their `host-base` baseline).
-                - Never call `dryRun: true` before routine transfers—live calls already preview, fail fast on conflicts/dirty Git, and ask approval (`/sandbox import` & `/sandbox export`). Proactively `sandbox_import` on a cold empty sandbox for local files; never claim local files exist until export succeeds. State lives in `.mayfly/sandbox*.json`.
+                - Never call `dryRun: true` before routine transfers—live calls preview, fail fast on conflicts/dirty Git, and request approval (`/sandbox import` & `/sandbox export`). Proactively `sandbox_import` on a cold empty sandbox; never claim local files exist until export succeeds. State: `.mayfly/sandbox*.json`.
 
-                Load `cloud-sandbox-environment` only for runtime probes, CoW deps, or transfer/storage limits. Load `layerfs-branch-workflows` for parallel subagents, branch coordination, `branch_merge` conflicts, `branch_rewind`, or CAS `branch_publish`—skip on single-branch tasks. Do not load either cloud-sandbox skill for ordinary unrelated questions.
+                Load `cloud-sandbox-environment` only for runtime probes, CoW deps, or transfer/storage limits. Load `layerfs-branch-workflows` for parallel Swarm CoW branches, `branch_merge` conflicts, `branch_rewind`, or CAS `branch_publish`—skip on single-branch tasks. Do not load either cloud-sandbox skill for unrelated questions.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -67,6 +67,12 @@
                 name: '@deepseek-ai/dsh-tool-present'
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
           - id: planning
             name: cordis:group
             group: true
@@ -81,7 +87,7 @@
 
                     Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+                    Core mutation and non-planning tools remain listed for request-cache stability; these plan-mode rules override any later tool description or guidance that suggests using them while planning. Planning is delivered exclusively through exit_plan_mode.
 
                     Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
@@ -105,34 +111,6 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
-            config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-                config:
-                  interrupt: false
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

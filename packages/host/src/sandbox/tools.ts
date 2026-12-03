@@ -859,23 +859,14 @@ export interface SandboxSystemPromptLike {
 }
 
 const MAIN_AGENT_COW_POLICY_SECTION = [
-  'Mayfly Cloud LayerFS CoW subagent isolation (supersedes any generic shared-directory overwrite or disjoint-scope warnings above):',
-  '- Every `subagent` or `subagent_fork` call that omits `cwd` automatically forks a dedicated Copy-on-Write LayerFS branch (`subagent-<slug>`) and isolated mount. Subagent edits are isolated on their own CoW branches (never visible on your branch until `branch_merge`), and concurrent `bash` builds, test runs, formatters, and file edits never clobber or lock each other — even when multiple subagents modify the exact same files.',
-  '- Execution topology (choose after read-only file inspection):',
-  '  1. Single-branch: stay on your active branch when changes span <= 2 tightly coupled files or a strictly sequential pipeline.',
-  '  2. Parallel CoW subagents: launch `subagent` calls together in one assistant response (omitting `cwd`) when implementing >= 2 independent features/fixes (both disjoint and overlapping target files are safe), >= 3 modules (write shared interfaces/stubs on your branch first so forks inherit them), or 2-3 competing optimization/synthesis strategies.',
-  '- Integration & checkpoints: give each subagent a clear scope and fast targeted test commands, then wait via `wait_agent`. Review finished `subagent-*` branches with `branch_list` / `branch_diff`, integrate every accepted branch via `branch_merge` (overlapping-file conflicts include inline unified `patch` diffs so you can combine both features cleanly), remove temporary scratch files, run full integration verification, and progressively `branch_publish` verified milestones to `main`.',
-].join('\n')
-
-const TEAM_LEAD_COW_POLICY_SECTION = [
-  'Mayfly Cloud LayerFS CoW Agent Teams override (supersedes `team:policy` and `TOOL_SUBAGENT` shared-filesystem claims above):',
-  '- CRITICAL CoW difference: Teammates spawned via `subagent` or `subagent_fork` (ALWAYS omit `cwd`) do NOT share your working directory, and their edits are NOT automatically visible on your branch or to each other. Each teammate automatically receives its own isolated LayerFS Copy-on-Write branch (`subagent-<slug>`) and private mount.',
-  '- Overlapping write scopes ARE safe, and NEVER spawn wait-only QA teammates: Because each teammate works on an isolated CoW branch, you may freely split work by independent feature, module group, or competing algorithmic strategy even when teammates modify overlapping files (e.g. shared routers, schemas, compilers, or outputs). Never spawn an idle QA/integration teammate that waits or polls for sibling teammates\' files (its isolated mount will never see them); spawn only active implementation/exploration teammates and run cross-module integration tests yourself AFTER `branch_merge`. Keep coordination lightweight: pass complete self-contained instructions directly in each `subagent` prompt (skip `team_task_*` board ceremony unless multi-stage dependencies require it).',
-  '- Mandatory Team Lead integration: After launching 2-4 parallel `subagent` teammates in one response and waiting via `wait_agent` until all teammates finish (`list_agents` shows no `running` descendants), their changes remain on their `subagent-*` branches until you merge them. Inspect with `branch_list` / `branch_diff` and integrate every accepted teammate branch onto your working branch via `branch_merge` (if `status: "conflict"`, read the inline conflict `patch` / `branch_diff` and combine all teammates\' logic on your branch so zero work is lost), remove scratch files, run full verification tests, and export via `sandbox_export` when Host files are expected.',
+  'Mayfly Cloud LayerFS single-branch policy (Swarm Mode is currently disabled):',
+  '- Operate on your active LayerFS working branch (`branch_list`, `branch_diff`, `branch_checkout`, `branch_rewind`, `branch_publish`). Call `sandbox_import` before reading/editing local Host workspace files, remove temporary scratch files, run full verification, progressively `branch_publish` verified milestones to `main`, and call `sandbox_export` when Host files are expected.',
+  '- Parallel CoW worker delegation requires Swarm Mode (re-enable via `/swarm` or `mayfly.tools.swarm`).',
 ].join('\n')
 
 const SWARM_COORDINATOR_COW_POLICY_SECTION = [
-  'Mayfly Cloud LayerFS CoW Swarm Mode (you are `@coordinator` on the shared message board; supersedes `subagent`/`subagent_fork` delegation instructions):',
+  'Mayfly Cloud LayerFS CoW Swarm Mode (you are `@coordinator` on the shared message board):',
+  '- When to use Swarm: Handle simple, tightly coupled (`<= 2` files), or strictly sequential tasks directly on your active branch. Spawn parallel CoW Swarm workers when implementing `>= 2` independent features/fixes, `>= 3` modules (write shared interface stubs on your branch first so forks inherit them), or 2-3 competing strategies, or when an independent researcher/verifier genuinely helps.',
   '- Shared board + CoW isolation: Use `swarm`, `post_message`, `read_board`, and `swarm_wait` to coordinate peer workers. `swarm({ action: "add", name: "<role>", brief: "..." })` defaults to `workspace: "share"`, automatically giving each worker an isolated LayerFS Copy-on-Write branch (`subagent-<name>-*`) so concurrent edits, builds, and tests NEVER collide — even when multiple workers edit overlapping files! Pass `workspace: "inherit"` only for read-only researchers/verifiers inspecting your live workspace.',
   '- Peer coordination & zero-token waiting: Workers read and post directly on the shared board (`@all`, `@<peer>`, `@coordinator`) to share interface contracts and progress without routing every message through you. After spawning workers (launch 2-4 independent `swarm({ action: "add" })` calls in one response, or pass `tasks: [...]` for sharded slices), call `swarm_wait({ since: headSeq })` using the latest `headSeq` to sleep at zero token cost until `@coordinator` is mentioned or all workers settle (`woke: "quiescent"`). To request follow-up fixes from a `waiting` worker on its existing CoW branch, post `@<worker> ...` via `post_message` and `swarm_wait` — never `kill` and re-`add` just to continue work.',
   '- Mandatory Coordinator integration: Edits made by `"share"`/`"branch"` workers remain on their `subagent-*` branches until merged! Check `swarm({ action: "status" })` and `branch_diff`, merge every accepted worker branch onto your working branch via `branch_merge` (if `status: "conflict"`, reconcile both workers\' changes cleanly on your branch using the inline conflict `patch` and `branch_diff`), delete temporary scratch files, run full integration verification inside the cloud sandbox, and call `sandbox_export` when Host files are expected.',
@@ -899,11 +890,10 @@ function formatSwarmWorkerPolicySection(
 
 function formatSubagentWorkerPolicySection(branchName: string): string {
   return [
-    `Mayfly Cloud CoW subagent worker contract (branch "${branchName}"):`,
-    '- You operate inside an isolated Copy-on-Write LayerFS workspace forked from the parent branch (superseding any shared-directory statement above: your edits stay isolated on this branch until the Lead runs `branch_merge`, and sibling teammates\' edits will NEVER appear in your workspace during your turn). Main-agent-only `branch_checkout`, `branch_merge`, `branch_publish`, `sandbox_import`, and `sandbox_export` are disabled; `branch_list`, `branch_diff`, and own-branch `branch_rewind` remain available.',
+    `Mayfly Cloud CoW worker contract (branch "${branchName}"):`,
+    '- You operate inside an isolated Copy-on-Write LayerFS workspace forked from the parent branch: your edits stay isolated on this branch until the parent runs `branch_merge`, and sibling workers\' edits never appear in your workspace during your turn. Main-agent-only `branch_checkout`, `branch_merge`, `branch_publish`, `sandbox_import`, and `sandbox_export` are disabled; `branch_list`, `branch_diff`, and own-branch `branch_rewind` remain available.',
     `- Begin your final completion summary with \`LayerFS branch: "${branchName}"\` followed by changed files, targeted test outcomes, and integration notes.`,
-    '- Never block on sibling branches: NEVER call `wait_agent` or `bash` `sleep` loops waiting for another teammate\'s module or files to land on disk (they cannot appear on your isolated CoW mount). Verify your assigned scope directly (using minimal local stubs if a sibling module is still unimplemented), delete any temporary debug, scratch, or reproduction files before finishing so your branch diff merges cleanly, and end your turn immediately once your own scope is ready.',
-    '- Implement your assigned feature, module, or strategy directly from your prompt (skip `team_task_*` board ceremony unless explicitly requested), avoid modifying read-only test suites unless requested, run fast targeted checks (<30s) rather than full-repository slow suites unless requested, and await any background job you started via `job_output({ wait: true, timeout_ms })` rather than `bash` `sleep` polling.',
+    '- Never block on sibling branches (never run `bash` `sleep` loops waiting for another worker\'s files to land on disk). Implement your assigned scope directly, run fast targeted checks (<30s), await any background job via `job_output({ wait: true, timeout_ms })`, delete temporary debug/scratch files before finishing so your branch diff merges cleanly, and end your turn promptly once verified.',
   ].join('\n')
 }
 
@@ -938,9 +928,7 @@ export function registerSandboxPromptContributions(
       if (!state.binding.isMainAgent) {
         return formatSubagentWorkerPolicySection(state.binding.branchName)
       }
-      return state.teamEnabled === true
-        ? TEAM_LEAD_COW_POLICY_SECTION
-        : MAIN_AGENT_COW_POLICY_SECTION
+      return MAIN_AGENT_COW_POLICY_SECTION
     },
   })
 
@@ -956,7 +944,7 @@ export function registerSandboxPromptContributions(
         return `Swarm worker context: member="@${state.swarm.memberName}", workspace="${state.swarm.workspace}", branch="${state.binding.branchName}", boardHeadSeq=${String(state.swarm.headSeq)}. Post findings/contracts/completion on the board via post_message (mentioning @coordinator and any relevant @<peer>), delete temporary scratch files before finishing, and finish your turn promptly once verified.`
       }
       if (!state.binding.isMainAgent) {
-        return `LayerFS worker context: isolated CoW branch "${state.binding.branchName}" (sibling edits never appear here — never wait/sleep for other teammates' files). Start your final answer with LayerFS branch: "${state.binding.branchName}", keep edits within your assigned scope, remove temporary scratch files before finishing, and finish your turn promptly after targeted verification.`
+        return `LayerFS worker context: isolated CoW branch "${state.binding.branchName}" (sibling edits never appear here — never wait/sleep for other workers' files). Start your final answer with LayerFS branch: "${state.binding.branchName}", keep edits within your assigned scope, remove temporary scratch files before finishing, and finish your turn promptly after targeted verification.`
       }
       const activeList = state.activeSubagentBranches.length === 0
         ? 'none'
@@ -967,7 +955,7 @@ export function registerSandboxPromptContributions(
         if (state.swarm.workerCount === 0) {
           return [
             swarmStatus,
-            `Swarm CoW workflow (0 workers spawned yet): (1) \`bash\`/\`read\`/\`glob\` execute inside the remote cloud sandbox (which starts empty before import), so call \`sandbox_import\` FIRST before running \`ls\`/\`read\` when working on local Host workspace files, then inspect key files/tests and write any shared interface stubs on "${state.currentBranch}" before spawning; (2) decompose the task into 2-4 parallel workers and spawn them together via \`swarm({ action: "add", name: "<role>", brief: "..." })\` (or \`tasks: [...]\` for sharded slices; \`workspace\` defaults to \`"share"\` isolated CoW branches, so overlapping files are safe); (3) call \`swarm_wait({ since: headSeq })\` to sleep at zero token cost until workers report or settle; (4) merge every accepted worker \`subagent-*\` branch onto "${state.currentBranch}" via \`branch_merge\` (reconciling any inline conflict \`patch\`), remove scratch files, run full verification tests, and call \`sandbox_export\` when Host files are expected.`,
+            `Swarm CoW workflow (0 workers spawned yet): (1) \`bash\`/\`read\`/\`glob\` execute inside the remote cloud sandbox (which starts empty before import), so call \`sandbox_import\` FIRST before running \`ls\`/\`read\` when working on local Host workspace files, then inspect key files/tests; (2) stay single-branch on "${state.currentBranch}" for simple, tightly coupled (\`<= 2\` files), or strictly sequential tasks — otherwise write shared interface stubs on "${state.currentBranch}" first and spawn 2-4 parallel workers together via \`swarm({ action: "add", name: "<role>", brief: "..." })\` (or \`tasks: [...]\`; \`workspace\` defaults to \`"share"\` isolated CoW branches, so overlapping files are safe); (3) call \`swarm_wait({ since: headSeq })\` to sleep at zero token cost until workers report or settle; (4) merge every accepted worker \`subagent-*\` branch onto "${state.currentBranch}" via \`branch_merge\` (reconciling any inline conflict \`patch\`), remove scratch files, run full verification tests, and call \`sandbox_export\` when Host files are expected.`,
           ].join('\n')
         }
         return [
@@ -975,26 +963,13 @@ export function registerSandboxPromptContributions(
           `Swarm CoW integration reminder: worker edits on \`"share"\`/\`"branch"\` stay on isolated \`subagent-*\` branches until merged onto "${state.currentBranch}". Coordinate via \`post_message\` + \`swarm_wait({ since: ${String(state.swarm.headSeq)} })\`, inspect \`swarm({ action: "status" })\` / \`branch_diff\`, merge accepted worker branches via \`branch_merge\`, delete scratch files, run full integration verification, and \`sandbox_export\` if needed.`,
         ].join('\n')
       }
-      const teamSuffix = state.teamEnabled === true ? ', agentTeams=enabled' : ''
-      const statusLine = `LayerFS sandbox state: currentBranch="${state.currentBranch}", publishedMainLayer=${state.publishedLayer ?? 'none'}, activeSubagentBranches=[${activeList}]${teamSuffix}.`
-      if (state.teamEnabled === true) {
-        if (state.spawnedSubagentCount === 0) {
-          return [
-            statusLine,
-            `Agent Teams CoW workflow (0 teammates spawned yet): (1) call \`sandbox_import\` first if local Host workspace files are needed, inspect key files/tests, and write any shared interface stubs on "${state.currentBranch}" before forking; (2) decompose the task into 2-4 parallel workstreams (by independent feature, module group, or competing strategy — overlapping files are safe on isolated CoW branches) and launch ALL \`subagent\` calls together in ONE response (ALWAYS omit \`cwd\`; pass a clear \`name\`, scoped requirements, and a fast targeted check); (3) call \`wait_agent({ timeout_ms: 600000 })\` until all spawned workers complete (\`list_agents\` shows no \`running\` children); (4) teammate edits stay on their \`subagent-*\` branches until merged — run \`branch_list\`, \`branch_diff\`, and \`branch_merge\` onto "${state.currentBranch}" (reconciling any inline conflict \`patch\` so all features/modules work together), remove scratch files, run full verification tests, and call \`sandbox_export\` when Host files are expected.`,
-          ].join('\n')
-        }
-        return [
-          statusLine,
-          `Agent Teams CoW integration reminder: teammate edits live on isolated \`subagent-*\` branches and are NOT on "${state.currentBranch}" until merged. Wait for any running teammates via \`wait_agent\`, merge every accepted \`subagent-*\` branch onto "${state.currentBranch}" with \`branch_merge\` (combining overlapping changes via its inline conflict \`patch\` and \`branch_diff\`), delete temporary scratch files, run full integration verification, and \`sandbox_export\` if needed.`,
-        ].join('\n')
-      }
+      const statusLine = `LayerFS sandbox state: currentBranch="${state.currentBranch}", publishedMainLayer=${state.publishedLayer ?? 'none'}, activeSubagentBranches=[${activeList}].`
       if (state.spawnedSubagentCount > 0 || state.mainMutationCount >= 3) {
         return statusLine
       }
       return [
         statusLine,
-        `Pre-edit topology check: inspect target files with read-only tools first (after \`sandbox_import\` when local Host files are needed). Before multi-file edits, pick the matching topology: stay single-branch on "${state.currentBranch}" for <= 2 coupled files; otherwise dispatch parallel \`subagent\` workers in one message (omit \`cwd\`, define shared interfaces on "${state.currentBranch}" first if needed; both disjoint and overlapping files are safe on CoW branches and reconcile via \`branch_merge\`) when facing >= 2 independent features/fixes, >= 3 modules, or 2-3 competing optimization/hypothesis paths.`,
+        `Single-branch LayerFS workflow (Swarm Mode is off): call \`sandbox_import\` first when working on local Host files, inspect target files before editing on "${state.currentBranch}", verify changes, progressively \`branch_publish\` milestones to \`main\`, and call \`sandbox_export\` when Host files are expected.`,
       ].join('\n')
     },
   })
