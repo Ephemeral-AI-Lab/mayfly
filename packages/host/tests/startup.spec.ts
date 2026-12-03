@@ -22,7 +22,10 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
 function ctx(overrides: Partial<{ readonly loader: { await(): Promise<void> } | undefined, readonly disposers: (() => void)[] }> = {}): Context {
   return {
     webApp: { getAdvertisedUrl: (): string => 'http://127.0.0.1:3080' },
-    connection: { authenticatedUrl: (url: string): string => `${url}/?token=sekret` },
+    webServer: {},
+    emit: (_server: unknown, _event: string, url: string, entries: Array<{ label: string, url: string }>): void => {
+      entries.push({ label: 'dsh web', url: `${url}/?token=sekret` })
+    },
     effect: (fn: () => () => void): (() => void) => {
       const dispose = fn()
       overrides.disposers?.push(dispose)
@@ -35,11 +38,17 @@ function ctx(overrides: Partial<{ readonly loader: { await(): Promise<void> } | 
 describe('mayfly-host-startup', () => {
   it('declares its name and the web/connection services', () => {
     expect(name).toBe('mayfly-host-startup')
-    expect(inject).toEqual(['webApp', 'connection'])
+    expect(inject).toEqual(['webApp', 'webServer'])
   })
 
   it('attaches the process token to the advertised URL', () => {
     expect(authenticatedMayflyHostUrl(ctx())).toBe('http://127.0.0.1:3080/?token=sekret')
+  })
+
+  it('refuses readiness if native authentication contributes no entry URL', () => {
+    const context = ctx()
+    vi.spyOn(context, 'emit').mockImplementation(() => undefined)
+    expect(() => authenticatedMayflyHostUrl(context)).toThrow('token authentication')
   })
 
   it('prints the authenticated URL once, after the loader settles', async () => {

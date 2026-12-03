@@ -2,7 +2,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentLimits, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/client'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { MayflyComponentsService, type MayflyComponentsDeps } from '../../src/core/components.ts'
 import type { MayflyComponent, MayflyKeymap, MayflyScreen, MayflySemanticColors } from '../../src/core/types.ts'
 import * as Provider from '@ephemeral-ai/mayfly-ui/provider'

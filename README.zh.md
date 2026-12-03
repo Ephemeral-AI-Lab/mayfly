@@ -11,7 +11,7 @@
 [![CI](https://github.com/Ephemeral-AI-Lab/mayfly/actions/workflows/ci.yml/badge.svg)](https://github.com/Ephemeral-AI-Lab/mayfly/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@ephemeral-ai/mayfly?label=npm)](https://www.npmjs.com/package/@ephemeral-ai/mayfly)
 [![downloads](https://img.shields.io/npm/dm/@ephemeral-ai/mayfly)](https://www.npmjs.com/package/@ephemeral-ai/mayfly)
-[![Node](https://img.shields.io/badge/node-%3E%3D24.9.0-339933)](#统一命令)
+[![Node](https://img.shields.io/badge/node-24.22.3%2B-339933)](#统一命令)
 [![pnpm](https://img.shields.io/badge/pnpm-11-F69220)](#统一命令)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -19,7 +19,7 @@
 
 Mayfly 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的独立终端前端。产品由两个进程组成：原生 dsh **Host** 和通过官方 HTTP/WebSocket Client 连接的独立 **TUI**。Host 持有 Agent、模型、工具和 Session；TUI 持有输入、主题、面板与终端渲染。关闭 TUI 只解除连接，Host 上的工作继续运行。
 
-当前开发分支面向官方 Harness `0.2.2-rc.5`。端到端验证通过真实 HTTP/WebSocket 传输与 PTY 场景驱动分体 Host 和独立 TUI；详见[分体式端到端验证](docs/split-e2e-validation.md)。
+当前开发分支面向官方 Harness `0.2.3-alpha.3`。端到端验证通过真实 HTTP/WebSocket 传输与 PTY 场景驱动分体 Host 和独立 TUI；详见[分体式端到端验证](docs/split-e2e-validation.md)。
 
 ## 统一命令
 
@@ -39,7 +39,7 @@ node packages/cli/lib/bin.js server stop --profile mayfly-dev
 
 ## 原生开发启动
 
-使用 Node `>=24.9.0`、锁定的 pnpm `11.7.0` 和独立安装的官方 dsh `0.2.2-rc.5` 可执行文件。分体包目前是开发产物，应从本工作区或经过验证的发布 tarball 安装。安装器会检查 dsh 版本，不修改全局安装。
+使用 Node `^24.22.3 || >=26.13.1`、锁定的 pnpm `11.7.0` 和独立安装的官方 dsh `0.2.3-alpha.3` 可执行文件。分体包目前是开发产物，应从本工作区或经过验证的发布 tarball 安装。安装器会检查 dsh 版本，不修改全局安装。
 
 ```sh
 pnpm install --frozen-lockfile

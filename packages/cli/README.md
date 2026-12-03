@@ -9,7 +9,7 @@ npm install -g @ephemeral-ai/mayfly-cli
 mayfly
 ```
 
-For this development checkout, use Node >=24.9.0 and the pinned pnpm:
+For this development checkout, use Node ^24.22.3 || >=26.13.1 and the pinned pnpm:
 
 ```sh
 pnpm install --frozen-lockfile

@@ -12,13 +12,15 @@ import {
   defineTool,
   ToolContextUnavailableError,
   validateArgs,
+  type GenericCallView,
+  type GenericResultView,
   type InferArgs,
   type ParameterSchemaSpec,
   type PreToolDecision,
   type ToolExecution,
   type ToolResult,
 } from '@deepseek-ai/dsh-tools'
-import type { GenericCallView, GenericResultView } from '@deepseek-ai/dsh-tools/presentation'
+import { includeSandboxTools } from './scoped-tools.ts'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { isSessionDangerFullAccess } from '../remote/permission-tools.ts'
 import type {
@@ -1283,8 +1285,10 @@ export function registerSandboxTransferTools(
   }
 
   const disposers = [
-    ctx.tools.register(sandboxImportTool, { when: ({ agent }) => isMainBound(agent) }),
-    ctx.tools.register(sandboxExportTool, { when: ({ agent }) => isMainBound(agent) }),
+    includeSandboxTools(ctx, [
+      [sandboxImportTool, isMainBound],
+      [sandboxExportTool, isMainBound],
+    ]),
     ctx.on('tools/pre-execute', preExecuteListener, true),
     ctx.on('tools/result', exec => {
       clearPendingTransfer(exec.callId)

@@ -20,8 +20,12 @@ DSH_BIN=/path/to/dsh PROFILE=mayfly-split-accept script/install-dev.sh
 MAYFLY_DSH_STARTUP_URL='<Host URL>' script/mayfly-tui.sh
 ```
 
-The Host needs official Harness `0.2.2-rc.5`. Install model credentials on
+The Host needs official Harness `0.2.3-alpha.3`. Install model credentials on
 the Host. Rebuild the checkout after source changes.
+
+Harness `0.2.3-alpha.3` has declaration errors when TypeScript checks installed
+libraries with `skipLibCheck: false`. TypeScript consumers of `./client` can
+set `skipLibCheck: true` while using this pinned Harness release.
 
 TUI plugins contribute renderer-neutral nodes through `mayflyPanes`,
 `mayflyStatus`, `mayflyOverlays`, and `mayflyEditorExtensions` in the TUI's own

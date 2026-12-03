@@ -41,7 +41,7 @@ isolate 分组，添加说明两个进程边界的 persona，并从已发布的 
 preset。
 
 创造模式可以检查原生服务，编写普通持久 Host bundle 和 Agent preset。
-Harness `0.2.2-rc.5` 的 Cordis 模型工具只有 `cordis_inspect_list` 和
+Harness `0.2.3-alpha.3` 的 Cordis 模型工具只有 `cordis_inspect_list` 和
 `cordis_inspect_query`，已不再提供创建、挂载、运行、停止或移除动态包的模型工具。
 Host runner 仍保留程序调用的生命周期；`code.host` 在 Host 运行，`code.client`
 面向原生浏览器 runner。
@@ -80,12 +80,12 @@ Host runner 仍保留程序调用的生命周期；`code.host` 在 Host 运行�
 
 握手的包版本和所需 Harness 版本取自发布 manifest。
 
-dsh `0.2.2-rc.5` 提供原生 `mcpManager` Remote（`watch`、`restart`、`probe`）和 `mcp-manager` 设置命名空间来管理已配置的 MCP 服务器，因此 Mayfly Host 不再报告传输、endpoint 或连接状态。`mcpCatalog` 不会读取 Loader 条目，也不会发出命令参数、环境变量、请求头、凭据或其他原始 MCP 配置；其 `status` 描述精确 Session 的工具可见性，而不是连接健康。
+dsh `0.2.3-alpha.3` 提供原生 `mcpManager` Remote（`watch`、`restart`、`probe`）和 `mcp-manager` 设置命名空间来管理已配置的 MCP 服务器，因此 Mayfly Host 不再报告传输、endpoint 或连接状态。`mcpCatalog` 不会读取 Loader 条目，也不会发出命令参数、环境变量、请求头、凭据或其他原始 MCP 配置；其 `status` 描述精确 Session 的工具可见性，而不是连接健康。
 
 ## 开发 profile
 
-使用 Node `>=24.9.0`、锁定的 pnpm `11.7.0`，以及独立安装的官方 dsh
-`0.2.2-rc.5` 可执行文件。从仓库根目录运行：
+使用 Node `^24.22.3 || >=26.13.1`、锁定的 pnpm `11.7.0`，以及独立安装的官方 dsh
+`0.2.3-alpha.3` 可执行文件。从仓库根目录运行：
 
 ```sh
 pnpm install --frozen-lockfile

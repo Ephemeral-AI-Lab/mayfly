@@ -22,6 +22,21 @@ export interface ChangelogEntry {
 /** Mayfly releases, newest first. */
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    version: '0.1.7-rc.1',
+    summary: 'Mayfly Standard brings Swarm to the default local preset, with a dedicated Swarm view, richer tool output, and Harness 0.2.3-alpha.3.',
+    highlights: [
+      'Swarm is on by default in mayfly-standard and mayfly-cloud. Follow workers and the shared board in the Swarm view, with Git worktrees locally and LayerFS copy-on-write workspaces in the cloud. The optional Agent Team preset remains available through its plugin.',
+      'Cloud workspaces: branch and merge LayerFS workspaces, review conflicts, and transfer files between the Host and sandbox. Teammates can pause and resume without blocking workspace checkpoints.',
+      'Terminal interaction: expand tool output, follow live token throughput, scroll views with the mouse, and press Ctrl+X to select conversation content. Use /mode to switch modes and tool modules from the launch screen.',
+      'Native tools and settings: manage MCP servers and plugin sources from the TUI, pin and reorder sessions, browse workspaces, and rate assistant messages.',
+      'Runtime: all four Mayfly packages ship together on Harness 0.2.3-alpha.3. Linux, macOS, and Windows installations use the same version set.',
+    ],
+    knownIssues: [
+      'This release uses the rc channel. Install 0.1.7-rc.1 explicitly and use Node 24.22.3 or later in the Node 24 line, or Node 26.13.1 or later.',
+      'The managed Host requires an explicit server upgrade on the original stopped profile. Back up MAYFLY_HOME before upgrading.',
+    ],
+  },
+  {
     version: '0.1.6-rc.1',
     summary: 'Prepare the four-package Host and independent TUI release, with explicit source composition, bounded live rendering and complete release coverage on Harness 0.2.2-rc.1.',
     highlights: [

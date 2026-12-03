@@ -3,7 +3,7 @@
  * @module @ephemeral-ai/mayfly/frontend/btw
  */
 import { randomUUID } from 'node:crypto'
-import { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import { MessageId } from '@deepseek-ai/dsh-llm'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import type {
   ModelSelection, RemoteFailure, RemoteResult,

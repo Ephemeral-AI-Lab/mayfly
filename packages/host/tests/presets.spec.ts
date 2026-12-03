@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import dshManifest from '@deepseek-ai/dsh/package.json' with { type: 'json' }
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -118,7 +119,7 @@ describe('Host creative preset composition', () => {
     expect(standardPlanMode.config?.section).not.toContain('todo_write')
     for (const match of readFileSync(join(root, 'presets/mayfly-standard.patch.yml'), 'utf8').matchAll(/name: '(@deepseek-ai\/[^']+)'/gu)) {
       const packageName = match[1]!.split('/').slice(0, 2).join('/')
-      expect(manifest.dependencies[packageName], packageName).toBe('0.2.2-rc.5')
+      expect(manifest.dependencies[packageName], packageName).toBe(dshManifest.version)
     }
     const cloudDeclaration = readRows(join(root, 'presets/mayfly-cloud.patch.yml'))[0]!.insert![0]!
     expect(cloudDeclaration).toMatchObject({
@@ -243,7 +244,7 @@ describe('Host creative preset composition', () => {
     expect(branchRef).toContain('head_moved')
     for (const match of readFileSync(join(root, 'presets/mayfly-cloud.patch.yml'), 'utf8').matchAll(/name: '(@deepseek-ai\/[^']+)'/gu)) {
       const packageName = match[1]!.split('/').slice(0, 2).join('/')
-      expect(manifest.dependencies[packageName], packageName).toBe('0.2.2-rc.5')
+      expect(manifest.dependencies[packageName], packageName).toBe('0.2.3-alpha.3')
     }
     expect(manifest.files).toContain('presets/**/*')
     const filesystem = declaration.config!.plugins!.find(row => row.id === 'skill-filesystem')!
@@ -260,10 +261,10 @@ describe('Host creative preset composition', () => {
       expect(content).toContain('Host')
       expect(content).toContain('Remote')
     }
-    expect(manifest.dependencies['@deepseek-ai/dsh-skill-filesystem']).toBe('0.2.2-rc.5')
+    expect(manifest.dependencies['@deepseek-ai/dsh-skill-filesystem']).toBe('0.2.3-alpha.3')
     for (const match of readFileSync(join(root, 'presets/mayfly-cordis.patch.yml'), 'utf8').matchAll(/name: '(@deepseek-ai\/[^']+)'/gu)) {
       const packageName = match[1]!.split('/').slice(0, 2).join('/')
-      expect(manifest.dependencies[packageName], packageName).toBe('0.2.2-rc.5')
+      expect(manifest.dependencies[packageName], packageName).toBe('0.2.3-alpha.3')
     }
   })
 

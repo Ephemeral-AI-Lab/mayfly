@@ -30,7 +30,7 @@ export interface SessionListFacts {
   /** The stored log predates the current Session format; absent reads as false. */
   readonly migrationRequired?: boolean
   readonly parentId?: string
-  readonly origin?: 'subagent'
+  readonly origin?: 'subagent' | 'side'
   /** Preset projection, when the deployment composes presets. */
   readonly preset?: string
   /** Cumulative provider usage; absent when the listing carries no cached value. */

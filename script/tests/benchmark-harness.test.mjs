@@ -410,11 +410,12 @@ test('parseHeadlessJsonlOutput aggregates tool calls, errors, subagents, and red
   assert.equal(parsed.nonJsonLines.length, 1)
 })
 
-test('isNodeVersionSupported enforces >= 24.9.0 and Scenario 4 prompts align across tracks', () => {
-  assert.equal(isNodeVersionSupported('v24.9.0'), true)
-  assert.equal(isNodeVersionSupported('v24.21.0'), true)
-  assert.equal(isNodeVersionSupported('v25.0.0'), true)
-  assert.equal(isNodeVersionSupported('v24.8.9'), false)
+test('isNodeVersionSupported enforces the packaged Node range and Scenario 4 prompts align across tracks', () => {
+  assert.equal(isNodeVersionSupported('v24.22.3'), true)
+  assert.equal(isNodeVersionSupported('v24.23.0'), true)
+  assert.equal(isNodeVersionSupported('v26.13.1'), true)
+  assert.equal(isNodeVersionSupported('v25.0.0'), false)
+  assert.equal(isNodeVersionSupported('v24.22.2'), false)
   assert.equal(isNodeVersionSupported('v22.14.0'), false)
   assert.equal(isNodeVersionSupported(''), false)
 

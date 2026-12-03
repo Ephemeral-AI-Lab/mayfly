@@ -15,7 +15,7 @@ import type {
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/client'
 import type { CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types'
 import type { ImageAttachmentLimits, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Context } from '@deepseek-ai/cordis'
 import type { HostClient, SessionRef } from '../../client/types.ts'

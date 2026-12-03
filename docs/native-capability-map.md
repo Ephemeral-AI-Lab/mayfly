@@ -1,7 +1,7 @@
 # Native Harness capability map
 
 This map describes the split Mayfly runtime on DeepSeek Harness
-`0.2.2-rc.5`. The immutable UI reference uses `0.2.1-rc.2`; its native values
+`0.2.3-alpha.3`. The immutable UI reference uses `0.2.1-rc.2`; its native values
 and old process-local composition do not define the candidate's wire contract.
 The Host reads native services and publishes presentation projections. The
 independent TUI reads official Client snapshots and sends native Remote writes.
@@ -126,7 +126,7 @@ fallback only when no working-directory service is composed.
 | Permissions | `ctx.permissionPresets` | catalog/current; TUI `/permissions` aliases `/permission` (no-arg opens picker, arg switches via native `/permission <preset>` or sessionless `permission.defaultPreset`) |
 | Session query | `ctx.sessionQuery` | `/trace`, `/stats` history; no second log store |
 | Persistence | native Session Query/controller | Host passive presentation queries; no TUI filesystem access or persistence-based session browsing |
-| Startup URL | `ctx.connection` / `ctx.webApp` | the authenticated advertised URL `mayfly-host-startup` hands to the TUI |
+| Startup URL | `ctx.webServer` / `ctx.webApp` | `mayfly-host-startup` selects the authenticated `dsh web` URL from the native `webserver/entry-url` event |
 | Invocation | `ctx.invocation` | the calling connection behind an authorization request |
 | Sandbox and approval | `ctx.shell` / `ctx.approval` | sandbox mode and approval policy shown in catalog details |
 | Profile | `ctx.profileContext` | the profile directory the settings document locks |

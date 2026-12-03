@@ -19,6 +19,7 @@ import {
   type InferArgs,
   type ParameterSchemaSpec,
 } from '@deepseek-ai/dsh-tools'
+import { includeSandboxTools } from './scoped-tools.ts'
 import {
   LocalSwarmWorkspaceError,
   LocalSwarmWorkspaceManager,
@@ -2289,10 +2290,12 @@ export function registerSandboxSwarmTools(
   })
 
   const disposers = [
-    ctx.tools.register(swarmTool, { when: ({ agent }) => isSwarmMember(agent) }),
-    ctx.tools.register(postMessageTool, { when: ({ agent }) => isSwarmMember(agent) }),
-    ctx.tools.register(readBoardTool, { when: ({ agent }) => isSwarmMember(agent) }),
-    ctx.tools.register(swarmWaitTool, { when: ({ agent }) => isSwarmMember(agent) }),
+    includeSandboxTools(ctx, [
+      [swarmTool, isSwarmMember],
+      [postMessageTool, isSwarmMember],
+      [readBoardTool, isSwarmMember],
+      [swarmWaitTool, isSwarmMember],
+    ]),
     ...(typeof ctx.tools.guard === 'function'
       ? [
         ctx.tools.guard(exec => {

@@ -24,7 +24,7 @@
     "@ephemeral-ai/mayfly-ui": "workspace:*"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
     "@ephemeral-ai/mayfly": "workspace:*",
     "@ephemeral-ai/mayfly-ui": "workspace:*"
   }

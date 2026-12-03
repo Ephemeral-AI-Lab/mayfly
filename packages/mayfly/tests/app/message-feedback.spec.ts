@@ -7,7 +7,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import type { FeedbackCategory } from '@deepseek-ai/dsh-command-feedback/types'
-import { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import { MessageId } from '@deepseek-ai/dsh-llm'
 import type {
   MessageFeedbackDeleteRequest, MessageFeedbackDeleteResult, MessageFeedbackItem,
   MessageFeedbackListRequest, MessageFeedbackListResult, MessageFeedbackPutRequest, MessageFeedbackPutResult,

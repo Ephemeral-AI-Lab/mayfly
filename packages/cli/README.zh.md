@@ -9,7 +9,7 @@ npm install -g @ephemeral-ai/mayfly-cli
 mayfly
 ```
 
-当前开发 checkout 使用 Node >=24.9.0 和仓库锁定的 pnpm：
+当前开发 checkout 使用 Node ^24.22.3 || >=26.13.1 和仓库锁定的 pnpm：
 
 ```sh
 pnpm install --frozen-lockfile

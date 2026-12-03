@@ -3,7 +3,7 @@
 The split runtime publishes four packages in lockstep:
 `@ephemeral-ai/mayfly-ui`, `@ephemeral-ai/mayfly-host`,
 `@ephemeral-ai/mayfly`, and `@ephemeral-ai/mayfly-cli`. The exact release order lives in
-`script/package-contract.mjs`. The supported Harness line is `0.2.2-rc.5`.
+`script/package-contract.mjs`. The supported Harness line is `0.2.3-alpha.3`.
 The published `@ephemeral-ai/mayfly@0.1.4-rc.2` remains an immutable parity
 reference; choose a new, unpublished version before releasing the split packages.
 
@@ -26,7 +26,7 @@ pnpm release:preflight --artifact "$VERSION"
 
 Immutable reference mentions and private historical skills are excluded from automatic version replacement. Exact internal dependency pins are validated and advanced with the four release manifests plus the Website manifest.
 
-The 0.1.6-rc.1 release targets the `rc` channel while npm `latest` stays at 0.1.5.
+The 0.1.7-rc.1 release targets the `rc` channel while npm `latest` stays at 0.1.5.
 
 The version bump supports `pnpm release:version <version> --dry-run` and checks
 all release markers before writing. Write a substantive first entry in the
@@ -50,6 +50,12 @@ publish or replace the registry-install matrix.
 manifest/export/bin/protocol checks, publint, AreTheTypesWrong, package budgets,
 and an external UI-kit install fixture. Release automation publishes those
 exact artifacts and does not rebuild.
+
+The external TypeScript fixture checks declarations with `skipLibCheck: false`.
+It reports three known diagnostics from Harness `0.2.3-alpha.3` and fails on
+any other diagnostic. They involve the Cordis `Context.effect` declaration,
+Host and Client `sessions` declarations, and a missing dependency for the
+Client connection declaration. Remove the exceptions when advancing Harness.
 
 `@ephemeral-ai/mayfly-cli` ships one unified bin with exact matching Host, TUI,
 and official dsh runtime dependencies. It carries no runtime archives and does

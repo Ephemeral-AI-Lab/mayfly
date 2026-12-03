@@ -5,7 +5,7 @@ import type {
   SessionEventLikeEntry,
   SessionEventWindow,
 } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { LlmAttemptId } from '@deepseek-ai/dsh-llm/brand'
+import type { LlmAttemptId } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { LiveConversationFold } from '../../src/conversation/live.ts'
 

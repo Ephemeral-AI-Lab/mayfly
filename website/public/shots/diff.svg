@@ -16,14 +16,14 @@
 <text x="96" y="71" textLength="42" lengthAdjust="spacingAndGlyphs" fill="#e85454">const</text>
 <text x="146.4" y="71" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#e85454">retries</text>
 <text x="213.6" y="71" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#e85454">=</text>
-<text x="230.4" y="71" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#e85454">3</text>
+<text x="230.4" y="71" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#e85454" font-weight="bold" text-decoration="underline">3</text>
 <text x="28.8" y="90" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9aa3b8">2</text>
 <text x="45.6" y="90" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9aa3b8">│</text>
 <text x="62.4" y="90" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#4ec87e">+</text>
 <text x="96" y="90" textLength="42" lengthAdjust="spacingAndGlyphs" fill="#4ec87e">const</text>
 <text x="146.4" y="90" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#4ec87e">retries</text>
 <text x="213.6" y="90" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#4ec87e">=</text>
-<text x="230.4" y="90" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#4ec87e">5</text>
+<text x="230.4" y="90" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#4ec87e" font-weight="bold" text-decoration="underline">5</text>
 <text x="28.8" y="109" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9aa3b8">3</text>
 <text x="45.6" y="109" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9aa3b8">│</text>
 <text x="96" y="109" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#ededf2">return</text>

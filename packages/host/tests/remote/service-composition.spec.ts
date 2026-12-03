@@ -60,7 +60,7 @@ async function host() {
     settings: { writable: true, prepareDocument: async () => settingsFile },
     skills: { snapshot: async () => ({ complete: true, skills: [] }) },
     subagents: { listDescendants: async () => [], interrupt: () => {} },
-    tools: { schemas: () => [], get: () => undefined, execute: async () => ({ results: [{ result: { isError: false, value: { resources: [], contents: [] } } }] }) },
+    tools: { getAll: () => [], get: () => undefined, execute: async () => ({ results: [{ result: { isError: false, value: { resources: [], contents: [] } } }] }) },
     workspaceChanges: { summary: () => undefined, diff: async () => undefined },
     workspaceRegistry: { resolveByPath: async () => undefined },
   }

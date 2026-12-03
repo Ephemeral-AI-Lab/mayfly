@@ -9,8 +9,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { defineTool, ToolContextUnavailableError, type ToolResult } from '@deepseek-ai/dsh-tools'
-import type { GenericCallView, GenericResultView } from '@deepseek-ai/dsh-tools/presentation'
+import { defineTool, ToolContextUnavailableError, type GenericCallView, type GenericResultView, type ToolResult } from '@deepseek-ai/dsh-tools'
+import { includeSandboxTools } from './scoped-tools.ts'
 import type {
   LayerFsBranchSummary,
   LayerFsCommitSummary,
@@ -814,12 +814,14 @@ export function registerSandboxBranchTools(
   })
 
   const disposers = [
-    ctx.tools.register(branchListTool, { when: ({ agent }) => isBound(agent) }),
-    ctx.tools.register(branchDiffTool, { when: ({ agent }) => isBound(agent) }),
-    ctx.tools.register(branchCheckoutTool, { when: ({ agent }) => isMainBound(agent) }),
-    ctx.tools.register(branchMergeTool, { when: ({ agent }) => isMainBound(agent) }),
-    ctx.tools.register(branchRewindTool, { when: ({ agent }) => isBound(agent) }),
-    ctx.tools.register(branchPublishTool, { when: ({ agent }) => isMainBound(agent) }),
+    includeSandboxTools(ctx, [
+      [branchListTool, isBound],
+      [branchDiffTool, isBound],
+      [branchCheckoutTool, isMainBound],
+      [branchMergeTool, isMainBound],
+      [branchRewindTool, isBound],
+      [branchPublishTool, isMainBound],
+    ]),
   ]
 
   let disposed = false

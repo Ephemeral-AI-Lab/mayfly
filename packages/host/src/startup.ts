@@ -6,22 +6,26 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
-import type {} from '@deepseek-ai/dsh-client-connection'
+import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-web-app'
 
 /** Stable Cordis plugin name. */
 export const name = 'mayfly-host-startup'
 
 /** Services required to advertise the authenticated Host URL. */
-export const inject = ['webApp', 'connection']
+export const inject = ['webApp', 'webServer']
 
 /**
  * Build the one-time login URL for this Host process.
- * @param ctx - Host context with the Web runtime and Connection services.
+ * @param ctx - Host context with the Web runtime and native entry URL event.
  * @returns the advertised URL carrying Connection's process token.
  */
 export function authenticatedMayflyHostUrl(ctx: Context): string {
-  return ctx.connection.authenticatedUrl(ctx.webApp.getAdvertisedUrl())
+  const entries: WebEntryUrl[] = []
+  ctx.emit(ctx.webServer, 'webserver/entry-url', ctx.webApp.getAdvertisedUrl(), entries)
+  const entry = entries.find(item => item.label === 'dsh web')
+  if (entry === undefined) throw new Error('Mayfly Host token authentication did not provide an entry URL')
+  return entry.url
 }
 
 /**

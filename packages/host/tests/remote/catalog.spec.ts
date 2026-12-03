@@ -24,7 +24,7 @@ function ctx(overrides: Partial<{
   const context = {
     get: (): unknown => undefined,
     tools: {
-      schemas: (forAgent?: Agent): readonly ToolSchema[] => forAgent === undefined
+      getAll: (forAgent?: Agent): readonly ToolSchema[] => forAgent === undefined
         ? overrides.global ?? []
         : overrides.visible ?? overrides.global ?? [],
     },
@@ -104,7 +104,7 @@ describe('exact scoped catalog reads', () => {
     let registered: unknown = agent
     return {
       agents: { get: () => registered }, sessions: { get: () => session }, get: () => undefined,
-      tools: { schemas: () => {
+      tools: { getAll: () => {
         if (stale) registered = { ...agent }
         return [schema('mcp__docs__read')]
       } },

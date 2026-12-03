@@ -1,7 +1,7 @@
 /** Native question DTO boundaries with the real shared UI provider and acknowledgement path. @module */
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import { apply as uiProvider } from '@ephemeral-ai/mayfly-ui/provider'
 import * as frontend from '../../src/frontend/index.ts'

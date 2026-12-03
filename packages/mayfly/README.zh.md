@@ -20,8 +20,11 @@ DSH_BIN=/path/to/dsh PROFILE=mayfly-split-accept script/install-dev.sh
 MAYFLY_DSH_STARTUP_URL='<Host URL>' script/mayfly-tui.sh
 ```
 
-Host 需要官方 Harness `0.2.2-rc.5`，模型凭据设置在 Host 上。修改源码后重新构建
+Host 需要官方 Harness `0.2.3-alpha.3`，模型凭据设置在 Host 上。修改源码后重新构建
 工作区。
+
+Harness `0.2.3-alpha.3` 的声明在 TypeScript 使用 `skipLibCheck: false` 检查依赖时
+会报错。使用此 Harness 版本的 `./client` TypeScript 项目可以设置 `skipLibCheck: true`。
 
 TUI 插件在 TUI 自己的 Cordis 树中，通过 `mayflyPanes`、`mayflyStatus`、
 `mayflyOverlays` 与 `mayflyEditorExtensions` 贡献渲染无关的节点。源码组合把它们

@@ -15,7 +15,8 @@ import path from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { ToolDefinition, ToolRegistrationOptions, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as sandboxPresetPlugin from '../../src/sandbox-preset.ts'
 import * as sandboxBarrel from '../../src/sandbox/index.ts'
@@ -254,14 +255,11 @@ describe('MayflySandboxService', () => {
     await writeFile(path.join(hostRoot, 'seed.txt'), 'initial')
     await writeFile(path.join(hostRoot, 'remove.txt'), 'old')
 
-    const registeredTools = new Map<string, { def: ToolDefinition, opts?: ToolRegistrationOptions }>()
+    const registeredTools = new NativeToolRegistry()
     const listeners = new Map<string, Array<(...args: unknown[]) => void>>()
     const ctx = new Context()
     ctx.provide('tools', {
-      register(def: ToolDefinition, opts?: ToolRegistrationOptions) {
-        registeredTools.set(def.name, { def, ...(opts === undefined ? {} : { opts }) })
-        return () => { registeredTools.delete(def.name) }
-      },
+      include: registeredTools.include.bind(registeredTools),
     } as never)
     const mainAgent = { id: 'sess-1' as SessionId } as Agent
     ctx.provide('agents', {
@@ -325,40 +323,35 @@ describe('MayflySandboxService', () => {
     expect(service.shouldBypassGitProbe('sess-1')).toBe(false)
 
     // Execute all 6 branch_* tools + 2 sandbox_* transfer tools + 4 swarm tools registered on ctx.tools
-    expect(registeredTools.size).toBe(12)
+    expect(registeredTools.getAll(mainAgent)).toHaveLength(8)
     for (const transferTool of SANDBOX_TRANSFER_TOOL_NAMES) {
-      expect(registeredTools.has(transferTool)).toBe(true)
+      expect(registeredTools.get(transferTool, mainAgent)).toBeDefined()
     }
-    await registeredTools.get('branch_list')!.def.execute({ includeCommits: false }, makeToolRunContext(mainAgent))
-    await registeredTools.get('branch_diff')!.def.execute({ from: 'main', to: 'work' }, makeToolRunContext(mainAgent))
-    const checkout = await registeredTools.get('branch_checkout')!.def.execute({ branch: 'feat-1', create: true }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_list', mainAgent)!.execute({ includeCommits: false }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_diff', mainAgent)!.execute({ from: 'main', to: 'work' }, makeToolRunContext(mainAgent))
+    const checkout = await registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'feat-1', create: true }, makeToolRunContext(mainAgent))
     expect(checkout).toMatchObject({ branch: 'feat-1', previousBranch: 'work', created: true })
-    await registeredTools.get('branch_checkout')!.def.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
-    await registeredTools.get('branch_merge')!.def.execute({ source: 'feat-1', target: 'main', into: 'merged-feat' }, makeToolRunContext(mainAgent))
-    await registeredTools.get('branch_merge')!.def.execute({ source: 'feat-1', target: 'main' }, makeToolRunContext(mainAgent))
-    await registeredTools.get('branch_rewind')!.def.execute({ branch: 'feat-1', toCommit: 'c1' }, makeToolRunContext(mainAgent))
-    await registeredTools.get('branch_publish')!.def.execute({ branch: 'feat-1' }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_merge', mainAgent)!.execute({ source: 'feat-1', target: 'main', into: 'merged-feat' }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_merge', mainAgent)!.execute({ source: 'feat-1', target: 'main' }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_rewind', mainAgent)!.execute({ branch: 'feat-1', toCommit: 'c1' }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_publish', mainAgent)!.execute({ branch: 'feat-1' }, makeToolRunContext(mainAgent))
     expect(service.getStatus('sess-1').publishedLayer).toBe('layer-42')
     // Immutable main & host-base rejected upfront BEFORE unmounting active workspace
     const unmountsBefore = fake.execLog.filter(r => r.stdin?.includes('"workspaceUnmount"')).length
     for (const immutable of ['main', ' main ', HOST_BASE_BRANCH, ` ${HOST_BASE_BRANCH} `]) {
-      await expect(registeredTools.get('branch_checkout')!.def.execute({ branch: immutable, create: false }, makeToolRunContext(mainAgent)))
+      await expect(registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: immutable, create: false }, makeToolRunContext(mainAgent)))
         .rejects.toBeInstanceOf(BranchPermissionError)
-      await expect(registeredTools.get('branch_merge')!.def.execute({ source: 'feat-1', target: 'work', into: immutable }, makeToolRunContext(mainAgent)))
+      await expect(registeredTools.get('branch_merge', mainAgent)!.execute({ source: 'feat-1', target: 'work', into: immutable }, makeToolRunContext(mainAgent)))
         .rejects.toBeInstanceOf(BranchPermissionError)
-      await expect(registeredTools.get('branch_rewind')!.def.execute({ branch: immutable, toCommit: 'c1' }, makeToolRunContext(mainAgent)))
+      await expect(registeredTools.get('branch_rewind', mainAgent)!.execute({ branch: immutable, toCommit: 'c1' }, makeToolRunContext(mainAgent)))
         .rejects.toBeInstanceOf(BranchPermissionError)
-      await expect(registeredTools.get('branch_publish')!.def.execute({ branch: immutable }, makeToolRunContext(mainAgent)))
+      await expect(registeredTools.get('branch_publish', mainAgent)!.execute({ branch: immutable }, makeToolRunContext(mainAgent)))
         .rejects.toBeInstanceOf(BranchPermissionError)
     }
     expect(fake.execLog.filter(r => r.stdin?.includes('"workspaceUnmount"')).length).toBe(unmountsBefore)
-    // Unbound agent visibility check via `when`
     const otherAgent = { id: 'unbound-agent' as SessionId } as Agent
-    expect(registeredTools.get('branch_list')!.opts?.when?.({
-      agent: otherAgent,
-      modelSelection: { provider: 'p', model: 'm' },
-      signal: sig,
-    })).toBe(false)
+    expect(registeredTools.get('branch_list', otherAgent)).toBeUndefined()
 
     // Subagent branch spawn + runtime resolution + real mountPath mapper + tool binding + turn-end commit
     const subAgent = { id: 'sub-1' as SessionId } as Agent
@@ -372,7 +365,7 @@ describe('MayflySandboxService', () => {
     expect(subRuntime?.binding.branchName).toBe(subBinding.branchName)
     expect(subRuntime?.fileSystem.processPathFromHostPath(path.join(hostRoot, 'src/a.ts')))
       .toBe('/var/lib/layerfs/sbx/workspaces/ws-sub-sub-1/src/a.ts')
-    await registeredTools.get('branch_list')!.def.execute({}, makeToolRunContext(subAgent))
+    await registeredTools.get('branch_list', subAgent)!.execute({}, makeToolRunContext(subAgent))
     await service.handleTurnEnd('sub-1')
     await bound.subagents.releaseSubagent('sub-1')
     expect(service.resolveSessionRuntime('sub-1')).toBeUndefined()
@@ -471,7 +464,7 @@ describe('MayflySandboxService', () => {
 
     // Fiber dispose cleans up tools, listeners, and bound sessions
     await ctx.fiber.dispose()
-    expect(registeredTools.size).toBe(0)
+    expect(registeredTools.getAll(mainAgent)).toEqual([])
     expect(service.getStatus('sess-1').enabled).toBe(false)
     expect(() => service.bindSession({ sessionId: 'after', hostRoot })).toThrow(/disposed/u)
     await service.handleTurnEnd('sess-1')
@@ -906,12 +899,9 @@ describe('MayflySandboxService', () => {
     // Also exercise empty mountPath fallbacks on onCreated, onPostResume, branchCheckout, and subagent registerBinding
     const emptyMountFake = makeFakeDriver({ preservesFuse: false, mountPathPrefix: '' })
     const emptyMountCtx = new Context()
-    const emptyMountTools = new Map<string, ToolDefinition>()
+    const emptyMountTools = new NativeToolRegistry()
     emptyMountCtx.provide('tools', {
-      register(def: ToolDefinition) {
-        emptyMountTools.set(def.name, def)
-        return () => { emptyMountTools.delete(def.name) }
-      },
+      include: emptyMountTools.include.bind(emptyMountTools),
     } as never)
     const emptyMountAgent = { id: 's-empty-mount' as SessionId } as Agent
     const emptyMountRoot = await makeTempDir()
@@ -922,7 +912,7 @@ describe('MayflySandboxService', () => {
     await emptyMountSvc.performAction('s-empty-mount', { sessionId: 's-empty-mount' as SessionId, action: 'pause' }, new AbortController().signal)
     await emptyMountSvc.performAction('s-empty-mount', { sessionId: 's-empty-mount' as SessionId, action: 'wake' }, new AbortController().signal)
     expect(emptyEntry.workspaceMountPath).toBe('/workspace')
-    await emptyMountTools.get('branch_checkout')!.execute({ branch: 'work', create: false }, makeToolRunContext(emptyMountAgent))
+    await emptyMountTools.get('branch_checkout', emptyMountAgent)!.execute({ branch: 'work', create: false }, makeToolRunContext(emptyMountAgent))
     const emptySub = await emptyEntry.subagents.onSubagentSpawn({
       parentBinding: emptyMountSvc.resolveSessionRuntime('s-empty-mount')!.binding,
       childAgent: { id: 'sub-empty' as SessionId } as Agent,
@@ -986,12 +976,9 @@ describe('MayflySandboxService', () => {
   it('commits active workspaces before branchCheckout fork, branchDiff, branchMerge, and branchPublish', async () => {
     const hostRoot = await makeTempDir()
     const ctx = new Context()
-    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredTools = new NativeToolRegistry()
     ctx.provide('tools', {
-      register(def: ToolDefinition) {
-        registeredTools.set(def.name, def)
-        return () => { registeredTools.delete(def.name) }
-      },
+      include: registeredTools.include.bind(registeredTools),
     } as never)
 
     const fake = makeFakeDriver({ preservesFuse: true })
@@ -1007,7 +994,7 @@ describe('MayflySandboxService', () => {
 
     // 1. branch_checkout(..., create: true) commits active workspace BEFORE branchFork
     const beforeCheckout = rpcHistory().length
-    await registeredTools.get('branch_checkout')!.execute(
+    await registeredTools.get('branch_checkout', mainAgent)!.execute(
       { branch: 'feat-order', create: true },
       makeToolRunContext(mainAgent),
     )
@@ -1017,7 +1004,7 @@ describe('MayflySandboxService', () => {
 
     // 2. branch_diff referencing currentBranch commits main workspace first; unrelated branches do not
     const beforeDiffCurrent = rpcHistory().length
-    await registeredTools.get('branch_diff')!.execute(
+    await registeredTools.get('branch_diff', mainAgent)!.execute(
       { from: 'work', to: 'feat-order' },
       makeToolRunContext(mainAgent),
     )
@@ -1025,7 +1012,7 @@ describe('MayflySandboxService', () => {
     expect(diffCurrentOps).toEqual(['workspaceCommit', 'branchDiff'])
 
     const beforeDiffOther = rpcHistory().length
-    await registeredTools.get('branch_diff')!.execute(
+    await registeredTools.get('branch_diff', mainAgent)!.execute(
       { from: 'main', to: 'work' },
       makeToolRunContext(mainAgent),
     )
@@ -1039,7 +1026,7 @@ describe('MayflySandboxService', () => {
       childLabel: 'worker',
     })
     const beforeSubDiff = rpcHistory().length
-    await registeredTools.get('branch_diff')!.execute(
+    await registeredTools.get('branch_diff', mainAgent)!.execute(
       { from: 'main', to: subBinding.branchName },
       makeToolRunContext(subAgent),
     )
@@ -1049,14 +1036,14 @@ describe('MayflySandboxService', () => {
 
     // 4. branch_merge and branch_publish commit currentBranch when referenced
     const beforeMerge = rpcHistory().length
-    await registeredTools.get('branch_merge')!.execute(
+    await registeredTools.get('branch_merge', mainAgent)!.execute(
       { source: 'feat-order', target: 'work' },
       makeToolRunContext(mainAgent),
     )
     expect(rpcHistory().slice(beforeMerge).map(p => p.action)).toEqual(['workspaceCommit', 'branchMerge'])
 
     const beforePublish = rpcHistory().length
-    await registeredTools.get('branch_publish')!.execute(
+    await registeredTools.get('branch_publish', mainAgent)!.execute(
       { branch: 'feat-order' },
       makeToolRunContext(mainAgent),
     )
@@ -1187,12 +1174,9 @@ describe('MayflySandboxService', () => {
     const wsA = await makeTempDir()
     const wsB = await makeTempDir()
     const ctx = new Context()
-    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredTools = new NativeToolRegistry()
     ctx.provide('tools', {
-      register(def: ToolDefinition) {
-        registeredTools.set(def.name, def)
-        return () => { registeredTools.delete(def.name) }
-      },
+      include: registeredTools.include.bind(registeredTools),
     } as never)
 
     const fakeA = makeFakeDriver({ preservesFuse: true })
@@ -1209,8 +1193,8 @@ describe('MayflySandboxService', () => {
     expect(existsSync(path.join(wsA, '.mayfly'))).toBe(false)
 
     await svc.performAction('sess-a1', { sessionId: 'sess-a1' as SessionId, action: 'wake' }, sig)
-    await registeredTools.get('branch_checkout')!.execute({ branch: 'feat-ws', create: true }, makeToolRunContext(agent1))
-    await registeredTools.get('branch_publish')!.execute({ branch: 'feat-ws' }, makeToolRunContext(agent1))
+    await registeredTools.get('branch_checkout', agent1)!.execute({ branch: 'feat-ws', create: true }, makeToolRunContext(agent1))
+    await registeredTools.get('branch_publish', agent1)!.execute({ branch: 'feat-ws' }, makeToolRunContext(agent1))
 
     expect(readWorkspaceSandboxState(wsA)).toMatchObject({
       version: 1,
@@ -1696,12 +1680,9 @@ describe('MayflySandboxService', () => {
     }
 
     const ctx = new Context()
-    const registered = new Map<string, ToolDefinition>()
+    const registered = new NativeToolRegistry()
     ctx.provide('tools', {
-      register(def: ToolDefinition) {
-        registered.set(def.name, def)
-        return () => { registered.delete(def.name) }
-      },
+      include: registered.include.bind(registered),
     } as never)
 
     const svc = new MayflySandboxService(ctx, {
@@ -3393,12 +3374,9 @@ describe('MayflySandboxService', () => {
     }
 
     const ctx = new Context()
-    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredTools = new NativeToolRegistry()
     ctx.provide('tools', {
-      register(def: ToolDefinition) {
-        registeredTools.set(def.name, def)
-        return () => { registeredTools.delete(def.name) }
-      },
+      include: registeredTools.include.bind(registeredTools),
     } as never)
     const localReadSpy = vi.fn(async (target: { targetKey: string }) => {
       return readFile(String(target.targetKey), 'utf8')
@@ -3479,21 +3457,21 @@ describe('MayflySandboxService', () => {
     expect([...branches.keys()].some(b => b.startsWith('mf-ro-main'))).toBe(false)
 
     // Cursor hints on branch_checkout, branch_merge, and branch_publish (published & head_moved)
-    const coCreate = await registeredTools.get('branch_checkout')!.execute({ branch: 'feat-cur', create: true }, makeToolRunContext(mainAgent))
+    const coCreate = await registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'feat-cur', create: true }, makeToolRunContext(mainAgent))
     expect(coCreate).toMatchObject({ branch: 'feat-cur', head: 'c-feat-cur', mainHead: 'layer-1' })
-    const coSwitch = await registeredTools.get('branch_checkout')!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
+    const coSwitch = await registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
     expect(coSwitch).toMatchObject({ branch: 'work', head: 'c-work', mainHead: 'layer-1' })
-    const mergeOut = await registeredTools.get('branch_merge')!.execute({ source: 'feat-cur', target: 'work', into: 'm-cur' }, makeToolRunContext(mainAgent))
+    const mergeOut = await registeredTools.get('branch_merge', mainAgent)!.execute({ source: 'feat-cur', target: 'work', into: 'm-cur' }, makeToolRunContext(mainAgent))
     expect(mergeOut).toMatchObject({ status: 'merged', mainHead: 'layer-1' })
-    const mergeConflict = await registeredTools.get('branch_merge')!.execute({ source: 'conflict-br', target: 'work' }, makeToolRunContext(mainAgent))
+    const mergeConflict = await registeredTools.get('branch_merge', mainAgent)!.execute({ source: 'conflict-br', target: 'work' }, makeToolRunContext(mainAgent))
     expect(mergeConflict).toMatchObject({ status: 'conflict' })
-    const pubMoved = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur', expectedBase: 'stale-base' }, makeToolRunContext(mainAgent))
+    const pubMoved = await registeredTools.get('branch_publish', mainAgent)!.execute({ branch: 'feat-cur', expectedBase: 'stale-base' }, makeToolRunContext(mainAgent))
     expect(pubMoved).toMatchObject({ status: 'head_moved', mainHead: 'layer-2' })
-    const pubMovedNoDetail = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur', expectedBase: 'stale-no-detail' }, makeToolRunContext(mainAgent))
+    const pubMovedNoDetail = await registeredTools.get('branch_publish', mainAgent)!.execute({ branch: 'feat-cur', expectedBase: 'stale-no-detail' }, makeToolRunContext(mainAgent))
     expect(pubMovedNoDetail).toMatchObject({ status: 'head_moved', mainHead: 'layer-2' })
-    const pubNullLayer = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur', expectedHead: 'null-layer' }, makeToolRunContext(mainAgent))
+    const pubNullLayer = await registeredTools.get('branch_publish', mainAgent)!.execute({ branch: 'feat-cur', expectedHead: 'null-layer' }, makeToolRunContext(mainAgent))
     expect(pubNullLayer).toMatchObject({ status: 'published', layer: null, mainHead: 'layer-2' })
-    const pubOk = await registeredTools.get('branch_publish')!.execute({ branch: 'feat-cur' }, makeToolRunContext(mainAgent))
+    const pubOk = await registeredTools.get('branch_publish', mainAgent)!.execute({ branch: 'feat-cur' }, makeToolRunContext(mainAgent))
     expect(pubOk).toMatchObject({ status: 'published', layer: 'layer-2', mainHead: 'layer-2' })
 
     // fileHashBatch symlink escape rejection + performAction optional field forwarding
@@ -3584,7 +3562,7 @@ describe('MayflySandboxService', () => {
     actionLog.length = 0
     delaySubagentCommitMs = 40
     const turnEndFlight = svc.handleTurnEnd('sub-race')
-    await registeredTools.get('branch_diff')!.execute({ from: 'work', to: subBinding.branchName }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_diff', mainAgent)!.execute({ from: 'work', to: subBinding.branchName }, makeToolRunContext(mainAgent))
     await turnEndFlight
     const subCommitIdx = actionLog.findIndex(a => a.startsWith('commit:subagent(sub-race):'))
     const diffIdx = actionLog.indexOf('branchDiff')
@@ -3616,7 +3594,7 @@ describe('MayflySandboxService', () => {
     expect(bound.bridge.hasResidentSession).toBe(false)
 
     await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'wake' }, sig)
-    await registeredTools.get('branch_list')!.execute({}, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_list', mainAgent)!.execute({}, makeToolRunContext(mainAgent))
     expect(bound.bridge.hasResidentSession).toBe(true)
 
     await svc.performAction('sess-wave2', { sessionId: 'sess-wave2' as SessionId, action: 'destroy', confirm: true }, sig)
@@ -3628,12 +3606,9 @@ describe('MayflySandboxService', () => {
   it('enforces transactional branch_checkout rollback, auto-advances branch_merge on currentBranch, synthesizes branch_diff patches, and unmounts disposed subagents', async () => {
     const hostRoot = await makeTempDir()
     const ctx = new Context()
-    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredTools = new NativeToolRegistry()
     ctx.provide('tools', {
-      register(def: ToolDefinition) {
-        registeredTools.set(def.name, def)
-        return () => { registeredTools.delete(def.name) }
-      },
+      include: registeredTools.include.bind(registeredTools),
     } as never)
 
     const branchFiles = new Map<string, Map<string, Uint8Array>>([
@@ -3813,17 +3788,17 @@ describe('MayflySandboxService', () => {
     // 1. Non-existent branch_checkout (create: false) fails BEFORE unmounting main:ws-root!
     const unmountsBeforeMissing = rpcLog.filter(r => r.action === 'workspaceUnmount').length
     await expect(
-      registeredTools.get('branch_checkout')!.execute({ branch: 'non-existent', create: false }, makeToolRunContext(mainAgent)),
+      registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'non-existent', create: false }, makeToolRunContext(mainAgent)),
     ).rejects.toThrow(/does not exist/u)
     expect(rpcLog.filter(r => r.action === 'workspaceUnmount').length).toBe(unmountsBeforeMissing)
     expect(entry.currentBranch).toBe('work')
 
     // 2. Mount failure during branch_checkout rolls back and remounts previousBranch ('work')!
-    await registeredTools.get('branch_checkout')!.execute({ branch: 'feat-rb', create: true }, makeToolRunContext(mainAgent))
+    await registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'feat-rb', create: true }, makeToolRunContext(mainAgent))
     expect(entry.currentBranch).toBe('feat-rb')
     failMountForBranch = 'work'
     await expect(
-      registeredTools.get('branch_checkout')!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent)),
+      registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent)),
     ).rejects.toThrow(/failed to mount work/u)
     expect(entry.currentBranch).toBe('feat-rb')
     expect(rpcLog.at(-1)).toMatchObject({ action: 'workspaceMount', params: { branch: 'feat-rb', workspaceName: 'ws-root' } })
@@ -3831,7 +3806,7 @@ describe('MayflySandboxService', () => {
     // 3. Self-healing checkout when workspace was previously unmounted (NotMounted on commit & unmount)
     throwNotMountedOnCommitOnce = true
     throwNotMountedOnUnmountOnce = true
-    const healed = await registeredTools.get('branch_checkout')!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
+    const healed = await registeredTools.get('branch_checkout', mainAgent)!.execute({ branch: 'work', create: false }, makeToolRunContext(mainAgent))
     expect(healed).toMatchObject({ branch: 'work', previousBranch: 'feat-rb' })
     expect(entry.currentBranch).toBe('work')
 
@@ -3857,7 +3832,7 @@ describe('MayflySandboxService', () => {
     branchFiles.get(sub2Binding.branchName)!.set('src/w2.py', Buffer.from('w2 = 1\n', 'utf8'))
 
     rpcLog.length = 0
-    const diffOut = await registeredTools.get('branch_diff')!.execute(
+    const diffOut = await registeredTools.get('branch_diff', mainAgent)!.execute(
       { from: 'work', to: sub1Binding.branchName },
       makeToolRunContext(mainAgent),
     ) as { patch: string, fileCount: number, ignoredCount?: number }
@@ -3875,7 +3850,7 @@ describe('MayflySandboxService', () => {
 
     // Read error during synthesis degrades gracefully to returning file list with empty patch
     failDiffReadOnce = true
-    const degradedDiff = await registeredTools.get('branch_diff')!.execute(
+    const degradedDiff = await registeredTools.get('branch_diff', mainAgent)!.execute(
       { from: 'work', to: sub2Binding.branchName },
       makeToolRunContext(mainAgent),
     ) as { patch: string, fileCount: number }
@@ -3884,12 +3859,12 @@ describe('MayflySandboxService', () => {
 
     // 5. Chained branch_merge without target/into auto-advances currentBranch across both subagents!
     // Also reject merging `into` an actively mounted subagent branch.
-    await expect(registeredTools.get('branch_merge')!.execute(
+    await expect(registeredTools.get('branch_merge', mainAgent)!.execute(
       { source: sub2Binding.branchName, into: sub1Binding.branchName },
       makeToolRunContext(mainAgent),
     )).rejects.toThrow(/mounted by an active subagent/u)
 
-    const merge1 = await registeredTools.get('branch_merge')!.execute(
+    const merge1 = await registeredTools.get('branch_merge', mainAgent)!.execute(
       { source: sub1Binding.branchName },
       makeToolRunContext(mainAgent),
     ) as { status: string, branch: string, checkedOut: boolean, currentBranch: string }
@@ -3899,7 +3874,7 @@ describe('MayflySandboxService', () => {
     expect(merge1.currentBranch).toBe(merge1.branch)
 
     // Merging from an auto-advanced merge-* branch with explicit `into: "work"` updates "work" and auto-checks it out!
-    const mergeBackToWork = await registeredTools.get('branch_merge')!.execute(
+    const mergeBackToWork = await registeredTools.get('branch_merge', mainAgent)!.execute(
       { source: sub2Binding.branchName, into: 'work' },
       makeToolRunContext(mainAgent),
     ) as { status: string, branch: string, checkedOut: boolean, currentBranch: string }
@@ -3915,7 +3890,7 @@ describe('MayflySandboxService', () => {
 
     // Merging with `into: "work"` while ALREADY on "work" updates "work" in place and keeps currentBranch === "work"!
     branchFiles.set('extra-feat', new Map([['src/extra.py', Buffer.from('z = 3\n', 'utf8')]]))
-    const mergeInPlaceOnWork = await registeredTools.get('branch_merge')!.execute(
+    const mergeInPlaceOnWork = await registeredTools.get('branch_merge', mainAgent)!.execute(
       { source: 'extra-feat', into: 'work' },
       makeToolRunContext(mainAgent),
     ) as { status: string, branch: string, checkedOut: boolean, currentBranch: string }
@@ -3946,16 +3921,13 @@ describe('MayflySandboxService', () => {
   it('wires systemPrompt role/topology contributions, tracks main mutations & subagents across rebuild/destroy, and synthesizes inline conflict patches', async () => {
     const hostRoot = await makeTempDir()
     const ctx = new Context()
-    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredTools = new NativeToolRegistry()
     const registeredSections = new Map<string, { order: number, text: string | ((c: SandboxAssembleContextLike) => string) }>()
     const registeredContexts = new Map<string, { order: number, text: string | ((c: SandboxAssembleContextLike) => string) }>()
 
     ctx.provide('tools')
     ctx.set('tools', {
-      register(def: ToolDefinition) {
-        registeredTools.set(def.name, def)
-        return () => { registeredTools.delete(def.name) }
-      },
+      include: registeredTools.include.bind(registeredTools),
     } as never)
 
     const systemPromptMock: SandboxSystemPromptLike = {
@@ -4228,7 +4200,7 @@ describe('MayflySandboxService', () => {
     expect(evalSection(mainAgent)).toContain('Mayfly Cloud LayerFS single-branch policy')
 
     // branch_merge conflict synthesizes inline unified diff comparing target (work) -> source (subABranch)
-    const conflictOut = await registeredTools.get('branch_merge')!.execute(
+    const conflictOut = await registeredTools.get('branch_merge', mainAgent)!.execute(
       { source: subABranch, target: 'work' },
       makeToolRunContext(mainAgent),
     ) as Record<string, unknown>
@@ -4244,7 +4216,7 @@ describe('MayflySandboxService', () => {
 
     // Conflict with empty files array skips patch synthesis cleanly
     returnEmptyConflictFiles = true
-    const emptyFilesConflict = await registeredTools.get('branch_merge')!.execute(
+    const emptyFilesConflict = await registeredTools.get('branch_merge', mainAgent)!.execute(
       { source: subBBranch, target: 'work' },
       makeToolRunContext(mainAgent),
     ) as Record<string, unknown>
@@ -4269,7 +4241,7 @@ describe('MayflySandboxService', () => {
     const hostRoot = await makeTempDir()
     const fake = makeFakeDriver()
     const ctx = new Context()
-    const registeredTools = new Map<string, ToolDefinition>()
+    const registeredTools = new NativeToolRegistry()
     const registeredSections = new Map<string, SandboxSystemPromptLike['section'] extends (s: infer S) => unknown ? S : never>()
     const liveAgents = new Map<string, Agent>()
     const sessions = new Map<string, { header?: { cwd?: string } }>([
@@ -4278,10 +4250,7 @@ describe('MayflySandboxService', () => {
 
     ctx.provide('tools')
     ctx.set('tools', {
-      register(def: ToolDefinition) {
-        registeredTools.set(def.name, def)
-        return () => { registeredTools.delete(def.name) }
-      },
+      include: registeredTools.include.bind(registeredTools),
     } as never)
     ctx.provide('systemPrompt')
     ctx.set('systemPrompt', {
@@ -4332,10 +4301,10 @@ describe('MayflySandboxService', () => {
     expect(enabledRes.status.swarmEnabled).toBe(true)
     expect(enabledRes.status.state).toBe('cold')
     expect(fake.createdCount()).toBe(0)
-    expect(registeredTools.has('swarm')).toBe(true)
-    expect(registeredTools.has('post_message')).toBe(true)
-    expect(registeredTools.has('read_board')).toBe(true)
-    expect(registeredTools.has('swarm_wait')).toBe(true)
+    expect(registeredTools.get('swarm', rootAgent)).toBeDefined()
+    expect(registeredTools.get('post_message', rootAgent)).toBeDefined()
+    expect(registeredTools.get('read_board', rootAgent)).toBeDefined()
+    expect(registeredTools.get('swarm_wait', rootAgent)).toBeDefined()
 
     // Wake sandbox so LayerFS branches/mounts run against fake driver
     await service.performAction(

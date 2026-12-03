@@ -14,6 +14,7 @@ afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fibe
 
 /** Search is unrelated to the native live-preferred point observations under test. */
 class PointQuery extends SessionQueryEngine {
+  initialize(): Promise<void> { return this[Service.init]() }
   override searchSessions(): Promise<never> { return Promise.reject(new Error('unexpected search')) }
   override searchEvents(): Promise<never> { return Promise.reject(new Error('unexpected event search')) }
 }
@@ -32,7 +33,7 @@ async function fixture() {
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
-  new PointQuery(ctx)
+  await new PointQuery(ctx).initialize()
   const noop = () => () => {}
   ctx.provide('typert', { lookups: { configure: noop }, contexts: { configureHost: noop }, resources: { register: noop } } as never)
   ctx.provide('fileUploads', { registerAgentResolver: noop } as never)

@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolResult } from '@deepseek-ai/dsh-tools'
-import type { ToolResultView } from '@deepseek-ai/dsh-tools/presentation'
+import type { ToolResultView } from '@deepseek-ai/dsh-tools'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { ConversationJson } from '../conversation/types.ts'

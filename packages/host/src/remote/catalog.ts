@@ -36,8 +36,8 @@ function serverDto(serverName: string, registeredCount: number, toolsVisible: re
 
 /** Read global and exact-Agent schema views once and join them into the Session's MCP tool visibility DTO. */
 export function collectMcpCatalog(ctx: Context, agent: Agent): MayflyMcpCatalog {
-  const globalSchemas = ctx.tools.schemas()
-  const visibleSchemas = ctx.tools.schemas(agent)
+  const globalSchemas = ctx.tools.getAll()
+  const visibleSchemas = ctx.tools.getAll(agent)
   const registered = new Map<string, number>()
   let orphanCount = 0
   for (const name of new Set([...globalSchemas, ...visibleSchemas].map(schema => schema.name))) {
@@ -65,7 +65,7 @@ export function collectMcpCatalog(ctx: Context, agent: Agent): MayflyMcpCatalog 
 
 /** Read the exact Agent's visible tool schemas in stable name order. */
 export function collectToolCatalog(ctx: Context, agent: Agent): MayflyToolCatalog {
-  return frozen({ tools: schemaDtos(ctx.tools.schemas(agent)) })
+  return frozen({ tools: schemaDtos(ctx.tools.getAll(agent)) })
 }
 
 /** Resolve the authorized exact Agent, then take one construction-frozen MCP snapshot. */

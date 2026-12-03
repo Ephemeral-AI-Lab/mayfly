@@ -1,7 +1,7 @@
 /** Actual native question waterfalls, acknowledged UI replies, countdown claims, and stale Host fencing. @module */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { compileMayflyUiNode } from '../../src/core/ui-compiler.ts'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { mountActivityFeature } from '../../src/app/features/activity.ts'

@@ -62,7 +62,6 @@ const HOST_SERVICES = new Set([
   'appExit',
   'approval',
   'authorization',
-  'connection',
   'credentials',
   'fs',
   'goals',
@@ -81,6 +80,7 @@ const HOST_SERVICES = new Set([
   'systemPrompt',
   'tools',
   'webApp',
+  'webServer',
   'workspaceChanges',
   'workspaceRegistry',
 ])

@@ -144,7 +144,7 @@ try {
   }
 
   const dependencies = Object.fromEntries([...tarballs].map(([name, tarball]) => [name, `file:${tarball}`]))
-  dependencies['@deepseek-ai/cordis'] = '4.1.0'
+  dependencies['@deepseek-ai/cordis'] = readManifest('packages/mayfly').dependencies['@deepseek-ai/cordis']
   const workspace = parseYaml(readFileSync(join(ROOT, 'pnpm-workspace.yaml'), 'utf8'))
   const pinnedSuffix = `@${supportedHarnessLine}`
   const harnessOverrides = Object.fromEntries(workspace.minimumReleaseAgeExclude

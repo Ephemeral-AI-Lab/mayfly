@@ -48,7 +48,7 @@ Session turn-boundary guard permits a preset change. Registration and skill
 loading belong to Host; the TUI package ships no preset.
 
 Creative mode can inspect native services and author ordinary persistent Host
-bundles and Agent presets. Harness `0.2.2-rc.5` supplies only
+bundles and Agent presets. Harness `0.2.3-alpha.3` supplies only
 `cordis_inspect_list` and `cordis_inspect_query` as Cordis model tools; it no
 longer supplies model tools to define, mount, run, stop, or remove dynamic
 packages. The Host runner retains a programmatic lifecycle, with `code.host`
@@ -91,12 +91,12 @@ Cold child history and projections remain passively readable through the officia
 
 Handshake package and required Harness versions come from the published manifest.
 
-dsh `0.2.2-rc.5` ships the native `mcpManager` Remote (`watch`, `restart`, `probe`) and the `mcp-manager` settings namespace for configured MCP servers, so Mayfly Host no longer reports transport, endpoint or connection state. `mcpCatalog` never reads Loader entries or emits command arguments, environment, headers, credentials, or other raw MCP configuration; its `status` describes tool visibility for the exact Session, not connection health.
+dsh `0.2.3-alpha.3` ships the native `mcpManager` Remote (`watch`, `restart`, `probe`) and the `mcp-manager` settings namespace for configured MCP servers, so Mayfly Host no longer reports transport, endpoint or connection state. `mcpCatalog` never reads Loader entries or emits command arguments, environment, headers, credentials, or other raw MCP configuration; its `status` describes tool visibility for the exact Session, not connection health.
 
 ## Development profile
 
-Use Node `>=24.9.0`, pinned pnpm `11.7.0`, and an isolated official dsh
-`0.2.2-rc.5` executable. From the repository root:
+Use Node `^24.22.3 || >=26.13.1`, pinned pnpm `11.7.0`, and an isolated official dsh
+`0.2.3-alpha.3` executable. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile

@@ -6,7 +6,7 @@
  * @module script/check-pack
  */
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -94,6 +94,30 @@ function validateManifest(name, manifest, root, relativeDir) {
   }
 }
 
+/** Check all declarations and report the known diagnostics in this pinned Harness release. */
+function verifyExternalTypes(consumerRoot) {
+  const result = spawnSync(join(ROOT, 'node_modules', '.bin', 'tsc'), ['-p', '.', '--pretty', 'false'], {
+    cwd: consumerRoot,
+    encoding: 'utf8',
+  })
+  if (result.error) throw result.error
+  if (result.status === 0) return
+
+  const harness = readManifest('packages/cli').dependencies['@deepseek-ai/dsh']
+  const known = new Set([
+    "dsh-agent/lib/types/index.d.ts(326,48): error TS2339: Property 'effect' does not exist on type 'Context'.",
+    "dsh-api-session-controller/lib/types/client/index.d.ts(37,9): error TS2717: Subsequent property declarations must have the same type.  Property 'sessions' must be of type 'SessionStore', but here has type 'ISessions'.",
+    "dsh-client-connection/lib/types/client/index.d.ts(6,35): error TS2307: Cannot find module '@deepseek-ai/dsh-client-config/types' or its corresponding type declarations.",
+  ])
+  const lines = result.stdout.trim().split(/\r?\n/u)
+  const pinnedPath = /^node_modules\/\.pnpm\/@deepseek-ai\+dsh-[^/@]+@0\.2\.3-alpha\.3_[^/]+\/node_modules\/@deepseek-ai\//u
+  if (harness !== '0.2.3-alpha.3' || result.status !== 2 || result.stderr.trim() !== '' ||
+      !lines.every(line => pinnedPath.test(line) && known.has(line.replace(pinnedPath, '')))) {
+    throw new Error(`external TypeScript check failed (status ${result.status}):\n${result.stdout}${result.stderr}`)
+  }
+  console.warn(`Known Harness ${harness} declaration diagnostics:\n${result.stdout.trim()}`)
+}
+
 function verifyExternalConsumers(packageTarballs) {
   const uiTarball = packageTarballs.get('@ephemeral-ai/mayfly-ui')
   const tuiTarball = packageTarballs.get('@ephemeral-ai/mayfly')
@@ -164,8 +188,7 @@ export declare const metric: MayflyComponentFactory<MetricProps>
         '@types/ws': readManifest('packages/mayfly').devDependencies['@types/ws'],
       },
     }, null, 2)}\n`)
-    // The candidate shares rc.2's version until release. Resolve every Mayfly
-    // dependency from these tarballs instead of mixing in the published TUI.
+    // Resolve every Mayfly dependency from the candidate's tarballs.
     writeFileSync(join(consumerRoot, 'pnpm-workspace.yaml'), `packages: []\nallowBuilds: {}\noverrides:\n${[...packageTarballs].map(([name, tarball]) => `  ${JSON.stringify(name)}: ${JSON.stringify(`file:${tarball}`)}\n`).join('')}`)
     execFileSync('pnpm', ['install', '--ignore-scripts', '--no-frozen-lockfile'], { cwd: consumerRoot, stdio: 'inherit' })
     writeFileSync(join(consumerRoot, 'verify.mjs'), `
@@ -213,7 +236,7 @@ void node
       compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext', target: 'ES2024', strict: true, noEmit: true, skipLibCheck: false, types: ['node'] },
       include: ['verify.ts'],
     }, null, 2)}\n`)
-    execFileSync(join(ROOT, 'node_modules', '.bin', 'tsc'), ['-p', '.'], { cwd: consumerRoot, stdio: 'inherit' })
+    verifyExternalTypes(consumerRoot)
     console.log('external UI kit and Host Client: packed install, runtime, and types passed')
   } catch (error) {
     fail(`external consumer fixture failed: ${error instanceof Error ? error.message : String(error)}`)

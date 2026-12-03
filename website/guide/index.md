@@ -1,7 +1,7 @@
 # 快速上手
 
 ::: info 当前开发线与参照
-当前分体实现面向 Harness `0.2.2-rc.1`，需要原生 Host 与独立 TUI。
+当前分体实现面向 Harness `0.2.3-alpha.3`，需要原生 Host 与独立 TUI。
 已发布的 Mayfly `v0.1.4-rc.2` 是不可改写的 UI、按键和工作流参照，不代表下面的
 分体安装产物已经发布。开发产物从本工作区或经验证的匹配 tarball 安装。
 :::
@@ -18,7 +18,7 @@ pnpm run build
 node packages/cli/lib/bin.js --profile mayfly-dev
 ```
 
-匹配发布集发布后，使用 `npm install -g @ephemeral-ai/mayfly-cli@0.1.6-rc.1` 安装，日常直接执行 `mayfly`。
+匹配发布集发布后，使用 `npm install -g @ephemeral-ai/mayfly-cli@0.1.7-rc.1` 安装，日常直接执行 `mayfly`。
 
 ```sh
 mayfly server              # 等同于 start，后台运行
@@ -42,9 +42,9 @@ Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent，Windows 使用 Ma
 
 | 依赖 | 版本 |
 | --- | --- |
-| Node | `>=24.9.0` |
+| Node | `^24.22.3 \|\| >=26.13.1` |
 | pnpm | 仓库锁定的 `11.7.0` |
-| dsh CLI | 独立安装的官方 `0.2.2-rc.1` 可执行文件 |
+| dsh CLI | 独立安装的官方 `0.2.3-alpha.3` 可执行文件 |
 
 ## 安装专用 Host profile
 

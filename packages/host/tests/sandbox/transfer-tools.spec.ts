@@ -18,7 +18,7 @@ import {
   type ToolExecutionResult,
   type ToolRunContext,
 } from '@deepseek-ai/dsh-tools'
-import { executeToolBatch, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import type { ApprovalOutcome, ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
 import { describe, expect, it, vi } from 'vitest'
 import type {
@@ -171,7 +171,7 @@ interface TestHarness {
   runCall(
     name: string,
     args: Record<string, unknown>,
-    options?: { readonly agent?: Agent, readonly signal?: AbortSignal, readonly callId?: string, readonly useResolvedSet?: boolean },
+    options?: { readonly agent?: Agent, readonly signal?: AbortSignal, readonly callId?: string },
   ): Promise<ToolExecutionResult>
 }
 
@@ -198,6 +198,7 @@ async function createHarness(options: {
 
   const toolsFiber = ctx.plugin(ToolsService)
   await toolsFiber.await()
+  ctx.tools.setRoot(new NativeToolRegistry())
 
   if (options.permissivePresetFirst === true) {
     ctx.on('tools/pre-execute', async () => ({ kind: 'allow' }))
@@ -262,35 +263,20 @@ async function createHarness(options: {
   }
 
   const dispose = registerSandboxTransferTools(ctx, controller)
-  const pipeline = new ToolExecutionPipeline(ctx)
+  const pipeline = new ToolExecutionPipeline(ctx, { get: (name, scope) => ctx.tools.get(name, scope) })
 
   let callSeq = 0
   const runCall: TestHarness['runCall'] = async (name, args, callOpts = {}) => {
     const agent = 'agent' in callOpts ? callOpts.agent : mainAgent
     const signal = callOpts.signal ?? new AbortController().signal
     const callId = (callOpts.callId ?? `call-${String(++callSeq)}`) as ToolCallId
-    const toolSet = callOpts.useResolvedSet !== false && agent !== undefined
-      ? await ctx.tools.resolve({
-        agent,
-        modelSelection: { provider: 'test', model: 'm' },
-        signal,
-      })
-      : undefined
-    try {
-      const batch = await executeToolBatch(
-        {
-          calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
-          signal,
-          ...(agent === undefined ? {} : { agent }),
-          ...(toolSet === undefined ? {} : { toolSet }),
-        },
-        pipeline,
-        () => 4,
-      )
-      return batch.results[0]!.result
-    } finally {
-      toolSet?.dispose()
-    }
+    const batch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
+      signal,
+      ...(agent === undefined ? {} : { agent }),
+      maxParallelToolCalls: 4,
+    })
+    return batch.results[0]!.result
   }
 
   return {
@@ -342,18 +328,13 @@ describe('registerSandboxTransferTools', () => {
   it('exposes sandbox_import and sandbox_export only to Main Agent, mentions host-base, and configures concurrency safety', async () => {
     const h = await createHarness()
     const signal = new AbortController().signal
-    const modelSelection = { provider: 'test', model: 'm' }
+    expect(h.ctx.tools.getAll(h.mainAgent).map(t => t.name)).toEqual([...SANDBOX_TRANSFER_TOOL_NAMES])
+    expect(h.ctx.tools.getAll(h.subAgent)).toEqual([])
+    expect(h.ctx.tools.getAll(h.unboundAgent)).toEqual([])
+    expect(h.ctx.tools.getAll()).toEqual([])
 
-    const mainSet = await h.ctx.tools.resolve({ agent: h.mainAgent, modelSelection, signal })
-    const subSet = await h.ctx.tools.resolve({ agent: h.subAgent, modelSelection, signal })
-    const unboundSet = await h.ctx.tools.resolve({ agent: h.unboundAgent, modelSelection, signal })
-
-    expect(h.ctx.tools.definitions(h.mainAgent, mainSet).map(t => t.name)).toEqual([...SANDBOX_TRANSFER_TOOL_NAMES])
-    expect(h.ctx.tools.definitions(h.subAgent, subSet).map(t => t.name)).toEqual([])
-    expect(h.ctx.tools.definitions(h.unboundAgent, unboundSet).map(t => t.name)).toEqual([])
-
-    const importDef = h.ctx.tools.get('sandbox_import', h.mainAgent, mainSet)!
-    const exportDef = h.ctx.tools.get('sandbox_export', h.mainAgent, mainSet)!
+    const importDef = h.ctx.tools.get('sandbox_import', h.mainAgent)!
+    const exportDef = h.ctx.tools.get('sandbox_export', h.mainAgent)!
     expect(importDef.description).toContain('Host -> Sandbox')
     expect(importDef.description).toContain('.mayfly/')
     expect(importDef.description).toContain('"main"')
@@ -384,7 +365,6 @@ describe('registerSandboxTransferTools', () => {
       name: 'sandbox_import',
       arguments: { dryRun: true },
       agent: h.mainAgent,
-      toolSet: mainSet,
       signal,
     })).toEqual({ kind: 'parallel' })
     expect(h.pipeline.executionMode({
@@ -392,7 +372,6 @@ describe('registerSandboxTransferTools', () => {
       name: 'sandbox_import',
       arguments: { dryRun: false },
       agent: h.mainAgent,
-      toolSet: mainSet,
       signal,
     })).toEqual({ kind: 'exclusive' })
     expect(h.pipeline.executionMode({
@@ -400,7 +379,6 @@ describe('registerSandboxTransferTools', () => {
       name: 'sandbox_export',
       arguments: { dryRun: true },
       agent: h.mainAgent,
-      toolSet: mainSet,
       signal,
     })).toEqual({ kind: 'parallel' })
     expect(h.pipeline.executionMode({
@@ -408,13 +386,9 @@ describe('registerSandboxTransferTools', () => {
       name: 'sandbox_export',
       arguments: {},
       agent: h.mainAgent,
-      toolSet: mainSet,
       signal,
     })).toEqual({ kind: 'exclusive' })
 
-    mainSet.dispose()
-    subSet.dispose()
-    unboundSet.dispose()
     await h.cleanup()
   })
 
@@ -1964,8 +1938,8 @@ describe('registerSandboxTransferTools', () => {
     expect(unboundDecision).toEqual({ kind: 'allow' })
 
     // Direct execute() defense-in-depth checks (no pre-execute snapshot)
-    const importDef = h.ctx.tools.get('sandbox_import')!
-    const exportDef = h.ctx.tools.get('sandbox_export')!
+    const importDef = h.ctx.tools.get('sandbox_import', h.mainAgent)!
+    const exportDef = h.ctx.tools.get('sandbox_export', h.mainAgent)!
     await expect(importDef.execute({}, makeRunContext(undefined))).rejects.toBeInstanceOf(ToolContextUnavailableError)
     await expect(importDef.execute({}, makeRunContext(h.unboundAgent))).rejects.toBeInstanceOf(ToolContextUnavailableError)
     await expect(importDef.execute({}, makeRunContext(h.subAgent))).rejects.toBeInstanceOf(BranchPermissionError)
@@ -1985,8 +1959,8 @@ describe('registerSandboxTransferTools', () => {
     const h = await createHarness()
     const signal = new AbortController().signal
 
-    expect(h.ctx.tools.get('sandbox_import')).toBeDefined()
-    expect(h.ctx.tools.get('sandbox_export')).toBeDefined()
+    expect(h.ctx.tools.get('sandbox_import', h.mainAgent)).toBeDefined()
+    expect(h.ctx.tools.get('sandbox_export', h.mainAgent)).toBeDefined()
 
     // Leave a pending snapshot in the map before dispose (including re-setting same callId)
     await h.ctx.waterfall('tools/pre-execute', {
@@ -2011,8 +1985,8 @@ describe('registerSandboxTransferTools', () => {
     h.dispose()
     h.dispose() // idempotent
 
-    expect(h.ctx.tools.get('sandbox_import')).toBeUndefined()
-    expect(h.ctx.tools.get('sandbox_export')).toBeUndefined()
+    expect(h.ctx.tools.get('sandbox_import', h.mainAgent)).toBeUndefined()
+    expect(h.ctx.tools.get('sandbox_export', h.mainAgent)).toBeUndefined()
 
     // Listener was removed: waterfall falls straight through to inner next() without touching controller
     const prevCalls = h.controller.previewImport.mock.calls.length
@@ -2053,8 +2027,8 @@ describe('registerSandboxTransferTools', () => {
 
   it('presents sandbox_import and sandbox_export calls and human-readable results', async () => {
     const h = await createHarness()
-    const imp = h.ctx.tools.get('sandbox_import')!
-    const exp = h.ctx.tools.get('sandbox_export')!
+    const imp = h.ctx.tools.get('sandbox_import', h.mainAgent)!
+    const exp = h.ctx.tools.get('sandbox_export', h.mainAgent)!
     const okJson = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], isError: false })
     const errResult = { content: [{ type: 'text' as const, text: 'denied' }], isError: true }
     const badJson = { content: [{ type: 'text' as const, text: '{broken' }], isError: false }

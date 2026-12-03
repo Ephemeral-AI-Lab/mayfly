@@ -111,7 +111,8 @@ function mapConnectionStatus(status: McpManagedServerStatus): McpServerConnectio
         error: status.lastError,
       }
     case 'waiting-credentials':
-      return { phase: 'waiting-credentials', error: status.lastError }
+    case 'waiting-authorization':
+      return { phase: status.state, error: status.lastError }
     case 'failed':
       if (status.reason === 'cleanup') {
         return {

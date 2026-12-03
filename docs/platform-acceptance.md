@@ -1,6 +1,6 @@
 # Platform acceptance
 
-The `native platform regressions` CI job builds a clean checkout on Node 24 across Linux, Windows and macOS, runs the current CLI suites and native command/clipboard regressions, and drives a real background Host plus independent PTY/ConPTY. Release registry installs use the same supported Node 24 matrix (minimum runtime: 24.9.0).
+The `native platform regressions` CI job builds a clean checkout on Node 24 across Linux, Windows and macOS, runs the current CLI suites and native command/clipboard regressions, and drives a real background Host plus independent PTY/ConPTY. Release registry installs use the same supported Node 24 matrix (minimum Node 24 runtime: 24.22.3).
 
 Linux runners prepare a systemd user manager and its D-Bus environment; macOS runners require their GUI launchd domain. Windows uses the Mayfly hidden detached supervisor, with Git Bash directories removed from the test subprocess PATH. JavaScript entries execute through the selected Node binary. Build scripts execute pnpm JavaScript through Node, preserving paths with spaces and Chinese characters.
 

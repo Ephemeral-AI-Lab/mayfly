@@ -35,6 +35,7 @@ export type McpConnectionPhase =
   | 'connecting'
   | 'reconnecting'
   | 'waiting-credentials'
+  | 'waiting-authorization'
   | 'failed'
   | 'disabled'
   | 'closed'
@@ -176,6 +177,7 @@ export type ServerTab = typeof SERVER_TABS[number]
 const PHASE_ORDER: readonly McpConnectionPhase[] = [
   'failed',
   'waiting-credentials',
+  'waiting-authorization',
   'reconnecting',
   'connecting',
   'connected',
@@ -189,6 +191,7 @@ const PHASE_TONE: Readonly<Record<McpConnectionPhase, MayflyTone>> = {
   connecting: 'warning',
   reconnecting: 'warning',
   'waiting-credentials': 'danger',
+  'waiting-authorization': 'warning',
   failed: 'danger',
   disabled: 'muted',
   closed: 'muted',
@@ -224,6 +227,7 @@ const MCP_ZH: Readonly<Record<string, string>> = {
   'connecting': '连接中',
   'reconnecting': '重连中',
   'waiting-credentials': '等待凭据',
+  'waiting-authorization': '等待授权',
   'failed': '失败',
   'disabled': '已禁用',
   'closed': '已关闭',

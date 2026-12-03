@@ -3,7 +3,7 @@ import { Context, type Plugin } from '@deepseek-ai/cordis'
 // Empty type import carries the `settings/document-updated` Events merge.
 import type {} from '@deepseek-ai/dsh-settings'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
-import { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import { MessageId } from '@deepseek-ai/dsh-llm'
 import * as MayflyUiProvider from '@ephemeral-ai/mayfly-ui/provider'
 import * as Core from '../core/index.ts'
 import { resolveMouseMode } from '../core/mouse.ts'

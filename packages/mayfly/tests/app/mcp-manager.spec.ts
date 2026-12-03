@@ -594,6 +594,12 @@ describe('/mcp catalog merge, actions, and sessionless support', () => {
     expect(staleRow.unavailableActions?.restart).toBe('Server is awaiting cleanup; restart Host')
     expect(staleRow.unavailableActions?.probe).toBe('Server is awaiting cleanup; restart Host')
 
+    f.watches[0]!.push([
+      { name: 'alpha', configured: true, status: { state: 'waiting-authorization', reason: 'missing', lastError: 'Sign in to continue' } },
+    ])
+    await tick()
+    expect(JSON.stringify(panel.options.view())).toContain('waiting-authorization')
+
     // Sessionless Resources tab displays prompt cleanly instead of reading resources.
     await f.act({ kind: 'selection-accept', controlId: 'servers', selectedIds: ['alpha'], pagePath: [] })
     panel.options.observe!({ kind: 'tab-change', controlId: 'server-pages', tabId: 'resources', pagePath: [] })

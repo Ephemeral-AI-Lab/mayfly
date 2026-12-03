@@ -1,6 +1,6 @@
 /** Submission admission, draft recovery, and exact-selection cancellation decisions. @module @ephemeral-ai/mayfly/tests/app/editor-submission */
 import { describe, expect, it, vi } from 'vitest'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { EditorSubmit } from '../../src/app/editor/submit.ts'
 import { accepted, denied, deferred, flush, submissionFixture, translate, wire } from './editor-feature-fixture.ts'
 

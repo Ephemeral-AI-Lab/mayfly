@@ -1,7 +1,7 @@
 /** Displayed native bindings drive the real editor without falling back to the primary Session. @module */
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { MayflyComponentsService, type MayflyComponentsDeps } from '../../src/core/components.ts'
 import type { MayflyKeymap, MayflyScreen, MayflySemanticColors } from '../../src/core/types.ts'
 import { MayflyLocaleService } from '../../src/frontend/locale.ts'

@@ -3,7 +3,7 @@
  * @module @ephemeral-ai/mayfly/app/editor/submit
  */
 
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { PromptContentPart, QueueAction } from '@deepseek-ai/dsh-api-remotes/client'
 import type { MayflyEditor, MayflyScreen, MayflySubmittedDraft } from '../../core/types.ts'
 import type { MayflyTranslate } from '@ephemeral-ai/mayfly-ui'

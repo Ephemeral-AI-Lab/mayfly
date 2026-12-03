@@ -4,7 +4,7 @@
  */
 
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { QueueAction, SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/client'
 import { panel as uiPanel, ui } from '@ephemeral-ai/mayfly-ui'

@@ -13,7 +13,7 @@ import {
   SessionStore,
   type SessionEvent,
 } from '@deepseek-ai/dsh-session'
-import { CommandId } from '@deepseek-ai/dsh-commands/brand'
+import { CommandId } from '@deepseek-ai/dsh-commands'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import * as conversationPlugin from '../../lib/index.js'
 import {

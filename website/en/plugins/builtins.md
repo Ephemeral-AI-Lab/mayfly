@@ -1,7 +1,7 @@
 # Built-in plugins
 
 The current product composes separate Host and TUI processes on Harness
-`0.2.2-rc.1`.
+`0.2.3-alpha.3`.
 
 | Owner | Composition |
 | --- | --- |

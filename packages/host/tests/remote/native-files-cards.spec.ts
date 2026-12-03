@@ -14,7 +14,7 @@ describe('actual native filesystem presenter transport', () => {
     const projection = { entries: state.entries, streaming: state.active, settledSteps: state.finalizedSteps, turns: state.turns }
     expect(projection).toEqual(transport.projection)
     const definitions = nativeFilePresenters()
-    expect([...definitions.keys()]).toEqual(['read', 'write', 'edit'])
+    expect([...definitions.keys()]).toEqual(['read', 'write', 'edit', 'apply_patch'])
     const lookup = vi.fn((name: string, selected: Agent) => { expect(selected).toBe(agent); return definitions.get(name) })
     const agent = { ctx: { tools: { get: lookup } } } as unknown as Agent
     const presentations = Object.fromEntries(projection.entries.filter(entry => entry.kind === 'tool').map(entry => [entry.callId, presentTool(agent, {

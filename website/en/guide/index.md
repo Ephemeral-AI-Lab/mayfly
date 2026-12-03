@@ -1,7 +1,7 @@
 # Quickstart
 
 ::: info Current development line and reference
-The split implementation targets Harness `0.2.2-rc.1` and runs a native Host
+The split implementation targets Harness `0.2.3-alpha.3` and runs a native Host
 plus an independent TUI. Published Mayfly `v0.1.4-rc.2` is the immutable
 UI, key, and workflow reference; it does not mean the split artifacts below
 have been published. Install development artifacts from this workspace or a
@@ -20,7 +20,7 @@ pnpm run build
 node packages/cli/lib/bin.js --profile mayfly-dev
 ```
 
-After a matching release is published, install with `npm install -g @ephemeral-ai/mayfly-cli@0.1.6-rc.1` and run `mayfly`.
+After a matching release is published, install with `npm install -g @ephemeral-ai/mayfly-cli@0.1.7-rc.1` and run `mayfly`.
 
 ```sh
 mayfly server              # same as start; runs in the background
@@ -44,9 +44,9 @@ The native development workflow below remains useful for debugging the two proce
 
 | Dependency | Version |
 | --- | --- |
-| Node | `>=24.9.0` |
+| Node | `^24.22.3 \|\| >=26.13.1` |
 | pnpm | Repository-pinned `11.7.0` |
-| dsh CLI | Independently installed official `0.2.2-rc.1` executable |
+| dsh CLI | Independently installed official `0.2.3-alpha.3` executable |
 
 ## Install a dedicated Host profile
 

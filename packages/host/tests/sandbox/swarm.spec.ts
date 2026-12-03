@@ -19,7 +19,8 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentActivation, SubagentActivationSpec, SubagentResult } from '@deepseek-ai/dsh-subagent'
-import { ToolContextUnavailableError, type ToolDefinition, type ToolGuard, type ToolRegistrationOptions, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { ToolContextUnavailableError, type ToolGuard, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   LOCAL_SWARM_PROMPT_CONTEXT_NAME,
@@ -829,15 +830,12 @@ describe('registerSandboxSwarmTools', () => {
     const h = createSwarmHarness()
     h.coordinator.configureSession('root-1', { enabled: true })
 
-    const registered = new Map<string, { def: ToolDefinition, opts?: ToolRegistrationOptions }>()
+    const registered = new NativeToolRegistry()
     const guards: ToolGuard[] = []
     const toolCtx = new Context()
     toolCtx.provide('tools')
     toolCtx.set('tools', {
-      register(def: ToolDefinition, opts?: ToolRegistrationOptions) {
-        registered.set(def.name, { def, ...(opts === undefined ? {} : { opts }) })
-        return () => { registered.delete(def.name) }
-      },
+      include: registered.include.bind(registered),
       guard(fn: ToolGuard) {
         guards.push(fn)
         return () => {
@@ -848,25 +846,17 @@ describe('registerSandboxSwarmTools', () => {
     } as never)
 
     const dispose = registerSandboxSwarmTools(toolCtx, h.coordinator)
-    expect([...registered.keys()]).toEqual([...SANDBOX_SWARM_TOOL_NAMES])
+    expect(registered.getAll(h.rootAgent).map(tool => tool.name)).toEqual([...SANDBOX_SWARM_TOOL_NAMES])
     expect(guards).toHaveLength(1)
 
     const outsider = makeFakeAgent('outsider-1')
     for (const name of SANDBOX_SWARM_TOOL_NAMES) {
-      const entry = registered.get(name)!
-      expect(entry.opts?.when?.({
-        agent: h.rootAgent,
-        modelSelection: { provider: 'deepseek', model: 'deepseek-flash' },
-        signal: new AbortController().signal,
-      })).toBe(true)
-      expect(entry.opts?.when?.({
-        agent: outsider,
-        modelSelection: { provider: 'deepseek', model: 'deepseek-flash' },
-        signal: new AbortController().signal,
-      })).toBe(false)
+      const entry = registered.get(name, h.rootAgent)!
+      expect(registered.get(name, outsider)).toBeUndefined()
+      expect(registered.get(name)).toBeUndefined()
 
       // Missing exec.agent throws ToolContextUnavailableError
-      await expect(entry.def.execute(
+      await expect(entry.execute(
         name === 'swarm'
           ? { action: 'status' }
           : name === 'post_message'
@@ -892,34 +882,34 @@ describe('registerSandboxSwarmTools', () => {
     expect(guards[0]!({ ...makeRunCtx(h.rootAgent), name: 'swarm' })).toBeUndefined()
 
     // Execute all 4 tools end-to-end through their registered definitions + renderers
-    const statusVal = await registered.get('swarm')!.def.execute({ action: 'status' }, makeRunCtx(h.rootAgent))
-    expect(registered.get('swarm')!.def.output.render({ action: 'status' }, statusVal as never)[0]).toMatchObject({
+    const statusVal = await registered.get('swarm', h.rootAgent)!.execute({ action: 'status' }, makeRunCtx(h.rootAgent))
+    expect(registered.get('swarm', h.rootAgent)!.output.render({ action: 'status' }, statusVal as never)[0]).toMatchObject({
       type: 'text',
       text: expect.stringContaining('"action":"status"'),
     })
 
-    const postVal = await registered.get('post_message')!.def.execute({ text: '@all Kickoff!' }, makeRunCtx(h.rootAgent))
-    expect(registered.get('post_message')!.def.isConcurrencySafe?.({ text: 'ok' })).toBe(true)
-    expect(registered.get('post_message')!.def.output.render({ text: '@all Kickoff!' }, postVal as never)[0]).toMatchObject({
+    const postVal = await registered.get('post_message', h.rootAgent)!.execute({ text: '@all Kickoff!' }, makeRunCtx(h.rootAgent))
+    expect(registered.get('post_message', h.rootAgent)!.isConcurrencySafe?.({ text: 'ok' })).toBe(true)
+    expect(registered.get('post_message', h.rootAgent)!.output.render({ text: '@all Kickoff!' }, postVal as never)[0]).toMatchObject({
       type: 'text',
       text: expect.stringContaining('"seq":1'),
     })
 
-    const readVal = await registered.get('read_board')!.def.execute({ since: 0 }, makeRunCtx(h.rootAgent))
-    expect(registered.get('read_board')!.def.isConcurrencySafe?.({})).toBe(true)
-    expect(registered.get('read_board')!.def.output.render({ since: 0 }, readVal as never)[0]).toMatchObject({
+    const readVal = await registered.get('read_board', h.rootAgent)!.execute({ since: 0 }, makeRunCtx(h.rootAgent))
+    expect(registered.get('read_board', h.rootAgent)!.isConcurrencySafe?.({})).toBe(true)
+    expect(registered.get('read_board', h.rootAgent)!.output.render({ since: 0 }, readVal as never)[0]).toMatchObject({
       type: 'text',
       text: expect.stringContaining('Kickoff!'),
     })
 
-    const waitVal = await registered.get('swarm_wait')!.def.execute({ since: 1 }, makeRunCtx(h.rootAgent))
-    expect(registered.get('swarm_wait')!.def.output.render({ since: 1 }, waitVal as never)[0]).toMatchObject({
+    const waitVal = await registered.get('swarm_wait', h.rootAgent)!.execute({ since: 1 }, makeRunCtx(h.rootAgent))
+    expect(registered.get('swarm_wait', h.rootAgent)!.output.render({ since: 1 }, waitVal as never)[0]).toMatchObject({
       type: 'text',
       text: expect.stringContaining('"woke":"quiescent"'),
     })
 
     dispose()
-    expect(registered.size).toBe(0)
+    expect(registered.getAll(h.rootAgent)).toEqual([])
     expect(guards).toHaveLength(0)
     dispose() // idempotent
   })

@@ -9,7 +9,8 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { ToolDefinition, ToolRegistrationOptions, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, vi } from 'vitest'
 import type { SandboxAgentBinding, SandboxPromptState } from '../../src/sandbox/contracts.ts'
@@ -61,14 +62,11 @@ function makeRunContext(agent?: Agent): ToolRunContext {
 
 describe('registerSandboxBranchTools', () => {
   it('registers all 6 branch_* tools with Main Agent vs Subagent visibility and permission enforcement', async () => {
-    const registered = new Map<string, { def: ToolDefinition, opts?: ToolRegistrationOptions }>()
+    const registered = new NativeToolRegistry()
     const ctx = new Context()
     ctx.provide('tools')
     ctx.set('tools', {
-      register(def: ToolDefinition, opts?: ToolRegistrationOptions) {
-        registered.set(def.name, { def, ...(opts === undefined ? {} : { opts }) })
-        return () => { registered.delete(def.name) }
-      },
+      include: registered.include.bind(registered),
     } as never)
 
     const mainAgent = fakeAgent('sess-main')
@@ -135,21 +133,15 @@ describe('registerSandboxBranchTools', () => {
     }
 
     const dispose = registerSandboxBranchTools(ctx, controller)
-    expect([...registered.keys()]).toEqual([...SANDBOX_BRANCH_TOOL_NAMES])
-
-    // Activation condition checks (`when`)
-    const modelSelection = { provider: 'test', model: 'm' }
-    const signal = new AbortController().signal
-    const visibleFor = (agent: Agent): string[] => [...registered.entries()]
-      .filter(([, entry]) => entry.opts?.when?.({ agent, modelSelection, signal }) === true)
-      .map(([name]) => name)
+    expect(registered.getAll()).toEqual([])
+    const visibleFor = (agent: Agent): string[] => registered.getAll(agent).map(tool => tool.name)
 
     expect(visibleFor(unboundAgent)).toEqual([])
     expect(visibleFor(subAgent)).toEqual(['branch_list', 'branch_diff', 'branch_rewind'])
     expect(visibleFor(mainAgent)).toEqual([...SANDBOX_BRANCH_TOOL_NAMES])
 
     // Main Agent executes all 6 tools and renders single-line compact JSON
-    const listTool = registered.get('branch_list')!.def
+    const listTool = registered.get('branch_list', mainAgent)!
     expect(listTool.isConcurrencySafe?.({})).toBe(true)
     const listOut = await listTool.execute({ includeCommits: true }, makeRunContext(mainAgent))
     expect(listOut).toMatchObject({ currentBranch: 'main', mainHead: 'c1' })
@@ -181,7 +173,7 @@ describe('registerSandboxBranchTools', () => {
       ],
     })
 
-    const diffTool = registered.get('branch_diff')!.def
+    const diffTool = registered.get('branch_diff', mainAgent)!
     expect(diffTool.isConcurrencySafe?.({ from: 'main', to: 'subagent/worker-1' })).toBe(true)
     const diffOut = await diffTool.execute({ from: 'main', to: 'subagent/worker-1', path: 'src/a.ts' }, makeRunContext(subAgent))
     expect(diffOut).toEqual({
@@ -287,7 +279,7 @@ describe('registerSandboxBranchTools', () => {
     expect(String(boundedDiff.patch)).toContain('[diff truncated; pass "path" filter to inspect specific files]')
     expect(String(boundedDiff.hint)).toContain('Pass "path"')
 
-    const checkoutTool = registered.get('branch_checkout')!.def
+    const checkoutTool = registered.get('branch_checkout', mainAgent)!
     const checkoutOut = await checkoutTool.execute({ branch: 'feat-x', create: true }, makeRunContext(mainAgent))
     expect(checkoutOut).toEqual({ branch: 'feat-x', previousBranch: 'main', workspaceKey: 'main:ws-root', created: true })
     vi.mocked(controller.branchCheckout).mockResolvedValueOnce({
@@ -308,7 +300,7 @@ describe('registerSandboxBranchTools', () => {
     })
     expect(renderedText(checkoutTool.output.render({}, checkoutOut as never)[0])).not.toContain('\n')
 
-    const mergeTool = registered.get('branch_merge')!.def
+    const mergeTool = registered.get('branch_merge', mainAgent)!
     const mergeOk = await mergeTool.execute({ source: 'subagent/worker-1', target: 'main' }, makeRunContext(mainAgent))
     expect(mergeOk).toMatchObject({ status: 'merged', commitId: 'm1', head: 'm1', branch: 'merged-1' })
     vi.mocked(controller.branchMerge).mockResolvedValueOnce({
@@ -412,7 +404,7 @@ describe('registerSandboxBranchTools', () => {
     const emptyPatchConflict = await mergeTool.execute({ source: 'subagent-c', target: 'work' }, makeRunContext(mainAgent)) as Record<string, unknown>
     expect(emptyPatchConflict['patch']).toBeUndefined()
 
-    const rewindTool = registered.get('branch_rewind')!.def
+    const rewindTool = registered.get('branch_rewind', mainAgent)!
     expect(await rewindTool.execute({ branch: ' work ', toCommit: 'c0' }, makeRunContext(mainAgent))).toEqual({
       branch: 'work',
       commitId: 'c0',
@@ -430,7 +422,7 @@ describe('registerSandboxBranchTools', () => {
     expect(subRewind).toEqual({ branch: 'subagent/worker-1', commitId: 'c1', head: 'c1' })
     expect(renderedText(rewindTool.output.render({}, subRewind as never)[0])).not.toContain('\n')
 
-    const publishTool = registered.get('branch_publish')!.def
+    const publishTool = registered.get('branch_publish', mainAgent)!
     expect(checkoutTool.description).toContain('host-base')
     expect(mergeTool.description).toContain('host-base')
     expect(rewindTool.description).toContain('host-base')
@@ -501,9 +493,9 @@ describe('registerSandboxBranchTools', () => {
 
     // Dispose unregisters all 6 tools idempotently
     dispose()
-    expect(registered.size).toBe(0)
+    expect(registered.getAll(mainAgent)).toEqual([])
     dispose()
-    expect(registered.size).toBe(0)
+    expect(registered.getAll(mainAgent)).toEqual([])
   })
 
   it('registers role-aware CoW systemPrompt section and dynamic context with KV-cache-stable prefixes and clean disposal', () => {
@@ -920,17 +912,13 @@ describe('SubagentBranchCoordinator', () => {
 
 describe('LayerFS branch tool presenters', () => {
   function registerPresenters(): Map<string, ToolDefinition> {
-    const registered = new Map<string, ToolDefinition>()
+    const agent = fakeAgent('presenters')
+    const registry = new NativeToolRegistry()
     const ctx = new Context()
     ctx.provide('tools')
-    ctx.set('tools', {
-      register(def: ToolDefinition) {
-        registered.set(def.name, def)
-        return () => { registered.delete(def.name) }
-      },
-    } as never)
+    ctx.set('tools', { include: registry.include.bind(registry) } as never)
     const noopController: SandboxBranchController = {
-      resolveAgentBinding: () => undefined,
+      resolveAgentBinding: () => makeBinding(agent, true, 'work'),
       branchList: vi.fn(async () => ({ branches: [] })),
       branchDiff: vi.fn(async (_b, from, to) => ({ from, to, files: [], patch: '' })),
       branchCheckout: vi.fn(async (_b, branch, create) => ({ branch, previousBranch: 'work', workspaceKey: 'ws', created: create })),
@@ -939,7 +927,7 @@ describe('LayerFS branch tool presenters', () => {
       branchPublish: vi.fn(async () => ({ status: 'published' as const, layer: 'l1', commitId: 'c1' })),
     }
     registerSandboxBranchTools(ctx, noopController)
-    return registered
+    return new Map(registry.getAll(agent).map(tool => [tool.name, tool]))
   }
 
   const okJson = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], isError: false })

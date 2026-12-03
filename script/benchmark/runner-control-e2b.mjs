@@ -35,6 +35,8 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { satisfies } from 'semver'
+import { NODE_RANGE } from '../package-contract.mjs'
 import {
   CACHE_DIR,
   DEFAULT_PROFILE,
@@ -69,8 +71,6 @@ const REMOTE_DSH_HOME = '/opt/mayfly-dsh'
 const REMOTE_BENCH_ROOT = '/workspace/bench'
 const DEFAULT_TASK_TIMEOUT_MS = 300_000
 const DEFAULT_VERIFY_TIMEOUT_MS = 900_000
-const MIN_NODE_MAJOR = 24
-const MIN_NODE_MINOR = 9
 const MAX_DIFF_CHARS = 32_000
 const MAX_LOG_CHARS = 16_000
 
@@ -228,15 +228,9 @@ export function parseHeadlessJsonlOutput(stdout, secrets = []) {
   }
 }
 
-/**
- * Parse a Node version string like `v24.21.0` and check whether it meets `>= 24.9.0`.
- */
+/** Check the sandbox Node against the packaged runtime's engine range. */
 export function isNodeVersionSupported(versionText) {
-  const match = /v?(\d+)\.(\d+)\.(\d+)/u.exec(String(versionText ?? ''))
-  if (!match) return false
-  const major = Number(match[1])
-  const minor = Number(match[2])
-  return major > MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR)
+  return satisfies(versionText, NODE_RANGE)
 }
 
 /**

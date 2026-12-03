@@ -72,7 +72,8 @@ process; it must never import the terminal UI, pi-tui, or a renderer.
   KV cache rebases), worker subagent tool stripping, and
   `'system-prompt/assemble'` section filtering/rewriting so visible system
   prompts always match visible tools.
-- `src/startup.ts` prints the authenticated URL once after Loader settlement.
+- `src/startup.ts` selects the authenticated `dsh web` URL from the native
+  `webserver/entry-url` event once after Loader settlement.
   For a managed child it sends readiness only over parent IPC and consumes a native exit request on the same channel; unload retires both listeners. An unmanaged development Host retains its explicit readiness line. Tokens never enter argv or ordinary diagnostics.
 - `presets/mayfly-cordis.patch.yml` registers the native creative preset after
   the Host patch. Its child rows match the pinned upstream Cordis preset except

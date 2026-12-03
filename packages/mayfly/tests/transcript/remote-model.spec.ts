@@ -7,8 +7,8 @@ import type {
   SessionEventSource,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
-import { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm/brand'
-import type { LlmAttemptId } from '@deepseek-ai/dsh-llm/brand'
+import { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { LlmAttemptId } from '@deepseek-ai/dsh-llm'
 import type { ConversationProjection } from '@ephemeral-ai/mayfly-host/types'
 import { foldConversationProjection, initialConversationState } from '../../../host/src/conversation/projection.ts'
 import { HostKey } from '../../src/client/types.ts'
