@@ -77,8 +77,6 @@ jobs:
   check:
     name: check (${{ github.event_name == 'pull_request' && 'pr' || 'full' }} tier)
     runs-on: ubuntu-latest
-    env:
-      PNPM_CONFIG_STORE_DIR: ${{ runner.temp }}/pnpm-store
     concurrency:
       group: ci-${{ github.ref }}
       cancel-in-progress: true
@@ -87,6 +85,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - name: configure pnpm store
+        run: printf 'PNPM_CONFIG_STORE_DIR=%s/pnpm-store\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
@@ -129,13 +129,13 @@ jobs:
   packaging:
     name: packaging, examples, and CLI registry smoke
     runs-on: ubuntu-latest
-    env:
-      PNPM_CONFIG_STORE_DIR: ${{ runner.temp }}/pnpm-store
     concurrency:
       group: ci-pack-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v6
+      - name: configure pnpm store
+        run: printf 'PNPM_CONFIG_STORE_DIR=%s/pnpm-store\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
