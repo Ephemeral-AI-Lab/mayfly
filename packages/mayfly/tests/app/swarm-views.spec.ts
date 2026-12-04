@@ -196,7 +196,6 @@ describe('Swarm panel and workspace formatters', () => {
     const midJson = JSON.stringify(midReader)
     expect(midJson).toContain('Board #2')
     expect(midJson).toContain('@auth-impl → @coordinator @all')
-    expect(midJson).toContain('"id":"swarm-message-body"')
     expect(midJson).toContain('"kind":"markdown"')
     expect(midJson).toContain(`"id":"${SWARM_READER_PREV_ID}"`)
     expect(midJson).toContain(`"id":"${SWARM_READER_NEXT_ID}"`)
@@ -226,6 +225,24 @@ describe('Swarm panel and workspace formatters', () => {
       ],
     }), t)
     expect(JSON.stringify(cloudMulti)).toContain('2 branches')
+  })
+
+  it('scrolls a long board post to its last paragraph in a narrow reader', () => {
+    const text = Array.from({ length: 18 }, (_, i) => `Paragraph ${String(i + 1)}. This is a Swarm Board preview message.`).join('\n\n')
+    const node = swarmMessagePanel(swarmStatus({ messages: [message({ text })] }), 1, t)
+    const surface = createRealSurface(node, 50, {
+      components: probeComponents(),
+      overrides: { getViewport: () => ({ columns: 50, rows: 12 }) },
+    })
+    try {
+      const initial = surface.render().join('\n')
+      expect(initial).toContain('Paragraph 1.')
+      expect(initial).not.toContain('Paragraph 18.')
+      expect(surface.press('\u001b[6~').join('\n')).not.toContain('Paragraph 1.')
+      const last = surface.press('\u001b[F')
+      expect(last.join('\n')).toContain('Paragraph 18.')
+      expectLinesFit('swarmMessagePanel/last-paragraph', last, 50)
+    } finally { surface.dispose() }
   })
 
   it('builds unified Swarm agentsSummary and agentsPanel with hierarchy, current marker, tree figures, and fits every width', () => {

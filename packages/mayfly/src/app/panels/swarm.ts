@@ -216,7 +216,7 @@ export function swarmPanel(swarm: MayflySwarmStatus | undefined, t: MayflyTransl
 
 /**
  * Full-message scrollable reader overlay for one Swarm board post, supporting Markdown rendering,
- * vertical scrolling (`z` full-screen), `p`/`n` prev/next post navigation, `g` open author, and `c` copy.
+ * vertical scrolling and expansion, `p`/`n` prev/next post navigation, `g` open author, and `c` copy.
  */
 export function swarmMessagePanel(swarm: MayflySwarmStatus, seq: number, t: MayflyTranslate): MayflyUiNode {
   const ordered = [...swarm.messages].reverse()
@@ -244,7 +244,8 @@ export function swarmMessagePanel(swarm: MayflySwarmStatus, seq: number, t: Mayf
     subtitle: metaParts.join(' · '),
     escapeLabel: 'close',
     body: ui.stack.column([
-      ui.child(ui.scroll(bodyContent, { id: 'swarm-message-body', scrollbar: true }), { basis: 0, grow: 1, minSize: 1 }),
+      // A selected post is a static document. Keep its position as a rendered row within this reader.
+      ui.child(ui.scroll(bodyContent, { scrollbar: true }), { basis: 0, grow: 1, minSize: 1 }),
       ui.actions({
         id: 'swarm-reader-actions',
         items: [
