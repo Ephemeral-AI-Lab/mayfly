@@ -22,6 +22,20 @@ export interface ChangelogEntry {
 /** Mayfly releases, newest first. */
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    version: '0.1.7-rc.2',
+    summary: 'Read full Swarm Board messages, switch conversations with new shortcuts, and keep panels sized to their content.',
+    highlights: [
+      'Open a Swarm Board message with o to read and scroll through its full content.',
+      'Switch conversations with Shift+Left or Shift+Right, and close a side conversation with Ctrl+].',
+      'The footer fits on one row. Plan and YOLO appear beside the model, and the focused view appears on the notification row.',
+      'Tabs, wizards, and plugin panels fit their visible content and scroll when it exceeds the available height.',
+    ],
+    knownIssues: [
+      'Use Node 24.22.3 or later in the Node 24 line, or Node 26.13.1 or later.',
+      'Stop and back up a managed Host before upgrading its original profile with mayfly server upgrade.',
+    ],
+  },
+  {
     version: '0.1.7-rc.1',
     summary: 'Mayfly Standard brings Swarm to the default local preset, with a dedicated Swarm view, richer tool output, and Harness 0.2.3-alpha.3.',
     highlights: [

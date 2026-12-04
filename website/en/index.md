@@ -6,8 +6,8 @@ brandHero:
   eyebrow: A dsh-based multi-agent terminal
   name: mayfly
   tagline: ephemeral agents, enduring works
-  versionNote: v0.1.7-rc.1 · Preview
-  install: npm -g install @ephemeral-ai/mayfly-cli@0.1.7-rc.1
+  versionNote: v0.1.7-rc.2 · Preview
+  install: npm -g install @ephemeral-ai/mayfly-cli@0.1.7-rc.2
   copyLabel: copy
   copiedLabel: copied
   actions:
