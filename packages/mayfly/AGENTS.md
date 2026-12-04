@@ -231,7 +231,7 @@ runtime imports and composition payload.
   archive actions. Listing and detail reads never retain a Session. Child
   conversations use the operations composition's shared presented-view slot;
   readonly native access metadata and BTW history floors accompany bindings.
-  Only displayed and `Ctrl+P` counterpart views retain native bindings. Listed child
+  Only displayed and `Shift+←/→` counterpart views retain native bindings. Listed child
   and BTW descriptors reacquire through this same owner when displayed again.
   Retained subagent bindings derive live access from passive native
   `session.list` whole summaries: the official Client display catalog omits
@@ -654,10 +654,11 @@ epoch of the surface (`MayflyUiSurfaceRuntime.epoch`). The rules a painter lives
   child's `visible` must not adopt the unbounded viewport of a measuring render.
 - Stacks are `ColumnStack` and `RowStack`: pi-tui's rows, the row each child
   starts at, and a horizontal stack that remembers composited rows.
-- Pages switched in place keep one height, the tallest page's at the current
-  width and viewport: `holdHeight` (`core/ui-stacks.ts`) pads the page on show
-  for tab pages (`PageHold`), while the views lane pads to the current tallest
-  sibling view (capped at `VIEWS_MAX_ROWS`) without latching transient
+- Tab, rail, and wizard pages render at their own natural content height, and
+  layout-scroll panels measure their visible natural height (`measureLayoutNatural`
+  in `core/ui-stacks.ts`) up to the viewport cap instead of stretching short
+  content to fill the overlay. The bottom views lane still pads to the current
+  tallest sibling view (capped at `VIEWS_MAX_ROWS`) without latching transient
   expanded heights across collapse or exit. Components never pin page heights
   of their own to the same end.
 

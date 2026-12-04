@@ -1269,7 +1269,10 @@ function createMarketplace(context: RemoteOperationsContext, client: HostClient)
     let focusRev = 0
 
     const columns = (): number => ctx.get('mayflyScreen')?.columns ?? MARKET_BREAKPOINT
-    const detailRows = (): number => Math.max(6, (ctx.get('mayflyScreen')?.rows ?? 40) - 18)
+    const detailRows = (): number => {
+      const rows = ctx.get('mayflyScreen')?.rows ?? 40
+      return Math.max(6, Math.min(rows - 18, Math.floor(rows * 0.7) - 10))
+    }
 
     const subtitle = (): string => {
       const nativeCount = nativeEntryCount()

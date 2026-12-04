@@ -40,7 +40,7 @@ class RemoteGitController {
       return current.client.remote.mayflyHost.gitStatus({ sessionId: ref.sessionId }, signal)
     }, 5_000)
     this.offPoller = this.poller.subscribe(this.publish)
-    this.status = options.ctx.mayflyStatus.register({ id: 'mayfly.status.git', priority: 10 }, null)
+    this.status = options.ctx.mayflyStatus.register({ id: 'mayfly.status.git', priority: 21, band: 'right', overflow: 'hide' }, null)
     this.lifecycle.start()
   }
 

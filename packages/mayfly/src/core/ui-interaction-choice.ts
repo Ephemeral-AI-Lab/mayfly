@@ -42,7 +42,7 @@ interface UiChoiceTreeIndex {
 interface UiChoiceRow {
   readonly item: MayflyListNode['items'][number]
   readonly depth: number
-  /** The last visible child of its parent: drawn `╰`, the others `│`. */
+  /** The last visible child of its parent. */
   readonly last: boolean
   readonly expandable: boolean
   readonly open: boolean

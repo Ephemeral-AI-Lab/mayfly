@@ -69,7 +69,7 @@ export function tracePanelModel(sessionId: string, items: readonly TraceItem[], 
     title: `${t('Trace')} · ${sessionId}`,
     escapeLabel: state.escapeLabel ?? 'close',
     body: ui.stack.column([
-      browser({ list, detail, narrow: state.narrow ?? 'list' }),
+      ui.child(browser({ list, detail, narrow: state.narrow ?? 'list' }), { grow: 1, minSize: 1 }),
       ui.actions({ id: 'trace-actions', items: [{ id: 'copy-all', label: t('Copy all'), hintLabel: t('copy all'), key: 'a', hidden: true }] }),
     ]),
   })

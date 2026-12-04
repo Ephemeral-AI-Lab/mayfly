@@ -238,7 +238,8 @@ export class RemoteNotifications {
     if (this.mode !== 'prompt') {
       const keys = modeKeys(this.mode, this.row, this.t)
       const modeChip = this.mode === 'conversation' ? this.t('conversation')
-        : this.mode === 'search-select' ? this.t('search') : undefined
+        : this.mode === 'search-select' ? this.t('search')
+          : this.mode === 'view' ? this.t('view') : undefined
       return {
         ...base,
         ...keys === undefined ? {} : { keys },

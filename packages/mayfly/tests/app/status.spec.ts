@@ -80,40 +80,31 @@ describe('mountRemoteStatus', () => {
       expect(mounted.rows(160).join('\n')).toContain('ctx')
     } finally { await mounted.owner.dispose() }
   })
-  it('separates readonly environment telemetry from interactive views, anchors the view chip on the right, and collapses on short terminals', async () => {
-    const mounted = await mount({ presentation: facts(), values: { contextPressure: { pressureTokens: 512, contextWindow: 2048 } } })
+  it('places interactive views in the single-row left band and readonly environment telemetry on the right, underlining the entered view in place', async () => {
+    const mounted = await mount({ presentation: facts(), values: { contextPressure: { pressureTokens: 512, contextWindow: 2048 } } }, { home: () => '/home/host' })
     try {
       expect(mounted.rows(160)).toHaveLength(1)
       mounted.lane.entries = [{ id: 'views/agents', definition: { id: 'views/agents', priority: 11 }, node: { kind: 'text', content: '● agents 1/2' }, revision: 1 }]
       for (const listener of mounted.listeners) listener()
-      const twoRows = mounted.rows(120)
-      expect(twoRows).toHaveLength(2)
-      expect(twoRows[0]).toContain('deepseek/deepseek-chat')
-      expect(twoRows[0]).not.toContain('agents')
-      expect(twoRows[1]).toContain('● agents 1/2')
-      expect(twoRows[1]).not.toContain('view')
-      const colBefore = twoRows[1]!.indexOf('● agents 1/2')
+      const idle = mounted.rows(120)
+      expect(idle).toHaveLength(1)
+      expect(idle[0]).toContain('deepseek/deepseek-chat')
+      expect(idle[0]).toContain('● agents 1/2')
+      expect(idle[0]!.indexOf('● agents 1/2')).toBeGreaterThan(idle[0]!.indexOf('deepseek/deepseek-chat'))
+      expect(idle[0]!.indexOf('~/work/mayfly')).toBeGreaterThan(idle[0]!.indexOf('● agents 1/2'))
+      expect(idle[0]!.indexOf('ctx')).toBeGreaterThan(idle[0]!.indexOf('~/work/mayfly'))
+      const colBefore = idle[0]!.indexOf('● agents 1/2')
 
       mounted.lane.entered = true
       mounted.lane.active = 'agents'
       for (const listener of mounted.listeners) listener()
       const entered = mounted.rows(120)
-      expect(entered).toHaveLength(3)
-      expect(entered[1]!.indexOf('● agents 1/2')).toBe(colBefore)
-      expect(entered[1]!.trimEnd().endsWith('view')).toBe(true)
-      expect(entered[2]).toContain('━')
+      expect(entered).toHaveLength(2)
+      expect(entered[0]!.indexOf('● agents 1/2')).toBe(colBefore)
+      expect(entered[1]).toContain('━')
       for (const width of [1, 8, 20, 40, 80, 160]) {
         expect(mounted.rows(width).every(row => components.visibleWidth(row) <= width)).toBe(true)
       }
-
-      // Short terminal collapses unentered views into a single row and restores Row 2 when entered.
-      mounted.lane.entered = false
-      mounted.screenState.rows = 16
-      for (const listener of mounted.listeners) listener()
-      const compact = mounted.rows(120)
-      expect(compact).toHaveLength(1)
-      expect(compact[0]).toContain('● agents 1/2')
-      expect(compact[0]).toContain('deepseek/deepseek-chat')
 
       await mounted.handle.dispose()
       expect(mounted.status.list()).toEqual([])
@@ -175,11 +166,10 @@ describe('mountRemoteStatus', () => {
     mounted.lane.entered = true
     mounted.lane.active = 'jobs'
     for (const listener of mounted.listeners) listener()
-    expect(mounted.rows(160)).toHaveLength(3)
+    expect(mounted.rows(160)).toHaveLength(2)
     expect(mounted.rows(160)[0]).toContain('feature')
-    expect(mounted.rows(160)[1]).toContain('jobs 2')
-    expect(mounted.rows(160)[1]).toContain('view')
-    expect(mounted.rows(160)[2]).toContain('━')
+    expect(mounted.rows(160)[0]).toContain('jobs 2')
+    expect(mounted.rows(160)[1]).toContain('━')
     for (const width of [1, 2, 3, 8, 12, 20, 40, 60, 80, 160]) {
       for (const row of mounted.rows(width)) expect(components.visibleWidth(row), `${width}: ${row}`).toBeLessThanOrEqual(width)
     }
@@ -196,7 +186,8 @@ describe('mountRemoteStatus', () => {
 
   it('shows startup paths, omits absent context, and releases registrations on Fiber unload', async () => {
     const mounted = await mount({ presentation: facts({ ref: undefined, model: undefined, provider: undefined, cwd: '' }), values: {} }, { directory: () => '/remote/start', home: () => '/remote' })
-    expect(mounted.rows(80)).toEqual([' ~/start'])
+    expect(mounted.rows(80)).toHaveLength(1)
+    expect(mounted.rows(80)[0]!.trim()).toBe('~/start')
     mounted.update({ presentation: facts({ model: undefined, provider: undefined, cwd: '' }), values: { contextPressure: { pressureTokens: 5500 } } })
     expect(mounted.rows(80)[0]).toContain('no model')
     expect(mounted.rows(80)[0]).toContain('ctx 5.4k')

@@ -26,11 +26,15 @@ import {
 import {
   formatSwarmWorkspace,
   isSwarmActiveInUi,
+  swarmMessagePanel,
   swarmPanel,
   swarmSummary,
+  SWARM_READER_NEXT_ID,
+  SWARM_READER_PREV_ID,
   SWARM_VIEW_COPY_ID,
   SWARM_VIEW_LIST_ID,
   SWARM_VIEW_OPEN_AUTHOR_ID,
+  SWARM_VIEW_READ_ID,
 } from '../../src/app/panels/swarm.ts'
 import { createRealSurface, probeComponents } from '../design/probe.ts'
 import { expectLinesFit, SCAN_WIDTHS } from '../core/width-scan.ts'
@@ -163,17 +167,47 @@ describe('Swarm panel and workspace formatters', () => {
     expect(serialized).toContain('2 worktrees')
     expect(serialized).toContain('Author session is unavailable')
     expect(serialized).toContain('"acceptVerb":"expand"')
-    expect(serialized).toContain('… +1 more line · c copy')
-    expect(serialized).toContain('… +4 more lines · c copy')
-    expect(serialized).not.toContain('a7')
+    expect(serialized).toContain('"kind":"markdown"')
+    expect(serialized).toContain('a10')
+    expect(serialized).toContain('l7')
+    expect(serialized).not.toContain('more line')
     fitAllWidths(populated, 'swarmPanel/populated')
 
-    // Trailing blank lines are trimmed without truncating messages of 6 lines or fewer.
+    // Trailing blank lines are trimmed and full content is preserved in a wrapped Markdown body.
     const sixLines = swarmPanel(swarmStatus({
       messages: [message({ seq: 1, author: 'coordinator', text: '1\n2\n3\n4\n5\n6\n\n', mentions: [] })],
     }), t)
-    expect(JSON.stringify(sixLines)).toContain('"body":"1\\n2\\n3\\n4\\n5\\n6"')
+    expect(JSON.stringify(sixLines)).toContain('"source":"1\\n2\\n3\\n4\\n5\\n6"')
     expect(JSON.stringify(sixLines)).not.toContain('more line')
+
+    // Full-message reader panel builds scrollable Markdown with prev/next/author/copy actions and fits every width.
+    const readerStatus = swarmStatus({
+      messages: [
+        message({ seq: 1, author: 'coordinator', text: 'First post', mentions: [], createdAt: 0 }),
+        message({ seq: 2, author: 'auth-impl', text: '# Plan\n\n- step 1\n- step 2\n\nLong line with code `foo()`', mentions: ['coordinator', 'all'] }),
+        message({ seq: 3, author: 'ghost', text: '   ', mentions: ['all'] }),
+      ],
+    })
+    const missingReader = swarmMessagePanel(readerStatus, 999, t)
+    expect(JSON.stringify(missingReader)).toContain('Board #999')
+    expect(JSON.stringify(missingReader)).toContain('Message is no longer available')
+    fitAllWidths(missingReader, 'swarmMessagePanel/missing')
+    const midReader = swarmMessagePanel(readerStatus, 2, t)
+    const midJson = JSON.stringify(midReader)
+    expect(midJson).toContain('Board #2')
+    expect(midJson).toContain('@auth-impl → @coordinator @all')
+    expect(midJson).toContain('"id":"swarm-message-body"')
+    expect(midJson).toContain('"kind":"markdown"')
+    expect(midJson).toContain(`"id":"${SWARM_READER_PREV_ID}"`)
+    expect(midJson).toContain(`"id":"${SWARM_READER_NEXT_ID}"`)
+    fitAllWidths(midReader, 'swarmMessagePanel/mid')
+    const emptyReader = swarmMessagePanel(readerStatus, 3, t)
+    expect(JSON.stringify(emptyReader)).toContain('(empty message)')
+    expect(JSON.stringify(emptyReader)).toContain('Author session is unavailable')
+    fitAllWidths(emptyReader, 'swarmMessagePanel/empty-boundary')
+    const firstReader = swarmMessagePanel(readerStatus, 1, t)
+    expect(JSON.stringify(firstReader)).toContain('Board #1')
+    fitAllWidths(firstReader, 'swarmMessagePanel/first')
 
     // Singular worktree & cloud plural branches
     const singleWt = swarmPanel(swarmStatus({
@@ -508,15 +542,62 @@ describe('mountSwarmView and unified mountAgentsView in Swarm mode', () => {
     // Author missing fails gracefully
     await expect(f.dispatch(selectEvent(SWARM_VIEW_OPEN_AUTHOR_ID, '4'))).resolves.toEqual({ kind: 'failed', message: 'Author session is unavailable' })
 
-    // Action c copies full original message text even when the inline body preview is capped
+    // Action c copies full original message text and inline body stays untruncated
     const longText = ['line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'line 6', 'line 7', 'line 8'].join('\n')
     swarm.emit(swarmStatus({ headSeq: 5, messages: [...swarmStatus().messages, message({ seq: 3, author: 'auth-impl', text: 'Latest' }), message({ seq: 4, author: 'ghost', text: 'Ghost post' }), message({ seq: 5, author: 'auth-impl', text: longText })] }))
-    expect(JSON.stringify(f.pane(SWARM_VIEW_ID)?.node)).toContain('… +2 more lines · c copy')
+    expect(JSON.stringify(f.pane(SWARM_VIEW_ID)?.node)).toContain('line 8')
     await expect(f.dispatch(selectEvent(SWARM_VIEW_COPY_ID, '5'))).resolves.toMatchObject({ kind: 'completed' })
     expect(copy).toHaveBeenCalledWith(`[#5 auth-impl]\n${longText}`)
     await expect(f.dispatch(selectEvent(SWARM_VIEW_COPY_ID, '2'))).resolves.toMatchObject({ kind: 'completed' })
     expect(copy).toHaveBeenCalledWith('[#2 auth-impl]\n@coordinator @all Done with JWT refresh\nAll tests pass')
     expect(f.options.notice.set).toHaveBeenCalledWith('Copied board message #2', 'success')
+
+    // Action o opens full-message reader overlay with p/n navigation, g open author, c copy, and lifecycle cleanup
+    const overlayOpen = vi.spyOn(f.ctx.mayflyOverlays, 'open')
+    await expect(f.dispatch(selectEvent(SWARM_VIEW_READ_ID, '5'))).resolves.toEqual({ kind: 'completed' })
+    const readerEntry = () => f.ctx.mayflyOverlays.list().find(entry => entry.id === 'mayfly.swarm.message')
+    const readerAction = () => overlayOpen.mock.calls.at(-1)![0].onEvent!.action!
+    expect(readerEntry()).toBeDefined()
+    expect(JSON.stringify(readerEntry()?.node)).toContain('Board #5')
+    // Re-opening o for another seq updates and focuses the existing reader overlay
+    await expect(f.dispatch(selectEvent(SWARM_VIEW_READ_ID, '2'))).resolves.toEqual({ kind: 'completed' })
+    expect(JSON.stringify(readerEntry()?.node)).toContain('Board #2')
+    // Stepping p/n inside the reader navigates messages (newest-first: 5 -> 4 -> 3 -> 2 -> 1)
+    const dispatchReader = async (actionId: string) => await readerAction()(
+      { kind: 'activate', controlId: 'swarm-reader-actions', actionId, pagePath: [] },
+      eventCtx(),
+    )
+    await expect(dispatchReader(SWARM_READER_PREV_ID)).resolves.toEqual({ kind: 'completed' })
+    expect(JSON.stringify(readerEntry()?.node)).toContain('Board #3')
+    await expect(dispatchReader(SWARM_READER_NEXT_ID)).resolves.toEqual({ kind: 'completed' })
+    expect(JSON.stringify(readerEntry()?.node)).toContain('Board #2')
+    await expect(dispatchReader(SWARM_VIEW_COPY_ID)).resolves.toMatchObject({ kind: 'completed' })
+    expect(copy).toHaveBeenCalledWith('[#2 auth-impl]\n@coordinator @all Done with JWT refresh\nAll tests pass')
+    await expect(dispatchReader('unknown-action')).resolves.toEqual({ kind: 'completed' })
+    await expect(readerAction()({ kind: 'selection-accept', controlId: 'x', selectedIds: [], pagePath: [] }, eventCtx())).resolves.toEqual({ kind: 'completed' })
+    await expect(readerAction()({ kind: 'activate', controlId: 'swarm-reader-actions', actionId: SWARM_VIEW_COPY_ID, pagePath: [] }, eventCtx(AbortSignal.abort()))).resolves.toMatchObject({ kind: 'cancelled' })
+    // Opening author from reader closes the reader overlay
+    open.mockClear()
+    await expect(dispatchReader(SWARM_VIEW_OPEN_AUTHOR_ID)).resolves.toEqual({ kind: 'completed' })
+    expect(open).toHaveBeenCalledWith('worker-1', expect.any(AbortSignal))
+    expect(readerEntry()).toBeUndefined()
+    // Re-open reader, verify unknown seq/missing selection no-op, and dismiss via dismiss event
+    await expect(f.dispatch(selectEvent(SWARM_VIEW_READ_ID, '999'))).resolves.toEqual({ kind: 'completed' })
+    expect(readerEntry()).toBeUndefined()
+    await expect(f.dispatch(selectEvent(SWARM_VIEW_READ_ID, '2'))).resolves.toEqual({ kind: 'completed' })
+    expect(readerEntry()).toBeDefined()
+    await expect(readerAction()({ kind: 'dismiss', pagePath: [] }, eventCtx())).resolves.toEqual({ kind: 'completed' })
+    expect(readerEntry()).toBeUndefined()
+    // Re-open reader so vanished message and root-session switch exercise live reader cleanup
+    await expect(f.dispatch(selectEvent(SWARM_VIEW_READ_ID, '2'))).resolves.toEqual({ kind: 'completed' })
+    expect(readerEntry()).toBeDefined()
+    swarm.emit(swarmStatus({ headSeq: 5, messages: [message({ seq: 5, author: 'auth-impl', text: longText })] }))
+    await expect(dispatchReader(SWARM_VIEW_COPY_ID)).resolves.toEqual({ kind: 'completed' })
+    // Root-session switch closes an open reader overlay cleanly
+    swarm.emit(swarmStatus({ rootSessionId: 'root-other', headSeq: 1, messages: [message({ seq: 1 })] }))
+    expect(readerEntry()).toBeUndefined()
+    // Restore original status for subsequent assertions
+    swarm.emit(swarmStatus({ headSeq: 5, messages: [...swarmStatus().messages, message({ seq: 3, author: 'auth-impl', text: 'Latest' }), message({ seq: 4, author: 'ghost', text: 'Ghost post' }), message({ seq: 5, author: 'auth-impl', text: longText })] }))
 
     // Open failure leaves views open; unknown seq / missing selection / disabled swarm return completed no-op
     open.mockResolvedValueOnce({ kind: 'failed' as const, message: 'unavailable' } as never)

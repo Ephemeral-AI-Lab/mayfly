@@ -243,7 +243,7 @@ export function PluginDetail(facts: PluginDetailFacts, height?: number, titled =
     ui.child(ui.text(facts.description, { tone: 'muted', overflow: 'wrap' })),
     ...facts.rows.length === 0 ? [] : [ui.child(ui.spacer()), ui.child(ui.fields(facts.rows))],
     ...markdown === undefined || markdown === '' ? [] : [ui.child(ui.spacer()), ui.child(ui.markdown(markdown))],
-  ]), { id: DETAIL_ID, ...height === undefined ? { scrollbar: true } : { height, scrollbar: false } })
+  ]), { id: DETAIL_ID, ...height === undefined ? { scrollbar: true } : { height, fit: true, scrollbar: false } })
 }
 
 /** The hidden keys of one tab: contextual to Discover, Installed, Updates, or read-only Loaded. */
@@ -510,7 +510,7 @@ export function PluginMarketplaceLiveInstall(facts: MarketplaceLiveInstallFacts)
       ...log === undefined || log === '' ? [] : [
         ui.child(ui.scroll(ui.code(log), {
           id: 'plugin-install-log',
-          ...facts.logHeight === undefined ? { scrollbar: true } : { height: facts.logHeight, scrollbar: false },
+          ...facts.logHeight === undefined ? { scrollbar: true } : { height: facts.logHeight, fit: true, scrollbar: false },
         }), { grow: 1, minSize: 3 }),
       ],
     ]),

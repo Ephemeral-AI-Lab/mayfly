@@ -9,7 +9,7 @@ import { matchesKeyId } from '../core/key-matching.ts'
 import type { MayflyComponents, MayflyEditor, MayflySemanticColors } from '../core/types.ts'
 import type { MayflyScreenService } from '../core/screen.ts'
 import { memoizedLocaleTranslator } from '../frontend/locale.ts'
-import { buildEditorRuleBadges, buildEditorRuleTitle, type EditorRuleIdentity, type EditorRuleModes } from '../components/conversation-status.ts'
+import { buildEditorRuleTitle, type EditorRuleIdentity } from '../components/conversation-status.ts'
 import { Editor } from '../components/editor.ts'
 import { EditorExtensionRuntime } from '../frontend/editor-extension-runtime.ts'
 import { mountInteractionLocale } from '../interaction/locale.ts'
@@ -23,8 +23,6 @@ declare module '@deepseek-ai/cordis' {
   interface Events {
     /** The empty prompt requests the existing key-help surface. */
     'mayfly/request-help'(): void
-    /** Execution modes (`plan` / `plan…` / `yolo`) shown on the editor top rule changed. */
-    'mayfly/editor-modes-changed'(modes: EditorRuleModes): void
   }
 }
 
@@ -56,7 +54,6 @@ export interface RemoteEditorPresentation extends RemoteNotificationPresentation
   readonly view?: PlaceholderView | undefined
   readonly title?: string | undefined
   readonly identity?: EditorRuleIdentity | undefined
-  readonly modes?: EditorRuleModes | undefined
   readonly slashHint?: string | undefined
 }
 
@@ -114,7 +111,6 @@ export function mountRemoteEditor(
     return false
   }
   let shellMode = false
-  let liveModes: EditorRuleModes = {}
   const repaint = (): void => { screen.requestRender() }
   const extensions = new EditorExtensionRuntime<RemoteEditorPrepared>({
     ctx, editor, components: () => components, colors: () => colors,
@@ -123,10 +119,8 @@ export function mountRemoteEditor(
       const facts = read()
       const rawTitle = (facts.title || (facts.view?.kind === 'primary' ? undefined : facts.view?.label))?.replace(/\s+/gu, ' ').trim() || undefined
       const title = buildEditorRuleTitle(facts.identity, rawTitle)
-      const badges = buildEditorRuleBadges(facts.modes ?? liveModes, t)
       return Editor({
         ...title === undefined ? {} : { title },
-        ...badges.length === 0 ? {} : { badges },
         shell: shellMode, parked,
         placeholder: placeholderLadder(placeholderState(facts.view, shellMode, facts.running === true), facts.quietHints === 'off', t),
       })
@@ -181,10 +175,6 @@ export function mountRemoteEditor(
   // All locale memo observers must see the revision before the frame reads them.
   const offLocale = ctx.mayflyLocale.subscribe(() => { queueMicrotask(refresh) })
   const offSettings = ctx.on('mayfly/settings-source-ready', refresh)
-  const offModes = ctx.on('mayfly/editor-modes-changed', next => {
-    liveModes = next
-    refresh()
-  })
   const handle: RemoteEditorHandle = {
     editor,
     extensions,
@@ -209,7 +199,6 @@ export function mountRemoteEditor(
       editor.setShellMode = originalShellMode
       offLocale()
       offSettings()
-      offModes()
       offScroll()
       extensions.dispose()
       notifications.dispose()

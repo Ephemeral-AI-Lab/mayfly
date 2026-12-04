@@ -24,7 +24,7 @@ interaction state.
 1. A capturing overlay (picker, form, approval, or other editor-slot surface)
    receives keys before the global keymap. Every conversation, including a
    readonly or stored child, renders in the transcript pane with the ordinary
-   editor below it, so global actions and `Ctrl+P`/`Ctrl+L` keep working.
+   editor below it, so global actions and `Shift+←/→` / `Ctrl+]` keep working.
 2. A focused pane receives keys after empty-prompt `↓` (or `screen.cycleSurface`)
    moves focus to it; Escape in a pane releases focus back to the editor (`leave`).
 3. In an editor shell (`presentation: 'editor'` decorations such as footer

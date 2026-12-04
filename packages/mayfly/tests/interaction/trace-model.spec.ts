@@ -23,7 +23,7 @@ function withCopyAll(model: unknown): unknown {
       kind: 'stack',
       direction: 'column',
       children: [
-        { node: surface.child },
+        { node: surface.child, grow: 1, minSize: 1 },
         {
           node: {
             kind: 'actions',

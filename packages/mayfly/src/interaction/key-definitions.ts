@@ -3,13 +3,13 @@ import type { MayflyKeyAction } from '../core/types.ts'
 import {
   ACTION_BACKSPACE, ACTION_CANCEL, ACTION_CLEAR_SEARCH, ACTION_CLOSE_AGENT_VIEW, ACTION_COPY, ACTION_CYCLE_MODE, ACTION_CYCLE_MODEL,
   ACTION_DELETE, ACTION_END, ACTION_EXPAND, ACTION_EXTERNAL_EDITOR, ACTION_FILTER, ACTION_FOCUS_STREAM, ACTION_HOME,
-  ACTION_INTERRUPT, ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_NEWLINE, ACTION_NEXT_CONTROL, ACTION_NEXT_TAB, ACTION_PAGE_DOWN,
-  ACTION_PAGE_UP, ACTION_PREV_TAB, ACTION_QUEUE, ACTION_REFRESH, ACTION_RESET_FIELD, ACTION_SAVE, ACTION_SCROLL_LINE_DOWN,
+  ACTION_INTERRUPT, ACTION_MOVE_DOWN, ACTION_MOVE_UP, ACTION_NEWLINE, ACTION_NEXT_AGENT_VIEW, ACTION_NEXT_CONTROL, ACTION_NEXT_TAB, ACTION_PAGE_DOWN,
+  ACTION_PAGE_UP, ACTION_PREV_AGENT_VIEW, ACTION_PREV_TAB, ACTION_QUEUE, ACTION_REFRESH, ACTION_RESET_FIELD, ACTION_SAVE, ACTION_SCROLL_LINE_DOWN,
   ACTION_SCROLL_LINE_UP, ACTION_SEARCH, ACTION_SEGMENT_LEFT, ACTION_SEGMENT_RIGHT, ACTION_SHIFT_TAB,
   ACTION_STREAM_BOTTOM, ACTION_STREAM_COPY_RAW, ACTION_STREAM_FEEDBACK, ACTION_STREAM_FIND_DOWN, ACTION_STREAM_FIND_UP, ACTION_STREAM_LEAVE,
   ACTION_STREAM_MATCH_AGAIN, ACTION_STREAM_MATCH_BACK, ACTION_STREAM_NEXT_TURN, ACTION_STREAM_PREV_TURN,
   ACTION_STREAM_QUEUED_CANCEL, ACTION_STREAM_QUEUED_EDIT, ACTION_STREAM_QUEUED_STEER, ACTION_STREAM_QUEUED_UNDO,
-  ACTION_STREAM_TOP, ACTION_SUBMIT, ACTION_TOGGLE, ACTION_TOGGLE_AGENT_VIEW, ACTION_TREE_COLLAPSE_ALL, ACTION_TREE_EXPAND_ALL,
+  ACTION_STREAM_TOP, ACTION_SUBMIT, ACTION_TOGGLE, ACTION_TREE_COLLAPSE_ALL, ACTION_TREE_EXPAND_ALL,
 } from '../core/key-actions.ts'
 
 /**
@@ -52,8 +52,9 @@ export const INTERACTION_KEY_ACTIONS: readonly MayflyKeyAction[] = [
   { id: ACTION_BACKSPACE, keys: 'backspace', scope: 'editor', description: 'Delete backward / exit bash mode on an empty prompt' },
   { id: ACTION_CYCLE_MODE, keys: 'shift+tab', scope: 'editor', description: 'Toggle plan mode' },
   { id: ACTION_CYCLE_MODEL, keys: 'ctrl+n', scope: 'editor', description: 'Cycle the session model within the current provider (contextual)' },
-  { id: ACTION_TOGGLE_AGENT_VIEW, keys: 'ctrl+p', scope: 'global', description: 'Return to the previous conversation' },
-  { id: ACTION_CLOSE_AGENT_VIEW, keys: 'ctrl+l', scope: 'global', description: 'Close the displayed side conversation' },
+  { id: ACTION_PREV_AGENT_VIEW, keys: 'shift+left', scope: 'global', description: 'Switch to the previous conversation' },
+  { id: ACTION_NEXT_AGENT_VIEW, keys: 'shift+right', scope: 'global', description: 'Switch to the next conversation' },
+  { id: ACTION_CLOSE_AGENT_VIEW, keys: 'ctrl+]', scope: 'global', description: 'Close the displayed side conversation' },
   { id: ACTION_FOCUS_STREAM, keys: 'ctrl+x', scope: 'editor', description: 'Enter or leave conversation browse mode' },
   { id: ACTION_STREAM_FIND_DOWN, keys: '/', scope: 'stream', description: 'Search forward in the conversation' },
   { id: ACTION_STREAM_FIND_UP, keys: '?', scope: 'stream', description: 'Search backward in the conversation' },

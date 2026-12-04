@@ -298,42 +298,70 @@ beforeEach(() => {
 })
 
 describe('mountPlanFeature', () => {
-  it('emits independent plan and yolo editor modes immediately for readonly custom permissions without opening a picker', async () => {
+  it('publishes independent plan and yolo status badges immediately for readonly custom permissions without opening a picker', async () => {
     const f = fixture({ plan: { active: true, pending: false }, access: 'readonly' })
     f.permissionDetails.mockResolvedValue({ ok: true, value: { yolo: true, specs: {} } })
     const dispose = mountPlanFeature(f.context)
     await flush()
     expect(f.permissionDetails).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1' }, expect.any(AbortSignal))
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { plan: 'plan', yolo: true })
+    expect(f.status.set).toHaveBeenLastCalledWith({
+      kind: 'stack',
+      direction: 'row',
+      gap: 1,
+      children: [
+        { node: { kind: 'text', content: 'plan', tone: 'accent' } },
+        { node: { kind: 'text', content: 'yolo', tone: 'warning' } },
+      ],
+    })
     f.emitPlan({ active: false, pending: false })
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { yolo: true })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'yolo', tone: 'warning' })
     f.permissionDetails.mockResolvedValue({ ok: true, value: { yolo: false, specs: {} } })
     f.emitPermissions()
     await flush()
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', {})
+    expect(f.status.set).toHaveBeenLastCalledWith(null)
     expect(f.executeNative).not.toHaveBeenCalled()
     dispose()
+    expect(f.status.dispose).toHaveBeenCalledOnce()
     expect(f.permissionsListeners.size + f.stateListeners.size + f.localeListeners.size).toBe(0)
     expect([...f.events.values()].every(listeners => listeners.size === 0)).toBe(true)
   })
 
-  it('reads sessionless native defaults and refreshes editor modes for catalog and default settings updates', async () => {
+  it('reads sessionless native defaults and refreshes mode status for catalog, default settings, and locale updates', async () => {
     const f = fixture({ session: false })
     f.permissionDetails.mockResolvedValue({ ok: true, value: { yolo: true, specs: {} } })
     const dispose = mountPlanFeature(f.context)
     await flush()
     expect(f.permissionDetails).toHaveBeenLastCalledWith({}, expect.any(AbortSignal))
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { yolo: true })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'yolo', tone: 'warning' })
     await f.command('plan').execute('')
     await flush()
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { plan: 'plan…', yolo: true })
+    expect(f.status.set).toHaveBeenLastCalledWith({
+      kind: 'stack',
+      direction: 'row',
+      gap: 1,
+      children: [
+        { node: { kind: 'text', content: 'plan…', tone: 'accent' } },
+        { node: { kind: 'text', content: 'yolo', tone: 'warning' } },
+      ],
+    })
+    f.locale.translate.mockImplementation((_ns: string, key: string) => key === 'plan…' ? '计划…' : key)
+    f.emitLocale()
+    expect(f.status.set).toHaveBeenLastCalledWith({
+      kind: 'stack',
+      direction: 'row',
+      gap: 1,
+      children: [
+        { node: { kind: 'text', content: '计划…', tone: 'accent' } },
+        { node: { kind: 'text', content: 'yolo', tone: 'warning' } },
+      ],
+    })
     const count = f.permissionDetails.mock.calls.length
     for (const ns of ['other', 'permission', 'shell', 'approval']) f.event('settings/document-updated', ns, 2)
     f.event('permission-presets/catalog-changed')
     await flush()
     expect(f.permissionDetails).toHaveBeenCalledTimes(count + 4)
     dispose()
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', {})
+    expect(f.status.dispose).toHaveBeenCalledOnce()
   })
 
   it('uses newest confirmed permission facts across projection and withdrawn-catalog refreshes', async () => {
@@ -345,11 +373,10 @@ describe('mountPlanFeature', () => {
     f.permissionDetails.mockResolvedValueOnce({ ok: true, value: { yolo: false, specs: {} } })
     f.event('permission-presets/catalog-changed')
     await flush()
-    const emits = f.emit.mock.calls.length
+    const sets = f.status.set.mock.calls.length
     first.resolve({ ok: true, value: { yolo: true, specs: {} } })
     await flush()
-    expect(f.emit).toHaveBeenCalledTimes(emits)
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', {})
+    expect(f.status.set).toHaveBeenCalledTimes(sets)
     dispose()
   })
 
@@ -368,12 +395,12 @@ describe('mountPlanFeature', () => {
     if (change === 'unload') dispose()
     expect(signal.aborted).toBe(true)
     await flush()
-    const emits = f.emit.mock.calls.length
+    const sets = f.status.set.mock.calls.length
     const reads = f.permissionDetails.mock.calls.length
     answer.resolve({ ok: true, value: { yolo: true, specs: {} } })
     projection(); catalog()
     await flush()
-    expect(f.emit).toHaveBeenCalledTimes(emits)
+    expect(f.status.set).toHaveBeenCalledTimes(sets)
     expect(f.permissionDetails).toHaveBeenCalledTimes(reads)
     expect(f.notice.set).not.toHaveBeenCalled()
     dispose()
@@ -390,7 +417,7 @@ describe('mountPlanFeature', () => {
     f.hosts([f.client, other.client], other.client)
     await flush()
     expect(other.permissionDetails).toHaveBeenLastCalledWith({ sessionId: 'other-session' }, expect.any(AbortSignal))
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { yolo: true })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'yolo', tone: 'warning' })
     dispose()
   })
 
@@ -481,9 +508,9 @@ describe('mountPlanFeature', () => {
     const plan = f.command('plan')
     const key = f.keymapBinding()
     f.detach()
-    f.emit.mockClear()
+    f.status.set.mockClear()
     update()
-    expect(f.emit).not.toHaveBeenCalled()
+    expect(f.status.set).not.toHaveBeenCalled()
     await plan.execute('', AbortSignal.abort())
     dispose()
     await mode.execute('')
@@ -526,7 +553,7 @@ describe('mountPlanFeature', () => {
     expect(f.command('mode').input).toBeUndefined()
     expect(f.registerKeymap).toHaveBeenCalledOnce()
     expect(f.keymapBinding()).toMatchObject({ id: 'mayfly.interaction.cycle-mode', keys: ['shift+tab'], scope: 'editor', description: 'Toggle plan mode' })
-    expect(f.registerStatus).not.toHaveBeenCalled()
+    expect(f.registerStatus).toHaveBeenCalledExactlyOnceWith({ id: 'mayfly.status.mode', priority: 1 }, null)
     const [namespace, catalog] = (f.locale.register.mock.calls as unknown as [string, { readonly en: Readonly<Record<string, string>>, readonly zh: Readonly<Record<string, string>> }][]).find(([ns]) => ns === 'remote-plan')!
     expect(namespace).toBe('remote-plan')
     expect(Object.keys(catalog.en).sort()).toEqual(Object.keys(catalog.zh).sort())
@@ -571,12 +598,12 @@ describe('mountPlanFeature', () => {
     await f.command('plan').execute('')
     await f.command('plan').execute('')
     expect(f.startupPlan.pending()).toBe(true)
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { plan: 'plan…' })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan…', tone: 'accent' })
     expect(f.notice.set).toHaveBeenLastCalledWith('Plan mode on for the next session', 'info')
     f.keymapBinding().handler()
     await flush()
     expect(f.startupPlan.pending()).toBe(false)
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', {})
+    expect(f.status.set).toHaveBeenLastCalledWith(null)
     f.keymapBinding().handler()
     await flush()
     expect(f.startupPlan.pending()).toBe(true)
@@ -595,7 +622,7 @@ describe('mountPlanFeature', () => {
     expect(f.startupPlan.pending()).toBe(true)
     f.clearPending()
     f.emitPlan({ active: true, pending: false })
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { plan: 'plan' })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan', tone: 'accent' })
     dispose()
   })
 
@@ -615,19 +642,19 @@ describe('mountPlanFeature', () => {
     dispose()
   })
 
-  it('emits settled/pending native plan modes, hides pending exit, and clears them on detach', () => {
+  it('publishes settled/pending native plan status, hides pending exit, and clears it on detach', () => {
     const f = fixture({ plan: { active: false, pending: true } })
     const dispose = mountPlanFeature(f.context)
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { plan: 'plan…' })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan…', tone: 'accent' })
     f.emitPlan({ active: true, pending: false })
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { plan: 'plan' })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'plan', tone: 'accent' })
     f.emitPlan({ active: true, pending: true })
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', {})
+    expect(f.status.set).toHaveBeenLastCalledWith(null)
     f.emitPlan({ active: false, pending: false })
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', {})
+    expect(f.status.set).toHaveBeenLastCalledWith(null)
     f.emitPlan({ active: true, pending: false })
     f.detach()
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', {})
+    expect(f.status.set).toHaveBeenLastCalledWith(null)
     dispose()
   })
 
@@ -700,7 +727,7 @@ describe('mountPlanFeature', () => {
     f.setConnection('connected', false)
     await flush()
     expect(f.permissionDetails).toHaveBeenCalledTimes(2)
-    expect(f.emit).toHaveBeenLastCalledWith('mayfly/editor-modes-changed', { yolo: true })
+    expect(f.status.set).toHaveBeenLastCalledWith({ kind: 'text', content: 'yolo', tone: 'warning' })
     dispose()
   })
 

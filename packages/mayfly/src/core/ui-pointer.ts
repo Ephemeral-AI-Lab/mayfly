@@ -41,7 +41,7 @@ import { hitPromptAt, type PromptHit, type PromptPaint, type UiPromptEditor } fr
 import { declaredWidthOf, isVirtualRows, unclampedRows } from './ui-rows.ts'
 import { BarredScrollView, ScrollRegion, type ScrollRegionHit } from './ui-scroll-region.ts'
 import { hitSliderAt, type SliderHit } from './ui-slider-paint.ts'
-import { PageHold, RowStack } from './ui-stacks.ts'
+import { RowStack } from './ui-stacks.ts'
 import type { UiVirtualListEntry } from './ui-surface-state.ts'
 import { hitTabAt, type TabHit } from './ui-tabs-paint.ts'
 import type { MayflyComponents, MayflyEditor, MayflySemanticColors } from './types.ts'
@@ -277,15 +277,6 @@ export function hitLayoutPath(
       const innerClip = clipContaining(boxClip, innerRect)
       if (innerClip === undefined) return [self]
       return [self, ...visit(meta.body, innerRect.x, innerRect.y, contentWidth, isConstrained ? innerRect.height : undefined, innerClip, isConstrained, inScroll)]
-    }
-
-    if (component instanceof PageHold) {
-      const heldH = h === undefined ? renderCached(component, safeW, inScroll).length : Math.max(0, Math.floor(h))
-      const rect: LayoutRect = { x, y, width: safeW, height: heldH }
-      const boxClip = clipContaining(clip, rect)
-      if (boxClip === undefined) return []
-      const self: PointerHitBox = { component, rect, clip: boxClip, lineOffset: 0 }
-      return [self, ...visit(component.inner, x, y, safeW, isConstrained ? heldH : undefined, boxClip, isConstrained, inScroll)]
     }
 
     const layoutNode = getLayoutNode(component)

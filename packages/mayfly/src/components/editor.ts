@@ -9,14 +9,12 @@
  * @module components/editor
  */
 
-import { ui, type MayflyInlineSpan, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
+import { ui, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 
 /** The facts of the editor's frame. */
 interface EditorFacts {
   /** The conversation's identity and/or title, one line, final; none while it has none. */
   readonly title?: string
-  /** Left-anchored execution-mode badges (`plan`, `yolo`) shown only when active. */
-  readonly badges?: readonly MayflyInlineSpan[]
   /** The buffer is a shell command: the symbol is `!` and the border accent. */
   readonly shell: boolean
   /** Keyboard focus is elsewhere (the conversation or a bar): the frame is muted. */
@@ -27,14 +25,13 @@ interface EditorFacts {
 
 /**
  * The editor's node: the frame and the prompt row it surrounds.
- * @param facts - the title, badges, mode, and whether the prompt is parked.
+ * @param facts - the title, shell mode, and whether the prompt is parked.
  * @returns the surface node; its one `prompt` is the face of the host editor.
  */
 export function Editor(facts: EditorFacts): MayflyUiNode {
   const border = facts.parked === true ? 'muted' : facts.shell ? 'accent' : undefined
   return ui.surface({
     ...facts.title === undefined ? {} : { title: facts.title },
-    ...facts.badges === undefined || facts.badges.length === 0 ? {} : { badges: facts.badges },
     titleAlign: 'right',
     titleCut: 'end',
     chrome: 'surface',

@@ -2906,10 +2906,6 @@ describe('interactive prompt, slider, and list inputs', () => {
     const first = runtime.flowList(node, 30, flowModel, options)
     expect(runtime.flowList(node, 30, flowModel, options)).toBe(first)
     expect(first.row(0)).toContain('A')
-    for (let index = 0; index < 33; index += 1) runtime.pagePeaks(`peak-${String(index)}`)
-    const peaks = runtime.pagePeaks('peak-33')
-    expect(peaks).toBeInstanceOf(Map)
-    expect(runtime.pagePeaks('peak-33')).toBe(peaks)
     runtime.dispose()
     model.dispose()
   })
@@ -3338,7 +3334,7 @@ describe('focus group traversal and autofocus claims', () => {
     runtime.dispose()
   })
 
-  it('reports horizontal focus identity for decision strips, rails, sliders, prompts, and conflicted fields, navigates PageHold conflicts, ignores disabled multiselect toggles, and cancels unclosed paste on Esc', () => {
+  it('reports horizontal focus identity for decision strips, rails, sliders, prompts, and conflicted fields, navigates tabbed conflicts, ignores disabled multiselect toggles, and cancels unclosed paste on Esc', () => {
     const f = fixture()
 
     // Standalone hidden decisionStrip sets horizontal: true even with no focusable button.
@@ -3377,7 +3373,7 @@ describe('focus group traversal and autofocus claims', () => {
     prompt.surfaceRuntime.dispose()
     promptModel.dispose()
 
-    // Conflicted field inside a tabs PageHold exercises LAYOUT_NODE delegation and field-action horizontal identity.
+    // Conflicted field inside a tabbed page exercises LAYOUT_NODE delegation and field-action horizontal identity.
     const makeTabsForm = (value: string) => compose.tabs({
       tabs: { id: 'pages', activeId: 'one', items: [{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }] },
       pages: { one: ui.form({ id: 'form', fields: [{ kind: 'input', id: 'name', label: 'Name', value }] }) },
@@ -3435,5 +3431,88 @@ describe('focus group traversal and autofocus claims', () => {
     expect(listRuntime.search(listNode).pending).toBe(false)
     listRuntime.dispose()
     listModel.dispose()
+  })
+
+  it('sizes layout-scroll panels to natural content height up to viewport, skips hidden scroll branches, avoids tab height padding, and budgets overflowing lists beside scroll details', () => {
+    const f = fixture()
+    const noopEvents = { prepare: async () => ({ reply: { kind: 'completed' as const }, publish: () => true }) }
+    const mount = (node: ReturnType<typeof compose.panel>, viewport: { columns: number, rows: number }) => {
+      const model = new UiSurfaceModel('h', { id: 'h', revision: 0, source: [], scope: { kind: 'app', targetId: 'h' }, update: { reason: 'data' }, node, definition: {}, events: noopEvents })
+      const runtime = new MayflyUiSurfaceRuntime(model)
+      const compiled = compileMayflyUiSurfaceNode(node, { ...f.options, getViewport: () => viewport, surfaceRuntime: runtime })
+      if (!compiled.ok) throw new Error(compiled.message)
+      return {
+        model,
+        runtime,
+        compiled: compiled.value,
+        dispose: () => { runtime.dispose(); model.dispose() },
+      }
+    }
+
+    // Short layout-scroll panel hugs its content instead of stretching to 30 viewport rows.
+    const shortScroll = mount(compose.panel({
+      title: 'Short',
+      escapeLabel: 'close',
+      body: ui.stack.column([ui.child(ui.scroll(ui.text('line 1\nline 2\nline 3'), { id: 's', scrollbar: true }), { basis: 0, grow: 1, minSize: 1 })]),
+    }), { columns: 80, rows: 30 })
+    const shortRows = shortScroll.compiled.component.render(80)
+    expect(shortRows.length).toBeLessThan(12)
+    expect(shortRows.join('\n')).toContain('line 3')
+    shortScroll.dispose()
+
+    // Long layout-scroll panel caps at viewport rows and scrolls smoothly.
+    const longText = Array.from({ length: 40 }, (_, i) => `row-${String(i + 1)}`).join('\n')
+    const longScroll = mount(compose.panel({
+      title: 'Long',
+      escapeLabel: 'close',
+      body: ui.stack.column([ui.child(ui.scroll(ui.text(longText), { id: 'l', scrollbar: true }), { basis: 0, grow: 1, minSize: 1 })]),
+    }), { columns: 80, rows: 16 })
+    const longRows = longScroll.compiled.component.render(80)
+    expect(longRows).toHaveLength(16)
+    expect(longRows.join('\n')).toContain('row-1')
+    expect(longRows.join('\n')).not.toContain('row-40')
+    longScroll.dispose()
+
+    // Multi-tab panel renders each tab at its own natural height (no cross-tab blank padding) and ignores hidden tab scrolls.
+    const tabbed = mount(compose.panel({
+      title: 'Tabbed',
+      escapeLabel: 'close',
+      body: compose.tabs({
+        tabs: { id: 't', activeId: 'short', items: [{ id: 'short', label: 'Short' }, { id: 'tall', label: 'Tall' }] },
+        pages: {
+          short: ui.text('only two\nlines'),
+          tall: ui.scroll(ui.text(longText), { id: 'tall-scroll', scrollbar: true }),
+        },
+        pageGrow: true,
+      }),
+    }), { columns: 80, rows: 30 })
+    const shortTabRows = tabbed.compiled.component.render(80)
+    expect(shortTabRows.length).toBeLessThan(12)
+    tabbed.model.emit({ kind: 'tab-change', pagePath: [], controlId: 't', tabId: 'tall' })
+    const tallTabRows = tabbed.compiled.component.render(80)
+    expect(tallTabRows).toHaveLength(30)
+    tabbed.dispose()
+
+    // Wide browser with a long list beside a scroll detail caps list rows inside its allocated box instead of clipping.
+    const items = Array.from({ length: 30 }, (_, i) => ({ id: `i${String(i)}`, label: `Item ${String(i + 1)}` }))
+    const wideBrowser = mount(compose.panel({
+      title: 'Wide',
+      escapeLabel: 'close',
+      body: ui.stack.column([
+        ui.child(compose.browser({
+          list: ui.list({ id: 'items', role: 'browse', selectedIds: [], items }),
+          detail: ui.stack.column([ui.child(ui.scroll(ui.text('short detail'), { id: 'd', scrollbar: true }), { basis: 0, grow: 1, minSize: 1 })]),
+        }), { grow: 1, minSize: 1 }),
+      ]),
+    }), { columns: 120, rows: 16 })
+    const wideRows = wideBrowser.compiled.component.render(120)
+    expect(wideRows).toHaveLength(16)
+    expect(wideRows.join('\n')).toContain('(1/30)')
+    expect(wideRows.join('\n')).toContain('↓ Item 13')
+    expect(wideRows.join('\n')).toContain('short detail')
+    // Rendering at narrow width (< 100) hides the detail scroll branch cleanly.
+    const narrowRows = wideBrowser.compiled.component.render(80)
+    expect(narrowRows).toHaveLength(16)
+    wideBrowser.dispose()
   })
 })

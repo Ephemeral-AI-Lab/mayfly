@@ -229,4 +229,17 @@ describe('NotificationLine', () => {
     expect(childIds(NotificationLine({ hint: 'Ctrl+X conversation · ↓ views' }))).toEqual([])
     expect(childIds(NotificationLine({ notice: notice('error', 'Failed') }))).toEqual([])
   })
+
+  it('renders a standalone focus modeChip (view) on the left without keys while preserving right-side notices and chips', () => {
+    const [alone] = render({ modeChip: 'view' }, 60)
+    expect(alone!.startsWith('   view ')).toBe(true)
+    const [withNotice] = render({ modeChip: 'view', notice: notice('info', 'Saved') }, 60)
+    expect(withNotice!.startsWith('   view ')).toBe(true)
+    expect(withNotice!.trimEnd().endsWith('Saved')).toBe(true)
+    expect(visibleWidth(withNotice!)).toBeLessThanOrEqual(60)
+    const [withChip] = render({ modeChip: 'view', chip: 'Back to bottom · End' }, 60)
+    expect(withChip!.startsWith('   view ')).toBe(true)
+    expect(withChip!.trimEnd().endsWith('Back to bottom · End')).toBe(true)
+    expect(visibleWidth(withChip!)).toBeLessThanOrEqual(60)
+  })
 })

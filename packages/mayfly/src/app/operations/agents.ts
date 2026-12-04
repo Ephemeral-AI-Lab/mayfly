@@ -261,6 +261,7 @@ export function mountRemoteAgentsOperations(context: RemoteOperationsContext): (
   const open = (id: string, signal: AbortSignal): Promise<MayflyUiActionReply> => controller.viewOpen(id, signal)
   const swarm = createRemoteSwarmSource(context.base, context.presentSlot)
   context.bindSwarm?.(swarm)
+  context.bindOpenMember?.(open)
   const offAgents = mountAgentsView(context.base, {
     tree: signal => controller.viewTree(signal),
     interrupt: (id, signal) => controller.viewInterrupt(id, signal),

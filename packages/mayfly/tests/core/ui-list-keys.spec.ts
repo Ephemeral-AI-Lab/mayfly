@@ -137,7 +137,7 @@ describe('list keys', () => {
     const { surface, rows } = open(list({}, items))
     expect(rows().join('\n')).not.toContain('first body')
     surface.press(KEY.enter)
-    expect(rows().join('\n')).toContain('╰ first body')
+    expect(rows().join('\n')).toContain('│ first body')
     surface.press(KEY.enter)
     expect(rows().join('\n')).not.toContain('first body')
     surface.press(KEY.right)

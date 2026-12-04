@@ -137,7 +137,7 @@ grid 84x14 cursor 3,3
 |    │ ● read_file    Read a file from disk
 |    │ ● write_file   Create or overwrite a file
 |    │ ○ delete_file  Remove a file                                     ⚠ dangerous
-|    ╰ ● list_dir     List a directory
+|    │ ● list_dir     List a directory
 |    ▸ ○ github                                       ✓ connected · 340ms  12 tools
 |
 |    ▸ plugin-author  preset

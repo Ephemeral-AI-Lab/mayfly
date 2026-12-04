@@ -20,7 +20,7 @@ grid 100x29 cursor 24,1
 |▸ ▾ disclosure and ● ○ ◐ checks (single: ●/○, multiple: ●/○, a partly selected parent ◐)
 |  ▾ ◐ filesystem
 |  │ ● read_file
-|  ╰ ○ write_file
+|  │ ○ write_file
 |  ○ github
 |
 |‹ v › a value ←/→ changes · • an edited field · (inherited) · ! an error

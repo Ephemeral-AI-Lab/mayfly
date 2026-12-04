@@ -50,12 +50,12 @@ export function toolsBrowserNode(schemas: readonly ToolSchemaFacts[], focused: s
     escapeLabel: detailOpen ? 'back' : 'close',
     body: ui.stack.column([
       ...available ? [] : [ui.text(t('Tool catalog unavailable'), { tone: 'danger' })],
-      browser({
+      ui.child(browser({
         list: toolList('tools', items, t),
         listNarrow: toolList('tools-narrow', items, t),
         detail: selected === undefined ? ui.text(t('No tools visible to this session'), { tone: 'muted' }) : toolDetailBody(selected, t),
         narrow: detailOpen ? 'detail' : 'list',
-      }),
+      }), { grow: 1, minSize: 1 }),
       ui.actions({ id: 'catalog-actions', items: actions }),
     ]),
   })

@@ -4,7 +4,7 @@ import type { JobView } from '@deepseek-ai/dsh-jobs'
 import type { MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { afterEach, expect, it, vi } from 'vitest'
 import { buildAccountPanel } from '../../src/components/account-panel.ts'
-import { buildEditorRuleBadges, buildEditorRuleTitle } from '../../src/components/conversation-status.ts'
+import { buildEditorRuleTitle } from '../../src/components/conversation-status.ts'
 import { Editor } from '../../src/components/editor.ts'
 import { NotificationLine } from '../../src/components/notification-line.ts'
 import { DEFAULT_SETTINGS } from '../../src/frontend/settings.ts'
@@ -157,25 +157,19 @@ it('carries child progress and singular tool metrics without inventing labels', 
   }
 })
 
-it('preserves notification navigation beside a notice, shell frame accent, and editor top-rule badges', () => {
-  const node = NotificationLine({ toggle: 'F7 child', notice: { severity: 'info', message: 'Resumed session' } })
-  expect(text(node)).toContain('F7 child  ')
+it('preserves notification navigation beside a notice, shell frame accent, and editor top-rule identity', () => {
+  const node = NotificationLine({ toggle: 'Shift+←/→ child', notice: { severity: 'info', message: 'Resumed session' } })
+  expect(text(node)).toContain('Shift+←/→ child  ')
   fits(node)
-  fits(NotificationLine({ toggle: 'F7 child' }))
+  fits(NotificationLine({ toggle: 'Shift+←/→ child' }))
   expect(Editor({ shell: true })).toMatchObject({ border: 'accent' })
-  const badges = buildEditorRuleBadges({ plan: 'plan', yolo: true }, t)
-  expect(badges).toEqual([
-    { text: 'plan', tone: 'accent' },
-    { text: 'yolo', tone: 'warning' },
-  ])
-  expect(buildEditorRuleBadges(undefined, t)).toEqual([])
   expect(buildEditorRuleTitle(undefined, '  Auth refactor  ')).toBe('Auth refactor')
   expect(buildEditorRuleTitle({ label: '@coordinator' }, undefined)).toBe('@coordinator')
   expect(buildEditorRuleTitle({ label: '@coordinator' }, 'coordinator')).toBe('@coordinator')
   expect(buildEditorRuleTitle({ label: '@coordinator' }, '@coordinator')).toBe('@coordinator')
   expect(buildEditorRuleTitle({ label: '@auth-impl', role: 'worker' }, 'wt:auth-impl')).toBe('@auth-impl (worker) · wt:auth-impl')
   expect(buildEditorRuleTitle({ label: '   ' }, 'Fallback')).toBe('Fallback')
-  fits(Editor({ shell: false, title: buildEditorRuleTitle({ label: '@auth-impl', role: 'worker' }, 'wt:auth-impl')!, badges }))
+  fits(Editor({ shell: false, title: buildEditorRuleTitle({ label: '@auth-impl', role: 'worker' }, 'wt:auth-impl')! }))
 })
 
 it('keeps resumed history ages and git uncertainty explicit', () => {

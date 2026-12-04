@@ -1,11 +1,4 @@
-/** Shared top-rule identity title and execution-mode badges for the editor chrome. @module components/conversation-status */
-import type { MayflyInlineSpan, MayflyTranslate } from '@ephemeral-ai/mayfly-ui'
-
-/** Active execution modes shown at the left of the editor top rule when enabled. */
-export interface EditorRuleModes {
-  readonly plan?: 'plan' | 'plan…' | undefined
-  readonly yolo?: boolean | undefined
-}
+/** Shared top-rule identity title for the editor chrome. @module components/conversation-status */
 
 /** Displayed conversation or Swarm member identity anchored at the right of the editor top rule. */
 export interface EditorRuleIdentity {
@@ -30,19 +23,4 @@ export function buildEditorRuleTitle(
   const plainLabel = label.startsWith('@') ? label.slice(1) : label
   if (cleanTitle === undefined || cleanTitle === label || cleanTitle === plainLabel) return head
   return `${head} · ${cleanTitle}`
-}
-
-/** Build the ordered left-side execution-mode badges for the editor frame (empty in normal mode). */
-export function buildEditorRuleBadges(
-  modes: EditorRuleModes | undefined,
-  t: MayflyTranslate,
-): readonly MayflyInlineSpan[] {
-  const badges: MayflyInlineSpan[] = []
-  if (modes?.plan !== undefined) {
-    badges.push({ text: t(modes.plan), tone: 'accent' })
-  }
-  if (modes?.yolo === true) {
-    badges.push({ text: t('yolo'), tone: 'warning' })
-  }
-  return badges
 }

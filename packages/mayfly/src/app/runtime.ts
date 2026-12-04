@@ -11,7 +11,7 @@ import * as ThemeDark from '../core/theme-dark.ts'
 import * as Frontend from '../frontend/index.ts'
 import { currentMayflySettings } from '../frontend/settings.ts'
 import { INTERACTION_KEY_ACTIONS } from '../interaction/key-definitions.ts'
-import { displayKey } from '../core/key-actions.ts'
+import { ACTION_CLOSE_AGENT_VIEW, ACTION_NEXT_AGENT_VIEW, ACTION_PREV_AGENT_VIEW, displayKey } from '../core/key-actions.ts'
 import { interactionTranslator } from '../interaction/locale.ts'
 import { followPresentationSettings, TranscriptPresentationPolicy } from '../transcript/presentation-policy.ts'
 import { mountTranscriptLocale, observeTranscriptLocale, TRANSCRIPT_LOCALE, transcriptTranslator } from '../transcript/locale.ts'
@@ -100,18 +100,51 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
     const keyNotifications = ctx.mayflyUiInteraction.createNotificationOwner('mayfly.remote.keys')
     ctx.effect(() => () => { keyNotifications.dispose() })
     let app: RemoteApp | undefined
-    const toggleAgentView = (): void => {
+    let switchAbort: AbortController | undefined
+    const switchAgentView = (delta: -1 | 1): void => {
       if (lifetime.signal.aborted) return
+      const swarm = operations?.swarm()
+      const activeSwarm = swarm?.enabled === true ? swarm.members.filter(member => member.state !== 'killed') : []
+      const currentRef = sideViews?.current() ?? app?.registry.current
+      if (activeSwarm.length >= 2 && currentRef !== undefined) {
+        const index = activeSwarm.findIndex(member => member.sessionId === String(currentRef.sessionId))
+        if (index >= 0) {
+          const target = activeSwarm[(index + delta + activeSwarm.length) % activeSwarm.length]!
+          switchAbort?.abort()
+          switchAbort = undefined
+          if (target.role === 'coordinator' || target.sessionId === String(app?.registry.current?.sessionId)) {
+            sideViews?.showPrimary()
+            return
+          }
+          if (operations?.openMember !== undefined) {
+            const controller = new AbortController()
+            switchAbort = controller
+            const signal = AbortSignal.any([lifetime.signal, controller.signal])
+            void operations.openMember(target.sessionId, signal).then(reply => {
+              if (!signal.aborted && switchAbort === controller && reply.kind === 'failed') {
+                editor?.notice.set(reply.message, 'error')
+              }
+            }).catch((error: unknown) => {
+              if (!signal.aborted && switchAbort === controller) {
+                editor?.notice.set(error instanceof Error ? error.message : String(error), 'error')
+              }
+            })
+            return
+          }
+        }
+      }
       if (sideViews?.back() !== true) {
-        const ref = sideViews?.current() ?? app?.registry.current
-        keyNotifications.report('toggle-agent-view', ref === undefined ? { kind: 'app', targetId: 'agent-view' } : { kind: 'session', sessionId: ref.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
+        keyNotifications.report('toggle-agent-view', currentRef === undefined ? { kind: 'app', targetId: 'agent-view' } : { kind: 'session', sessionId: currentRef.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
       }
     }
+    ctx.effect(() => () => { switchAbort?.abort() })
     ctx.effect(() => ctx.mayflyKeymap.register(INTERACTION_KEY_ACTIONS
       .filter(action => action.id !== 'mayfly.interaction.cycle-mode' && action.id !== 'mayfly.interaction.cycle-model')
-      .map(action => action.id === 'mayfly.interaction.toggle-agent-view' ? {
-        ...action, handler: toggleAgentView,
-      } : action.id === 'mayfly.interaction.close-agent-view' ? {
+      .map(action => action.id === ACTION_PREV_AGENT_VIEW ? {
+        ...action, handler: () => { switchAgentView(-1) },
+      } : action.id === ACTION_NEXT_AGENT_VIEW ? {
+        ...action, handler: () => { switchAgentView(1) },
+      } : action.id === ACTION_CLOSE_AGENT_VIEW ? {
         ...action, handler: () => {
           const target = sideViews?.closeTarget()
           if (target !== undefined) operations?.closeChild(target)
@@ -333,6 +366,11 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
       const navigation = sideViews?.navigation()
       const t = interactionTranslator(ctx)
       const keyHint = (id: string) => ctx.mayflyKeymap.getKeys(id).map(displayKey).join('/')
+      const prevKeys = ctx.mayflyKeymap.getKeys(ACTION_PREV_AGENT_VIEW).map(displayKey)
+      const nextKeys = ctx.mayflyKeymap.getKeys(ACTION_NEXT_AGENT_VIEW).map(displayKey)
+      const switchHint = prevKeys.length === 1 && nextKeys.length === 1 && prevKeys[0] === 'Shift+←' && nextKeys[0] === 'Shift+→'
+        ? 'Shift+←/→'
+        : [...new Set([...prevKeys, ...nextKeys])].join('/')
       const swarm = operations?.swarm()
       const swarmCurrent = swarm?.enabled === true ? swarm.current : undefined
       const conversationKind = sideViews?.kind()
@@ -365,14 +403,14 @@ export async function runRemoteFrontend(options: RemoteFrontendOptions): Promise
         quietHints: settings.quietHints,
         hostKey: facts.ref?.host,
         sessionId: facts.ref?.sessionId,
-        toggle: navigation === undefined ? undefined : `${keyHint('mayfly.interaction.toggle-agent-view')} ${counterpartLabel!} · ${keyHint('mayfly.interaction.close-agent-view')} ${t(navigation.close === 'subagent' ? 'detach' : 'close')}`,
+        toggle: navigation === undefined ? undefined : `${switchHint} ${counterpartLabel!} · ${keyHint(ACTION_CLOSE_AGENT_VIEW)} ${t(navigation.close === 'subagent' ? 'detach' : 'close')}`,
         slashHint: editorComposition?.controller.slashHint(),
       }
     })
     ctx.effect(() => ctx.on('mayfly/request-new-messages', () => {
       if (!lifetime.signal.aborted) transcript!.jumpNew()
     }))
-    ctx.effect(() => ctx.on('mayfly/request-toggle-agent-view', toggleAgentView))
+    ctx.effect(() => ctx.on('mayfly/request-toggle-agent-view', () => { switchAgentView(1) }))
     ctx.effect(() => ctx.on('mayfly/request-help', () => {
       if (lifetime.signal.aborted) return
       void execute('/help').catch((error: unknown) => {

@@ -57,7 +57,6 @@ const TRANSCRIPT_MESSAGES = identityCatalog({
   '{count} failed': '{count} 个失败',
   '{count} interrupted': '{count} 个已中断',
   'Ctrl+O to expand': '按 Ctrl+O 展开',
-  'view': '视图',
   'Copied {count} characters': '已复制 {count} 个字符',
   'Copied {count} characters of JSON': '已复制 {count} 个字符的 JSON',
   'Copied {count} characters of JSON (unverified)': '已通过终端转义序列复制 {count} 个字符的 JSON（未验证）',
@@ -160,6 +159,7 @@ export const TRANSCRIPT_LOCALE: MayflyLocaleCatalog = TRANSCRIPT_MESSAGES
 export const ACTIVITY_LOCALE = identityCatalog({
   'conversation': '对话',
   'search': '搜索',
+  'view': '视图',
   '↑/↓ select': '↑/↓ 选择',
   '[/] turn': '[/] 轮次',
   '↑/↓ or n/N match': '↑/↓ 或 n/N 切换匹配',

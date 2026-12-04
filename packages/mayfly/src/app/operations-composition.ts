@@ -10,6 +10,7 @@
 import type { RemoteFeatureCommandSource } from './features/commands.ts'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from './features.ts'
 import type { MayflySwarmStatus } from '@ephemeral-ai/mayfly-host/types'
+import type { MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { HostClient, SessionRef } from '../client/types.ts'
 import { RemoteFeatureOperation, remoteValue } from './features/official.ts'
@@ -66,6 +67,8 @@ export interface RemoteOperationsCompositionHandle {
   swarm(): MayflySwarmStatus | undefined
   /** Subscribe to Swarm snapshot transitions. */
   subscribeSwarm(listener: () => void): () => void
+  /** Open a Swarm member or child conversation by session id using the same tree-verified seam as `/agents`. */
+  openMember(sessionId: string, signal: AbortSignal): Promise<MayflyUiActionReply>
   /** Open a listed native child through the same owned side-view slot as `/agents`. */
   openChild(client: HostClient, address: SubagentAddress, signal: AbortSignal): Promise<void>
   /** Reacquire a listed ordinary BTW fork through this same side-view lease owner. */
@@ -104,6 +107,7 @@ export function mountRemoteOperationsComposition(
     ...options.closePresent === undefined ? {} : { closePresent: options.closePresent },
   })
   let swarm: RemoteSwarmSource | undefined
+  let openMemberHandler: ((sessionId: string, signal: AbortSignal) => Promise<MayflyUiActionReply>) | undefined
   const context: RemoteOperationsContext = {
     base,
     options: {
@@ -121,6 +125,7 @@ export function mountRemoteOperationsComposition(
     },
     presentSlot,
     bindSwarm: source => { swarm = source },
+    bindOpenMember: handler => { openMemberHandler = handler },
   }
   const disposers: Array<() => void> = []
   const lifetime = new AbortController()
@@ -133,6 +138,7 @@ export function mountRemoteOperationsComposition(
     presentSlot.dispose()
     for (const disposer of disposers.splice(0).reverse()) disposer()
     swarm = undefined
+    openMemberHandler = undefined
   }
   const beginViewRead = (client: HostClient, current: RemoteFeatureSelection, signal: AbortSignal): RemoteFeatureOperation => {
     const operation = new RemoteFeatureOperation(base, client, current, AbortSignal.any([signal, lifetime.signal]))
@@ -151,6 +157,10 @@ export function mountRemoteOperationsComposition(
     commands: base.commands,
     swarm: () => swarm?.snapshot(),
     subscribeSwarm: listener => swarm?.subscribe(listener) ?? (() => {}),
+    openMember: async (sessionId, signal) => {
+      if (disposed || signal.aborted || openMemberHandler === undefined) return { kind: 'cancelled' }
+      return await openMemberHandler(sessionId, AbortSignal.any([signal, lifetime.signal]))
+    },
     closeChild(ref) {
       const btw = options.btw.current()?.child
       if (btw?.host === ref.host && btw.sessionId === ref.sessionId) options.btw.close()

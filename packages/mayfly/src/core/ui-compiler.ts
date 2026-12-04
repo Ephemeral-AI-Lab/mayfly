@@ -56,7 +56,7 @@ import {
   type PatternFocus,
 } from './ui-patterns.ts'
 import { concatRows, findMarkerRow, isVirtualRows, mapRows, prepareRows, sameMaterializedRows, sliceRows, unclampedRows, virtualRows } from './ui-rows.ts'
-import { ColumnStack, PageGroup, PageHold, RowStack, onScreen, placeChild, type PagePeaks } from './ui-stacks.ts'
+import { ColumnStack, RowStack, measureLayoutNatural, onScreen, placeChild } from './ui-stacks.ts'
 import { sliceByColumn, truncateToWidth, visibleWidth } from './width.ts'
 import { fieldActions, fieldReset, type UiFieldAction } from './ui-interaction-field-actions.ts'
 import { fieldDecor, fieldDisplayError, stepNumber } from './ui-interaction-form.ts'
@@ -1407,7 +1407,8 @@ interface SelectedHintCandidate {
 
 function hintCandidates(state: FocusState, options: RuntimeCompilerOptions, width: number, mode: CompilerMode, escapeLabel: EscapeLabel | undefined): readonly SelectedHintCandidate[] {
   if (!state.focused) return []
-  const controls = reconcile(state)
+  reconcileLayout(state)
+  const controls = state.controls()
   const parts = contextualKeyHints(state, options, controls, controls[state.lastIndex], mode, escapeLabel, hintLimit(width))
   if (parts.length === 0) return []
   const translate = (key: string): string => {
@@ -1874,20 +1875,8 @@ function compileUnit(node: CompilableNode, state: FocusState, options: RuntimeCo
           stack.rule = options.colors.border(glyph)
         }
       }
-      // The pages of one tab strip keep one height between them.
-      const groups = new Map<string, PageGroup>()
       for (const [index, child] of node.children.entries()) {
-        let compiled = compileNode(child.node, state, options, `${path}.${String(index)}`, mode)
-        if (spatial && child.tab !== undefined) {
-          const tabs = child.tab.controlId
-          let group = groups.get(tabs)
-          if (group === undefined) {
-            group = new PageGroup(options.listRuntime.pagePeaks(`${JSON.stringify(pagePath)}\0${path}\0${tabs}`), paint => options.listRuntime.measure(paint))
-            groups.set(tabs, group)
-          }
-          const viewport = (): string => { const size = safeViewport(options.getViewport); return `${String(size.columns)}x${String(size.rows)}` }
-          compiled = new PageHold(compiled as Component, group, viewport) as unknown as typeof compiled
-        }
+        const compiled = compileNode(child.node, state, options, `${path}.${String(index)}`, mode)
         if (child.id !== undefined) options.pointer.registerChildId(compiled, child.id)
         const layout = !spatial
           ? { visible: () => conditionMatches(child.when, safeViewport(options.getViewport)) && tabVisible(child, pagePath, options) }
@@ -2620,19 +2609,6 @@ export class MayflyUiSurfaceRuntime {
   }
 
   private measuring = 0
-  private readonly peaks = new Map<string, PagePeaks>()
-
-  /** The tallest height of a tab strip's pages by width and viewport, which outlasts a recompile so the panel does not shrink and grow back. */
-  pagePeaks(key: string): PagePeaks {
-    let peaks = this.peaks.get(key)
-    if (peaks === undefined) {
-      peaks = new Map()
-      // The oldest strips go first, as scroll positions do.
-      if (this.peaks.size >= 32) this.peaks.delete(this.peaks.keys().next().value!)
-      this.peaks.set(key, peaks)
-    }
-    return peaks
-  }
 
   /**
    * Paint something to learn its size: whatever it draws, it arms no clock and leaves no mark on the render around it, so a
@@ -2671,10 +2647,9 @@ export class MayflyUiSurfaceRuntime {
   }
   /** The render in progress painted a cell that moves with the clock; outside any retained render the clock is armed at once. */
   markAnimated(): void {
-    if (this.measuring > 0) return
     const scope = this.renders.at(-1)
     if (scope === undefined) {
-      this.loaderAnimation?.render()
+      if (this.measuring === 0) this.loaderAnimation?.render()
       return
     }
     scope.animated = true
@@ -3103,10 +3078,24 @@ export class MayflyUiSurfaceRuntime {
   }
 }
 
+/** Smallest allocated box height among visible list boxes whose painted rows exceeded their box. */
+function overflowingListBudget(root: LayoutBox, pointer: UiPointerRegistry): number | undefined {
+  let limit: number | undefined
+  const visit = (box: LayoutBox): void => {
+    if (pointer.metaOf(box.component)?.kind === 'list' && box.lines !== undefined && box.lines.length > box.rect.height && box.rect.height > 0) {
+      limit = limit === undefined ? box.rect.height : Math.min(limit, box.rect.height)
+    }
+    for (const child of box.children) visit(child)
+  }
+  visit(root)
+  return limit
+}
+
 class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget {
   private readonly state: FocusState
   private readonly root: Component
   private viewport: MayflyUiViewport
+  private fittingLayout = false
   private runtimeFailure: string | undefined
   /** A failure of focus or input handling, shown by the next frame instead of ending the process. */
   private inputFailure: string | undefined
@@ -3141,7 +3130,7 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
       reportRuntimeFailure: message => { this.runtimeFailure ??= message; this.surfaceRuntime.markVolatile() },
     }
     this.runtimeOptions = runtimeOptions
-    this.generation = this.surfaceRuntime.bind(node, runtimeOptions, viewport => { this.viewport = viewport })
+    this.generation = this.surfaceRuntime.bind(node, runtimeOptions, viewport => { if (!this.fittingLayout) this.viewport = viewport })
     this.state = this.surfaceRuntime.state
     this.surfaceRuntime.admit(node)
     runtimeOptions.reuse.beginPass()
@@ -3301,11 +3290,19 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
     return true
   }
 
-  /** A scroll view of the surface's own takes the overflow in a layout, so the frame is laid out rather than fitted. */
-  private layoutScrolls(): boolean {
+  /** Whether this surface compiled at least one layout-driven (non-inline) scroll view. */
+  private hasAnyLayoutScroll(): boolean {
     if (this.surfaceRuntime.interaction === undefined) return false
     for (const view of this.state.scrollViews.values()) if (view.inline !== true) return true
     return false
+  }
+
+  /** Whether a currently visible branch of the surface contains a layout-driven scroll view. */
+  private layoutScrolls(width = this.viewport.columns, height = this.viewport.rows): boolean {
+    if (!this.hasAnyLayoutScroll()) return false
+    const safeW = Math.max(1, Math.floor(width))
+    const safeH = Math.max(1, Math.floor(height))
+    return this.surfaceRuntime.measure(() => measureLayoutNatural(this.root, safeW, { width: safeW, height: safeH })).hasScroll
   }
 
   /**
@@ -3314,8 +3311,9 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
    * that measured this frame pays nothing); any other surface only has a focus move to report.
    */
   private prepareNativeLayout(): void {
-    const fitsLists = this.surfaceRuntime.interaction !== undefined && !this.layoutScrolls()
+    const fitsLists = this.surfaceRuntime.interaction !== undefined
       && this.state.controls().some(control => control.kind === 'list' || control.kind === 'event' && control.listEntry !== undefined)
+      && !this.layoutScrolls()
     if (fitsLists) this.renderChecked(this.viewport.columns)
     else this.reportFocusMove()
   }
@@ -3379,21 +3377,54 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
           return { rows: lines.map(row => sliceByColumn(row, 0, safeWidth, true)), overflowed: false }
         } finally { this.state.layoutPass = false; this.viewport = viewport }
       }
+      const rowLimit = maxRows ?? (this.surfaceRuntime.flow ? undefined : this.options.screenMode === 'alternate' || this.surfaceRuntime.interaction !== undefined ? this.viewport.rows : undefined)
+      const severity = { info: 0, success: 1, warning: 2, error: 3 }
+      const notice = this.surfaceRuntime.interaction?.feedbackSnapshot().toSorted((left, right) => severity[left.severity] - severity[right.severity]).at(-1)
+      const feedbackRows = notice === undefined || rowLimit === 1 ? [] : glyphRows([sliceByColumn(
+        feedbackRow(feedbackSpans(notice.severity, sanitizePluginText(notice.message).replace(/[\r\n]+/gu, ' ')), this.options.colors),
+        0, safeWidth, true,
+      )], this.options.components.presentation?.glyphs)
+      // Without a row limit the frame is the whole tree at its live length: a lazy document reports an estimate until its
+      // units paint, and a window ending at today's length would cut its last rows.
+      const contentLimit = rowLimit === undefined ? Number.POSITIVE_INFINITY : Math.max(1, rowLimit - feedbackRows.length)
       let rows: string[]
-      const constrainedLayout = (): string[] => {
+      const constrainedLayout = (): string[] | undefined => {
+        if (!this.hasAnyLayoutScroll()) return undefined
         const viewport = this.viewport
+        const budgetRows = Number.isFinite(contentLimit) ? contentLimit : viewport.rows
+        this.viewport = { columns: safeWidth, rows: viewport.rows }
+        if (safeWidth !== viewport.columns) reconcileLayout(this.state)
+        this.fittingLayout = true
         beginLayoutPass(this.state)
-        countWork(this.runtimeOptions.counters, 'layoutPasses')
-        try { return renderLayoutFrame(this.root, safeWidth, viewport.rows, () => {}).lines }
-        finally { this.state.layoutPass = false; this.viewport = viewport }
+        try {
+          const natural = this.surfaceRuntime.measure(() => measureLayoutNatural(this.root, safeWidth, { width: safeWidth, height: budgetRows }))
+          if (!natural.hasScroll) return undefined
+          const targetHeight = Math.max(1, Math.min(budgetRows, natural.height))
+          countWork(this.runtimeOptions.counters, 'layoutPasses')
+          let frame = renderLayoutFrame(this.root, safeWidth, targetHeight, () => {})
+          const listBudget = overflowingListBudget(frame.root, this.pointer)
+          if (listBudget !== undefined) {
+            this.surfaceRuntime.setListRowBudget(listBudget)
+            reconcile(this.state)
+            countWork(this.runtimeOptions.counters, 'layoutPasses')
+            frame = renderLayoutFrame(this.root, safeWidth, targetHeight, () => {})
+          }
+          return frame.lines
+        } finally {
+          this.fittingLayout = false
+          this.state.layoutPass = false
+          this.viewport = viewport
+        }
       }
-      // A frame with a scroll view is laid out once; rendering it first would paint rows the layout replaces.
-      if (this.layoutScrolls()) rows = constrainedLayout()
+      // A frame with a visible layout scroll is sized to its natural content height up to the viewport budget.
+      const laid = constrainedLayout()
+      if (laid !== undefined) rows = laid
       else {
         rows = this.root.render(safeWidth)
         // A visible deferred branch may admit its scroll during this first render.
         // Establish its viewport now, before caching the frame or accepting a key.
-        if (this.layoutScrolls()) rows = constrainedLayout()
+        const deferredLaid = constrainedLayout()
+        if (deferredLaid !== undefined) rows = deferredLaid
         else {
           const hasList = this.state.controls().some(control => control.kind === 'list' || control.kind === 'event' && control.listEntry !== undefined)
           if (this.surfaceRuntime.interaction !== undefined && hasList && !this.surfaceRuntime.flow) {
@@ -3408,16 +3439,6 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
           }
         }
       }
-      const rowLimit = maxRows ?? (this.surfaceRuntime.flow ? undefined : this.options.screenMode === 'alternate' || this.surfaceRuntime.interaction !== undefined ? this.viewport.rows : undefined)
-      const severity = { info: 0, success: 1, warning: 2, error: 3 }
-      const notice = this.surfaceRuntime.interaction?.feedbackSnapshot().toSorted((left, right) => severity[left.severity] - severity[right.severity]).at(-1)
-      const feedbackRows = notice === undefined || rowLimit === 1 ? [] : glyphRows([sliceByColumn(
-        feedbackRow(feedbackSpans(notice.severity, sanitizePluginText(notice.message).replace(/[\r\n]+/gu, ' ')), this.options.colors),
-        0, safeWidth, true,
-      )], this.options.components.presentation?.glyphs)
-      // Without a row limit the frame is the whole tree at its live length: a lazy document reports an estimate until its
-      // units paint, and a window ending at today's length would cut its last rows.
-      const contentLimit = rowLimit === undefined ? Number.POSITIVE_INFINITY : Math.max(1, rowLimit - feedbackRows.length)
       const caretRow = findMarkerRow(rows, CURSOR_MARKER)
       const focusRow = caretRow < 0 ? findMarkerRow(rows, FOCUS_SENTINEL) : caretRow
       // A focused flow list's cursor marker seeks its own row without walking the list; its owner reveals it in the scroll.
@@ -4143,7 +4164,12 @@ class CompiledSurface implements MayflyEditorShellComponent, MayflyPointerTarget
     readonly totalRows: number
     readonly offset: number
   } {
-    if (this.layoutScrolls()) return { contentLimit: height, overflowed: false, pinFrame: false, totalRows: height, offset: 0 }
+    if (this.layoutScrolls(width, this.viewport.rows)) {
+      const notice = this.surfaceRuntime.interaction?.feedbackSnapshot().at(-1)
+      const feedbackRows = notice === undefined || height <= 1 ? 0 : 1
+      const limit = Math.max(1, height - feedbackRows)
+      return { contentLimit: limit, overflowed: false, pinFrame: false, totalRows: limit, offset: 0 }
+    }
     if (this.surfaceRuntime.flow) return { contentLimit: Number.POSITIVE_INFINITY, overflowed: false, pinFrame: false, totalRows: Number.POSITIVE_INFINITY, offset: 0 }
     const rows = this.surfaceRuntime.measure(() => this.root.render(width))
     const rowLimit = this.options.screenMode === 'alternate' || this.surfaceRuntime.interaction !== undefined

@@ -44,7 +44,7 @@ describe('list rows', () => {
     ]
     const node = ui.list({ id: 'tree', role: 'browse', tree: true, selectedIds: [], items })
     const extras: ListRenderExtras = { rows, cursorId: 'b' }
-    expect(plain(renderList(node, 40, 10, idle, colors, 0, undefined, extras))).toEqual(['    ▾ Alpha', '  │ Beta', '    ╰ ▸ Gamma'])
+    expect(plain(renderList(node, 40, 10, idle, colors, 0, undefined, extras))).toEqual(['    ▾ Alpha', '  │ Beta', '    │ ▸ Gamma'])
     expect(plain(renderList(node, 40, 10, on('b'), colors, 0, undefined, extras))[1]).toBe('→|│ Beta')
     // A selection list keeps a muted arrow after focus leaves.
     const selection = ui.list({ id: 'rail', role: 'browse', marker: 'selection', selectedIds: [], items })
@@ -150,14 +150,14 @@ describe('list rows', () => {
     const body = vi.fn((_item: MayflyListItem, width: number) => [`body@${String(width)}`])
     const rows = plain(renderList(node, 30, 40, idle, colors, 0, undefined, { rows: open, body }))
     expect(rows).toEqual([
-      '   ▾ A', '     │ line one', '     ╰ line two',
+      '   ▾ A', '     │ line one', '     │ line two',
       '  B', '       always', '       open',
-      '  ▾ C', '    ╰ body@24',
+      '  ▾ C', '    │ body@24',
       '    D', '    body@26',
       '  E',
     ])
     // Without a painter a node body draws nothing, and a closed row draws no body at all.
-    expect(plain(renderList(node, 30, 40, idle, colors, 0, undefined, { rows: open }))).not.toContain('    ╰ body@24')
+    expect(plain(renderList(node, 30, 40, idle, colors, 0, undefined, { rows: open }))).not.toContain('    │ body@24')
     expect(body).toHaveBeenCalledTimes(2)
   })
 
@@ -208,16 +208,16 @@ describe('a body at any size', () => {
     expect(counters.linesEstimated).toBe(100_000)
     expect(counters.rowsMaterialized).toBe(4)
     expect(muted.mock.calls.length).toBe(calls + 1)
-    // Moving the cursor to the next row shifts the window over the body's tail: the last line carries ╰.
+    // Moving the cursor to the next row shifts the window over the body's tail: every line carries │.
     const tail = plain(renderList(node, 30, 4, idle, spy, 0, memo, extras('b')))
-    expect(tail).toEqual(['↑   ╰ body line 99999', '  B', '  C', '   … +100000 more'])
+    expect(tail).toEqual(['↑   │ body line 99999', '  B', '  C', '   … +100000 more'])
   })
 
   it('keeps an empty string body as one guided row', () => {
     const items = openItem('')
     const node = ui.list({ id: 'empty', role: 'browse', selectedIds: [], items })
     const rows = plain(renderList(node, 30, 6, idle, colors, 0, undefined, { rows: openRows(items), cursorId: 'a' }))
-    expect(rows[1]).toBe('    ╰ ')
+    expect(rows[1]).toBe('    │ ')
     expect(rows[2]).toBe('  B')
   })
 

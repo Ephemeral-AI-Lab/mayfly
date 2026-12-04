@@ -16,6 +16,7 @@ import type { RemoteBtwService } from '../../hosts/btw.ts'
 import type { HostViewLease } from '../../hosts/host-registry.ts'
 import type { SpawnedChildren } from '../../transcript/tool-calls.ts'
 import { remoteValue } from '../features/official.ts'
+import type { MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 import type { RemoteFeatureContext, RemoteFeatureSelection } from '../features.ts'
 import type { RemoteSwarmSource } from './swarm-source.ts'
 
@@ -63,6 +64,8 @@ export interface RemoteOperationsContext {
   readonly presentSlot: RemotePresentSlot
   /** Register the shared Swarm source with the operations composition handle. */
   readonly bindSwarm?: (source: RemoteSwarmSource) => void
+  /** Register the shared member-open seam used for global Swarm conversation cycling. */
+  readonly bindOpenMember?: (open: (sessionId: string, signal: AbortSignal) => Promise<MayflyUiActionReply>) => void
 }
 
 /** Register one operations locale namespace with English keys and Chinese messages. */

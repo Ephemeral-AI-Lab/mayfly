@@ -12,17 +12,21 @@ import type {
   MayflySwarmMemberIdentity,
   MayflySwarmStatus,
 } from '@ephemeral-ai/mayfly-host/types'
-import { ui, type MayflyInlineSpan, type MayflyListItem, type MayflyPaneSummary, type MayflyTranslate, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
+import { panel, ui, type MayflyInlineSpan, type MayflyListItem, type MayflyPaneSummary, type MayflyTranslate, type MayflyUiNode } from '@ephemeral-ai/mayfly-ui'
 import { remoteViewList } from './view-items.ts'
 
 /** The board list control id inside the Swarm panel. */
 export const SWARM_VIEW_LIST_ID = 'swarm-board'
+/** Hidden action that opens the scrollable full-message reader overlay for the focused post. */
+export const SWARM_VIEW_READ_ID = 'swarm-read'
 /** Hidden action that jumps the main stream to the focused post's author. */
 export const SWARM_VIEW_OPEN_AUTHOR_ID = 'swarm-open-author'
 /** Hidden action that copies the focused board message text. */
 export const SWARM_VIEW_COPY_ID = 'swarm-copy'
-/** Maximum body lines shown inline inside the bottom Swarm view before offering copy. */
-const SWARM_BODY_MAX_LINES = 6
+/** Hidden action inside the message reader overlay that steps to the previous (newer) board post. */
+export const SWARM_READER_PREV_ID = 'swarm-reader-prev'
+/** Hidden action inside the message reader overlay that steps to the next (older) board post. */
+export const SWARM_READER_NEXT_ID = 'swarm-reader-next'
 
 /** Whether a Swarm session has visible activity (workers, board posts, or an explicit title) worth surfacing in bottom views. */
 export function isSwarmActiveInUi(swarm: MayflySwarmStatus | undefined): boolean {
@@ -102,13 +106,9 @@ function previewLine(text: string): string {
   return first.replace(/\s+/gu, ' ')
 }
 
-function formatMessageBody(text: string, t: MayflyTranslate): string {
+function messageBodyNode(text: string) {
   const trimmed = text.replace(/(?:\r?\n)+$/u, '')
-  const lines = trimmed.split(/\r?\n/u)
-  if (lines.length <= SWARM_BODY_MAX_LINES) return trimmed
-  const hidden = lines.length - SWARM_BODY_MAX_LINES
-  const overflow = t(hidden === 1 ? '… +{count} more line · c copy' : '… +{count} more lines · c copy', { count: hidden })
-  return [...lines.slice(0, SWARM_BODY_MAX_LINES), overflow].join('\n')
+  return trimmed.trim() === '' ? ui.text('', { overflow: 'wrap' }) : ui.markdown(trimmed)
 }
 
 function headerNode(swarm: MayflySwarmStatus, t: MayflyTranslate): MayflyUiNode {
@@ -155,14 +155,15 @@ function messageRow(message: MayflySwarmBoardMessage, authorExists: boolean, t: 
       },
     ],
     right: clock === '' ? [] : [{ text: clock, tone: 'muted' }],
-    body: formatMessageBody(message.text, t),
+    body: messageBodyNode(message.text),
     ...(authorExists ? {} : { unavailableActions: { [SWARM_VIEW_OPEN_AUTHOR_ID]: t('Author session is unavailable') } }),
   }
 }
 
 /**
- * The expanded Swarm shared-board view: 1-line Swarm metadata header + up to 6-row newest-first
- * expandable message board list with `Enter` inline expand, `g` open author, and `c` copy.
+ * The expanded Swarm shared-board view: 1-line Swarm metadata header + newest-first expandable
+ * message board list with `Enter` wrapped inline expand, `o` full-message scrollable reader,
+ * `g` open author, and `c` copy.
  */
 export function swarmPanel(swarm: MayflySwarmStatus | undefined, t: MayflyTranslate): MayflyUiNode | null {
   if (swarm === undefined || !swarm.enabled) return null
@@ -175,6 +176,7 @@ export function swarmPanel(swarm: MayflySwarmStatus | undefined, t: MayflyTransl
         labelSpans: [{ text: t('No board messages yet'), tone: 'muted' }],
         disabled: true,
         unavailableActions: {
+          [SWARM_VIEW_READ_ID]: t('No board messages yet'),
           [SWARM_VIEW_OPEN_AUTHOR_ID]: t('No board messages yet'),
           [SWARM_VIEW_COPY_ID]: t('No board messages yet'),
         },
@@ -183,6 +185,14 @@ export function swarmPanel(swarm: MayflySwarmStatus | undefined, t: MayflyTransl
   const actions = ui.actions({
     id: 'swarm-view-actions',
     items: [
+      {
+        id: SWARM_VIEW_READ_ID,
+        key: 'o',
+        label: t('Read full message'),
+        hintLabel: t('read'),
+        hidden: true,
+        selections: [{ pagePath: [], controlId: SWARM_VIEW_LIST_ID }],
+      },
       {
         id: SWARM_VIEW_OPEN_AUTHOR_ID,
         key: 'g',
@@ -202,4 +212,75 @@ export function swarmPanel(swarm: MayflySwarmStatus | undefined, t: MayflyTransl
     ],
   })
   return remoteViewList(SWARM_VIEW_LIST_ID, items, actions, [headerNode(swarm, t)], 'expand')
+}
+
+/**
+ * Full-message scrollable reader overlay for one Swarm board post, supporting Markdown rendering,
+ * vertical scrolling (`z` full-screen), `p`/`n` prev/next post navigation, `g` open author, and `c` copy.
+ */
+export function swarmMessagePanel(swarm: MayflySwarmStatus, seq: number, t: MayflyTranslate): MayflyUiNode {
+  const ordered = [...swarm.messages].reverse()
+  const index = ordered.findIndex(candidate => candidate.seq === seq)
+  const message = index >= 0 ? ordered[index]! : undefined
+  if (message === undefined) {
+    return panel({
+      title: t('Board #{seq}', { seq }),
+      escapeLabel: 'close',
+      body: ui.text(t('Message is no longer available'), { tone: 'muted' }),
+    })
+  }
+  const mentions = message.mentions.length === 0 ? '' : ` → ${message.mentions.map(name => `@${name}`).join(' ')}`
+  const clock = formatClock(message.createdAt)
+  const metaParts = [
+    `@${message.author}${mentions}`,
+    ...(clock === '' ? [] : [clock]),
+    `${String(index + 1)}/${String(ordered.length)}`,
+  ]
+  const trimmed = message.text.replace(/(?:\r?\n)+$/u, '')
+  const bodyContent = trimmed.trim() === '' ? ui.text(t('(empty message)'), { tone: 'muted' }) : ui.markdown(trimmed)
+  const authorExists = swarm.members.some(member => member.name === message.author)
+  return panel({
+    title: t('Board #{seq}', { seq: message.seq }),
+    subtitle: metaParts.join(' · '),
+    escapeLabel: 'close',
+    body: ui.stack.column([
+      ui.child(ui.scroll(bodyContent, { id: 'swarm-message-body', scrollbar: true }), { basis: 0, grow: 1, minSize: 1 }),
+      ui.actions({
+        id: 'swarm-reader-actions',
+        items: [
+          {
+            id: SWARM_READER_PREV_ID,
+            key: 'p',
+            label: t('Newer message'),
+            hintLabel: t('prev'),
+            hidden: true,
+            ...(index <= 0 ? { disabled: true } : {}),
+          },
+          {
+            id: SWARM_READER_NEXT_ID,
+            key: 'n',
+            label: t('Older message'),
+            hintLabel: t('next'),
+            hidden: true,
+            ...(index >= ordered.length - 1 ? { disabled: true } : {}),
+          },
+          {
+            id: SWARM_VIEW_OPEN_AUTHOR_ID,
+            key: 'g',
+            label: t('Open author'),
+            hintLabel: t('open author'),
+            hidden: true,
+            ...(authorExists ? {} : { disabled: true, disabledReason: t('Author session is unavailable') }),
+          },
+          {
+            id: SWARM_VIEW_COPY_ID,
+            label: t('Copy message'),
+            hintLabel: t('copy'),
+            semantic: 'copy',
+            hidden: true,
+          },
+        ],
+      }),
+    ]),
+  })
 }

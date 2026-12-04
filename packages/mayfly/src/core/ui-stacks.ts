@@ -12,7 +12,7 @@
 
 import { HStack, ScrollView, VStack, compositeTuiLine, type Component } from '@earendil-works/pi-tui'
 import { allocateStackSizes, visibleStackEntries } from '@earendil-works/pi-tui/dist/components/stack.js'
-import { getLayoutNode, LAYOUT_NODE, type LayoutNode } from '@earendil-works/pi-tui/dist/layout-node.js'
+import { getLayoutNode, type LayoutViewport } from '@earendil-works/pi-tui/dist/layout-node.js'
 import { blankRows, concatRows, declaredWidthOf, isVirtualRows, rowSourceOf, sliceRows, virtualRows } from './ui-rows.ts'
 import { visibleWidth } from './width.ts'
 
@@ -215,75 +215,77 @@ export class RowStack extends HStack {
   }
 }
 
-/** The tallest a group of pages has been, by `width|viewport rows`; it lives as long as its owner (the surface, the views lane). */
-export type PagePeaks = Map<string, number>
-
-/**
- * The one height rule of every surface that switches pages in place (a tab strip, a wizard, a record rail, the views of
- * the status row): the page on show is padded with blank rows to the tallest page of its group at this width and
- * viewport (component-development-spec §1 rule 13), so switching pages never moves the rows around the surface. The
- * tallest is remembered per `key`, so a page that narrows (a filter, a list that empties) does not shrink the group; a
- * different viewport is a different key, so a shorter terminal lowers the hold.
- * @param rows - the page on show.
- * @param peaks - the group's remembered heights.
- * @param key - the width and the viewport rows, `${width}|${rows}`.
- * @param others - the tallest of the other pages now.
- */
-export function holdHeight(rows: string[], peaks: PagePeaks, key: string, others: number): string[] {
-  const peak = Math.max(peaks.get(key) ?? 0, rows.length, others)
-  peaks.delete(key)
-  peaks.set(key, peak)
-  // A handful of sizes is remembered (a resize drags through many); the oldest go first.
-  while (peaks.size > 6) peaks.delete(peaks.keys().next().value!)
-  return rows.length >= peak ? rows : concatRows(rows, blankRows(peak - rows.length))
+/** Measured natural height of a layout tree and whether any visible branch holds a layout scroll view. */
+export interface NaturalLayoutMeasure {
+  readonly height: number
+  readonly hasScroll: boolean
 }
 
-/** The pages of one tab strip in one compile, and the height each is known to have at the width last measured. */
-export class PageGroup {
-  readonly pages: PageHold[] = []
-  private measuredAt = ''
-  private readonly heights = new Map<PageHold, number>()
+function clampLayoutSize(size: number, entry: { readonly minSize?: number, readonly maxSize?: number }): number {
+  const min = Math.max(0, Math.floor(entry.minSize ?? 0))
+  const max = Math.max(min, Math.floor(entry.maxSize ?? Number.MAX_SAFE_INTEGER))
+  return Math.max(min, Math.min(max, Math.max(0, Math.floor(size))))
+}
 
-  constructor(readonly peaks: PagePeaks, readonly measure: <Result>(paint: () => Result) => Result) {}
-
-  /** The height of every other page at `key`, measured once per key: a hidden page costs nothing again until the width or the viewport changes. */
-  others(except: PageHold, width: number, key: string): number {
-    if (key !== this.measuredAt) { this.measuredAt = key; this.heights.clear() }
-    let tallest = 0
-    for (const page of this.pages) {
-      if (page === except) continue
-      let rows = this.heights.get(page)
-      if (rows === undefined) { rows = this.measure(() => page.inner.render(width)).length; this.heights.set(page, rows) }
-      tallest = Math.max(tallest, rows)
+/**
+ * Measure a layout tree's natural height and whether any currently visible branch contains a layout scroll view.
+ * Flexible zero-basis vertical children (`basis: 0, grow > 0`) contribute their content's natural height so scroll
+ * panels hug short content instead of stretching to the full viewport, while hidden `when`/`tab` branches are skipped.
+ * @param root - root layout component to measure.
+ * @param width - assigned width in columns.
+ * @param layoutViewport - viewport used to evaluate visible stack branches.
+ * @returns natural content height in rows and whether a visible layout scroll exists.
+ */
+export function measureLayoutNatural(root: Component, width: number, layoutViewport: LayoutViewport): NaturalLayoutMeasure {
+  const renderCache = new Map<Component, Map<number, string[]>>()
+  const renderCached = (component: Component, safeW: number): string[] => {
+    let byWidth = renderCache.get(component)
+    if (byWidth === undefined) { byWidth = new Map(); renderCache.set(component, byWidth) }
+    let lines = byWidth.get(safeW)
+    if (lines === undefined) { lines = component.render(safeW); byWidth.set(safeW, lines) }
+    return lines
+  }
+  const measureWidth = (component: Component, safeW: number): number => {
+    const lines = renderCached(component, safeW)
+    const declared = declaredWidthOf(lines)
+    if (declared !== undefined) return declared
+    return lines.reduce((max, line) => Math.max(max, visibleWidth(line)), 0)
+  }
+  const visit = (component: Component, w: number): NaturalLayoutMeasure => {
+    const safeW = Math.max(1, Math.floor(w))
+    const node = getLayoutNode(component)
+    if (node === undefined) return { height: renderCached(component, safeW).length, hasScroll: false }
+    if (node.type === 'scroll') {
+      const contentWidth = node.state.getContentWidth(safeW)
+      return { height: visit(node.component, contentWidth).height, hasScroll: true }
     }
-    return tallest
+    const entries = visibleStackEntries(node.entries, layoutViewport)
+    if (entries.length === 0) return { height: 0, hasScroll: false }
+    if (node.type === 'vstack') {
+      let total = Math.max(0, entries.length - 1) * node.gap
+      let hasScroll = false
+      for (const entry of entries) {
+        const child = visit(entry.component, safeW)
+        hasScroll ||= child.hasScroll
+        const raw = entry.basis === undefined || entry.basis === 'auto' || (entry.basis === 0 && (entry.grow ?? 0) > 0)
+          ? child.height
+          : entry.basis
+        total += clampLayoutSize(raw, entry)
+      }
+      return { height: total, hasScroll }
+    }
+    const intrinsicWidths = entries.map(entry => typeof entry.basis === 'number' ? 0 : measureWidth(entry.component, safeW))
+    const widths = allocateStackSizes(entries, intrinsicWidths, safeW, node.gap)
+    let height = 0
+    let hasScroll = false
+    for (const [index, entry] of entries.entries()) {
+      const childW = widths[index]!
+      if (childW <= 0) continue
+      const child = visit(entry.component, childW)
+      height = Math.max(height, child.height)
+      hasScroll ||= child.hasScroll
+    }
+    return { height, hasScroll }
   }
-
-  /** The page on show painted `rows`: that is its height now. */
-  shown(page: PageHold, rows: number): void { this.heights.set(page, rows) }
-}
-
-/**
- * One page of a tab strip. A panel with several pages keeps one height ({@link holdHeight}): the page on show is padded
- * with blank rows to the tallest page at this width and viewport, so switching pages (or a list that narrows to a few
- * matches) never moves the rows under the panel. The other pages are measured with the clock and the focus bindings of the visible page left alone.
- */
-export class PageHold implements Component {
-  constructor(readonly inner: Component, private readonly group: PageGroup, private readonly viewport: () => string) {
-    group.pages.push(this)
-  }
-
-  render(width: number): string[] {
-    const rows = this.inner.render(width)
-    const key = `${String(width)}|${this.viewport()}`
-    const others = this.group.others(this, width, key)
-    this.group.shown(this, rows.length)
-    return holdHeight(rows, this.group.peaks, key, others)
-  }
-
-  [LAYOUT_NODE](): LayoutNode {
-    return getLayoutNode(this.inner) ?? { type: 'vstack', entries: [{ component: this.inner, basis: 'auto', grow: 1, shrink: 1 }], gap: 0, align: 'stretch' }
-  }
-
-  invalidate(): void { this.inner.invalidate() }
+  return visit(root, width)
 }

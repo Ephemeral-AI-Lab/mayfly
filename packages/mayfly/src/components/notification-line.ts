@@ -157,7 +157,8 @@ function keysRow(keys: readonly NotificationKeyPart[], notice: NotificationFacts
  *   take the right.
  */
 export function NotificationLine(facts: NotificationRowFacts | undefined): MayflyUiNode {
-  if (facts?.chip !== undefined && facts.keys === undefined) {
+  const hasModeLane = facts?.keys !== undefined || (facts?.modeChip !== undefined && facts.modeChip !== '')
+  if (facts?.chip !== undefined && !hasModeLane) {
     return ui.stack.row([
       ui.child(ui.spacer(), MARGIN),
       ui.child(ui.spacer(), SIDE_LEFT),
@@ -166,7 +167,7 @@ export function NotificationLine(facts: NotificationRowFacts | undefined): Mayfl
       ui.child(ui.spacer(), MARGIN),
     ])
   }
-  const body = facts?.keys === undefined ? rightOf(facts) : keysRow(facts.keys, facts.notice, facts.chip, facts.modeChip)
+  const body = hasModeLane ? keysRow(facts!.keys ?? [], facts!.notice, facts!.chip, facts!.modeChip) : rightOf(facts)
   if (body === undefined) return ui.spacer()
   return ui.stack.row([ui.child(ui.spacer(), INDENT), ui.child(body, BODY), ui.child(ui.spacer(), MARGIN)])
 }

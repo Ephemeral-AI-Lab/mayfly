@@ -308,4 +308,18 @@ describe('retained child operation composition', () => {
     expect(mounts.disposers[0]).toHaveBeenCalledOnce()
     expect(mounts.disposers[1]).not.toHaveBeenCalled()
   })
+
+  it('forwards bound Swarm member opens with lifetime cancellation and rejects unbound, aborted, or disposed calls', async () => {
+    const f = fixture()
+    await expect(f.handle.openMember('worker-1', new AbortController().signal)).resolves.toEqual({ kind: 'cancelled' })
+    const opener = vi.fn(async (_sessionId: string, _signal: AbortSignal) => ({ kind: 'completed' as const }))
+    expect(f.contexts[0]!.bindOpenMember).toBeTypeOf('function')
+    f.contexts[0]!.bindOpenMember!(opener)
+    const caller = new AbortController()
+    await expect(f.handle.openMember('worker-1', caller.signal)).resolves.toEqual({ kind: 'completed' })
+    expect(opener).toHaveBeenCalledWith('worker-1', expect.any(AbortSignal))
+    await expect(f.handle.openMember('worker-1', AbortSignal.abort())).resolves.toEqual({ kind: 'cancelled' })
+    f.handle.dispose()
+    await expect(f.handle.openMember('worker-1', new AbortController().signal)).resolves.toEqual({ kind: 'cancelled' })
+  })
 })

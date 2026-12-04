@@ -1029,7 +1029,7 @@ export function mcpWizardNode(facts: McpWizardViewFacts, t: MayflyTranslate): Ma
     title: facts.mode === 'add' ? t('Add MCP server') : t('Configure MCP "{name}"', { name: facts.titleName }),
     escapeLabel: 'cancel',
     body: ui.stack.column([
-      tabs({
+      ui.child(tabs({
         tabs: {
           id: 'mcp-wizard-tabs',
           activeId: 'connection',
@@ -1044,7 +1044,8 @@ export function mcpWizardNode(facts: McpWizardViewFacts, t: MayflyTranslate): Ma
           timeouts: timeoutsPage,
           credentials: credentialsPage,
         },
-      }),
+        pageGrow: true,
+      }), { grow: 1, minSize: 1 }),
       ui.actions({ id: 'mcp-wizard-actions', items: footerItems }),
     ], { gap: 1 }),
   })

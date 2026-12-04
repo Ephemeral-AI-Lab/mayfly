@@ -436,7 +436,7 @@ class RemoteSandboxController extends RemoteFeatureController<RemoteFeatureConte
       return current.client.remote.mayflyHost.sandboxStatus({ sessionId: ref.sessionId }, signal)
     })
     this.offPoller = this.poller.subscribe(this.publish)
-    this.status = options.ctx.mayflyStatus.register({ id: 'mayfly.status.sandbox', priority: 11 }, null)
+    this.status = options.ctx.mayflyStatus.register({ id: 'mayfly.status.sandbox', priority: 22, band: 'right', overflow: 'hide' }, null)
     this.lifecycle.start()
   }
 

@@ -6,9 +6,7 @@
 
 import { memoizedLocaleTranslator } from '../../frontend/locale.ts'
 import type { SettingsDescribeValue } from '@deepseek-ai/dsh-api-remotes/client'
-import type { MayflyTranslate, MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
-import type { EditorRuleModes } from '../../components/conversation-status.ts'
-import type {} from '../editor.ts'
+import type { MayflyStatusNode, MayflyStatusRegistration, MayflyTranslate, MayflyUiActionReply } from '@ephemeral-ai/mayfly-ui'
 import { MODE_LIST_ID, modePanelModel, type ModePanelFacts, type ModeToolModulesFacts } from '../../interaction/mode-model.ts'
 import { mountTeamLocale, readSubagentIdentity, readTeamProjection, teamModeFacts } from '../../interaction/team-model.ts'
 import type { HostClient } from '../../client/types.ts'
@@ -66,6 +64,9 @@ function parseMayflyToolsSettings(described: SettingsDescribeValue | undefined):
 }
 
 const zh = {
+  'plan': '计划',
+  'plan…': '计划…',
+  'yolo': 'yolo',
   'plan mode is unavailable': '计划模式不可用',
   'Plan mode on for the next session': '下一个会话将进入计划模式',
   'Plan mode off for the next session': '下一个会话将退出计划模式',
@@ -108,10 +109,12 @@ class RemotePlanController {
   private readonly t: MayflyTranslate
   private readonly teamT: MayflyTranslate
   private readonly lifecycle: RemoteFeatureLifecycle
+  private readonly status: MayflyStatusRegistration
   private readonly unregisterKey: () => void
+  private readonly stopLocale: () => void
   private plan: PlanProjection | undefined
   private yolo = false
-  private publishedModes = ''
+  private publishedSignature = ''
   private permissionTicket = 0
   private readonly permissions: RemoteConfigurationHost
   private stopProjection: (() => void) | undefined
@@ -126,6 +129,7 @@ class RemotePlanController {
     this.t = memoizedLocaleTranslator(options.ctx, 'remote-plan').translate
     this.teamT = mountTeamLocale(options.ctx)
     this.lifecycle = new RemoteFeatureLifecycle(options, this.attach)
+    this.status = options.ctx.mayflyStatus.register({ id: 'mayfly.status.mode', priority: 1 }, null)
     this.unregisterKey = options.ctx.mayflyKeymap.register([{
       id: 'mayfly.interaction.cycle-mode',
       keys: ['shift+tab'],
@@ -137,6 +141,7 @@ class RemotePlanController {
       en: Object.freeze(Object.fromEntries(Object.keys(zh).map(key => [key, key]))),
       zh,
     }))
+    this.stopLocale = options.subscribeLocale(() => { if (!this.disposed) this.publish() })
     this.lifecycle.start()
   }
 
@@ -148,11 +153,9 @@ class RemotePlanController {
     this.commandLifetime.abort()
     this.stopProjection?.()
     this.stopProjection = undefined
+    this.stopLocale()
     this.unregisterKey()
-    if (this.publishedModes !== '|0') {
-      this.publishedModes = '|0'
-      this.options.ctx.emit('mayfly/editor-modes-changed', {})
-    }
+    this.status.dispose()
   }
 
   private readonly attach = (generation: number): void => {
@@ -199,14 +202,14 @@ class RemotePlanController {
     const nextPlan = this.options.hosts.current() === undefined ? this.options.startupPlan?.pending() : undefined
     const target = this.plan !== undefined ? this.plan.active !== this.plan.pending : nextPlan === true
     const pending = this.plan !== undefined ? this.plan.pending : nextPlan === true
-    const modes: EditorRuleModes = {
-      ...target ? { plan: pending ? 'plan…' : 'plan' } : {},
-      ...this.yolo ? { yolo: true } : {},
-    }
-    const signature = `${modes.plan ?? ''}|${modes.yolo === true ? '1' : '0'}`
-    if (signature === this.publishedModes) return
-    this.publishedModes = signature
-    this.options.ctx.emit('mayfly/editor-modes-changed', modes)
+    const planText = target ? this.t(pending ? 'plan…' : 'plan') : ''
+    const yoloText = this.yolo ? this.t('yolo') : ''
+    const signature = `${planText}|${yoloText}`
+    if (signature === this.publishedSignature) return
+    this.publishedSignature = signature
+    const plan: MayflyStatusNode | null = planText === '' ? null : { kind: 'text', content: planText, tone: 'accent' }
+    const yolo: MayflyStatusNode | null = yoloText === '' ? null : { kind: 'text', content: yoloText, tone: 'warning' }
+    this.status.set(plan === null ? yolo : yolo === null ? plan : { kind: 'stack', direction: 'row', gap: 1, children: [{ node: plan }, { node: yolo }] })
   }
 
   private async cycle(parent?: AbortSignal): Promise<void> {

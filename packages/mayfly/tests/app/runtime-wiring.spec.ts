@@ -84,7 +84,7 @@ const wiring = vi.hoisted(() => ({
   notice: vi.fn(), requestRender: vi.fn(), refreshEditor: vi.fn(), rethemeEditor: vi.fn(), refreshStatus: vi.fn(), republish: vi.fn(),
   keyNotices: { report: vi.fn(), clearAll: vi.fn(), dispose: vi.fn() },
   getModelCatalog: vi.fn(), setVisible: vi.fn(), present: vi.fn(), close: vi.fn(), closeChild: vi.fn(), retainOnly: vi.fn(), showPrimary: vi.fn(),
-  openChild: vi.fn(async () => {}), openBtw: vi.fn(async () => {}), subagentAddress: vi.fn(),
+  openChild: vi.fn(async () => {}), openBtw: vi.fn(async () => {}), openMember: vi.fn(async () => ({ kind: 'completed' as const })), subagentAddress: vi.fn(),
   selectOrCreate: vi.fn(async () => {}), ensureSession: vi.fn(async () => undefined as unknown as SessionRef), preparePrompt: vi.fn(async () => {}),
   configExecute: vi.fn(async () => true), startupTeam: { pending: () => false, set: vi.fn() }, sessionsOpen: vi.fn(),
   suspend: vi.fn(async (run: () => Promise<unknown>) => run()),
@@ -202,6 +202,7 @@ vi.mock('../../src/app/operations-composition.ts', () => ({ mountRemoteOperation
     retainOnly: wiring.retainOnly,
     openChild: wiring.openChild,
     openBtw: wiring.openBtw,
+    openMember: wiring.openMember,
     dispose: vi.fn(),
   }
 }) }))
@@ -244,7 +245,13 @@ vi.mock('../../src/core/index.ts', () => ({ name: 'core', Config: undefined, inj
     register(actions: MayflyKeyAction[]) {
       wiring.keyActions.push(...actions)
       return () => { wiring.keyActions = wiring.keyActions.filter(action => !actions.includes(action)) }
-    }, getKeys: (id: string) => [id === 'mayfly.interaction.close-agent-view' ? 'ctrl+l' : 'ctrl+p'],
+    }, getKeys: (id: string) => [
+      id === 'mayfly.interaction.close-agent-view'
+        ? 'ctrl+]'
+        : id === 'mayfly.interaction.prev-agent-view'
+          ? 'shift+left'
+          : 'shift+right',
+    ],
   } as never)
   wiring.withdrawTheme = ctx.provide('mayflyTheme', { colors: {} } as never)
   ctx.provide('mayflyUiImages', { provide(provider: typeof wiring.image) { wiring.image = provider; return () => {} } } as never)
@@ -256,10 +263,11 @@ vi.mock('../../src/frontend/settings.ts', async importOriginal => ({ ...await im
 vi.mock('../../src/interaction/key-definitions.ts', async importOriginal => ({ ...await importOriginal<object>(),
   INTERACTION_KEY_ACTIONS: [
     { id: 'mayfly.interaction.cycle-mode' }, { id: 'mayfly.interaction.cycle-model' },
-    { id: 'mayfly.interaction.toggle-agent-view' }, { id: 'mayfly.interaction.close-agent-view' }, { id: 'other' },
+    { id: 'mayfly.interaction.prev-agent-view' }, { id: 'mayfly.interaction.next-agent-view' },
+    { id: 'mayfly.interaction.close-agent-view' }, { id: 'other' },
   ],
 }))
-vi.mock('../../src/core/key-actions.ts', async importOriginal => ({ ...await importOriginal<object>(), displayKey: (key: string) => key }))
+vi.mock('../../src/core/key-actions.ts', async importOriginal => ({ ...await importOriginal<object>(), displayKey: (key: string) => key === 'shift+left' ? 'Shift+←' : key === 'shift+right' ? 'Shift+→' : key }))
 vi.mock('../../src/interaction/locale.ts', async importOriginal => ({ ...await importOriginal<object>(), interactionTranslator: () => (key: string) => key }))
 
 import { runRemoteFrontend } from '../../src/app/runtime.ts'
@@ -290,7 +298,7 @@ beforeEach(() => {
   wiring.controller.copyText.mockResolvedValue('native')
   wiring.controller.openText.mockResolvedValue(undefined)
   wiring.controller.readAttachment.mockResolvedValue(undefined)
-  wiring.openChild.mockResolvedValue(undefined); wiring.openBtw.mockResolvedValue(undefined); wiring.selectOrCreate.mockResolvedValue(undefined)
+  wiring.openChild.mockResolvedValue(undefined); wiring.openBtw.mockResolvedValue(undefined); wiring.openMember.mockResolvedValue({ kind: 'completed' }); wiring.selectOrCreate.mockResolvedValue(undefined)
 })
 afterEach(async () => { wiring.actions?.exit(); await running; running = undefined; vi.useRealTimers(); vi.restoreAllMocks() })
 async function start(cwd: string | null = '/local/workspace', sessionId?: string) {
@@ -304,17 +312,18 @@ const selected = () => wiring.features!.hosts.current!()
 describe('standalone Remote runtime wiring', () => {
   it('owns key warnings independently across prompt and Session changes, retires them on Host changes or unload, and routes readonly Esc return', async () => {
     wiring.onEditorMount = () => {
-      wiring.keyActions.find(action => action.id.endsWith('toggle-agent-view'))!.handler!()
+      wiring.keyActions.find(action => action.id.endsWith('next-agent-view'))!.handler!()
     }
     await start()
     expect(wiring.keyNotices.report).toHaveBeenCalledWith('toggle-agent-view', { kind: 'app', targetId: 'agent-view' }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
-    const toggle = wiring.keyActions.find(action => action.id.endsWith('toggle-agent-view'))!.handler!
+    const nextView = wiring.keyActions.find(action => action.id.endsWith('next-agent-view'))!.handler!
+    const prevView = wiring.keyActions.find(action => action.id.endsWith('prev-agent-view'))!.handler!
     wiring.currentSide = child
-    toggle()
+    nextView()
     expect(wiring.keyNotices.report).toHaveBeenLastCalledWith('toggle-agent-view', { kind: 'session', sessionId: child.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
     wiring.currentSide = undefined
     wiring.ref = undefined
-    toggle()
+    prevView()
     expect(wiring.keyNotices.report).toHaveBeenLastCalledWith('toggle-agent-view', { kind: 'app', targetId: 'agent-view' }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
     for (const listener of wiring.topologies) listener()
     expect(wiring.keyNotices.clearAll).not.toHaveBeenCalled()
@@ -330,7 +339,7 @@ describe('standalone Remote runtime wiring', () => {
     await running
     expect(wiring.keyNotices.dispose).toHaveBeenCalledOnce()
     wiring.keyNotices.report.mockClear()
-    toggle()
+    nextView()
     expect(wiring.keyNotices.report).not.toHaveBeenCalled()
   })
 
@@ -521,11 +530,11 @@ describe('standalone Remote runtime wiring', () => {
     expect(selected()).toMatchObject({ ref, binding, client, access: 'interactive', kind: 'primary' })
     expect(wiring.features!.hosts.active!()).toBe(client)
     expect(wiring.features!.hosts.list()).toEqual([client])
-    expect(wiring.keyActions.map(action => action.id)).toEqual(['mayfly.interaction.toggle-agent-view', 'mayfly.interaction.close-agent-view', 'other', 'mayfly.transcript.toggle-collapse'])
+    expect(wiring.keyActions.map(action => action.id)).toEqual(['mayfly.interaction.prev-agent-view', 'mayfly.interaction.next-agent-view', 'mayfly.interaction.close-agent-view', 'other', 'mayfly.transcript.toggle-collapse'])
     const key = (id: string) => wiring.keyActions.find(action => action.id.endsWith(id))!.handler!()
-    key('toggle-agent-view')
+    key('next-agent-view')
     expect(wiring.keyNotices.report).toHaveBeenCalledWith('toggle-agent-view', { kind: 'session', sessionId: ref.sessionId }, { message: 'no other conversation is open', severity: 'warning' }, 'toggle-agent-view')
-    wiring.back = true; wiring.keyNotices.report.mockClear(); key('toggle-agent-view'); expect(wiring.keyNotices.report).not.toHaveBeenCalled()
+    wiring.back = true; wiring.keyNotices.report.mockClear(); key('prev-agent-view'); expect(wiring.keyNotices.report).not.toHaveBeenCalled()
     key('close-agent-view'); expect(wiring.closeChild).not.toHaveBeenCalled()
     wiring.closeTarget = child; key('close-agent-view'); expect(wiring.closeChild).toHaveBeenCalledWith(child)
     wiring.side = { ref: child, binding, facts: { kind: 'subagent', access: 'readonly' } }
@@ -584,14 +593,14 @@ describe('standalone Remote runtime wiring', () => {
     expect(wiring.editorState!()).toMatchObject({ view: { kind: 'primary', access: 'interactive' }, quietHints: false })
     wiring.side = { ref: child, binding, facts: { kind: 'btw', access: 'readonly', label: 'Cold leaf' } }
     wiring.navigation = { counterpart: 'primary', close: 'subagent' }
-    expect(wiring.editorState!()).toMatchObject({ view: wiring.side.facts, title: 'Cold leaf', toggle: 'ctrl+p main · ctrl+l detach' })
+    expect(wiring.editorState!()).toMatchObject({ view: wiring.side.facts, title: 'Cold leaf', toggle: 'Shift+←/→ main · ctrl+] detach' })
     wiring.side = { ...wiring.side, facts: { ...wiring.side.facts, access: 'interactive' } }
     wiring.sideFacts = { ...wiring.defaultFacts, title: 'Native live title' }
     expect(wiring.editorState!()).toMatchObject({ view: wiring.side.facts, title: 'Native live title' })
     wiring.side = { ...wiring.side, facts: { kind: 'subagent', access: 'resumable' } }
     expect(wiring.editorState!()).toMatchObject({ title: 'Native live title' })
     wiring.navigation = { counterpart: 'btw', close: 'btw' }
-    expect(wiring.editorState!()).toMatchObject({ toggle: 'ctrl+p btw · ctrl+l close' })
+    expect(wiring.editorState!()).toMatchObject({ toggle: 'Shift+←/→ btw · ctrl+] close' })
     wiring.editorOptions!.focusEditor!(); expect(wiring.focus).toHaveBeenCalled()
     wiring.editorOptions!.selection!(); const off = wiring.editorOptions!.subscribeSelection!(vi.fn()); off()
     wiring.editorOptions!.startupKey!('x', 'x'); expect(wiring.handleInput).toHaveBeenCalledWith('x', 'x')
@@ -869,6 +878,7 @@ describe('standalone Remote runtime wiring', () => {
     expect(coordState.toggle).toContain('auth-impl')
 
     wiring.side = { ref: child, binding, facts: { kind: 'subagent', access: 'interactive', label: 'raw-child' } }
+    wiring.currentSide = child
     wiring.navigation = { counterpart: 'primary', close: 'subagent' }
     wiring.swarmSnapshot = {
       ...wiring.swarmSnapshot,
@@ -882,9 +892,42 @@ describe('standalone Remote runtime wiring', () => {
 
     wiring.swarmSnapshot = {
       ...wiring.swarmSnapshot,
+      members: [
+        ...wiring.swarmSnapshot.members,
+        { sessionId: 'worker-2', name: 'lint-check', role: 'worker', model: null, state: 'waiting', workspace: 'inherit', branch: null, cwd: '/local', addedBy: 'coordinator', lastPostSeq: 2 },
+        { sessionId: 'worker-dead', name: 'retired', role: 'worker', model: null, state: 'killed', workspace: 'share', branch: null, cwd: '/tmp/dead', addedBy: 'coordinator', lastPostSeq: 0 },
+      ],
       current: { name: 'helper-1', role: 'worker', workspace: 'inherit', branch: null, cwd: '/local', addedBy: 'auth-impl' },
     }
     expect(wiring.editorState!().identity).toEqual({ label: '@helper-1', role: 'helper' })
+
+    // Shift+Left / Shift+Right cycle across active non-killed Swarm members and surface failures
+    const prevKey = wiring.keyActions.find(action => action.id.endsWith('prev-agent-view'))!.handler!
+    const nextKey = wiring.keyActions.find(action => action.id.endsWith('next-agent-view'))!.handler!
+    // Currently viewing child (index 1 of [session, child, worker-2]): next -> worker-2, prev -> session (primary)
+    nextKey()
+    await flush()
+    expect(wiring.openMember).toHaveBeenCalledWith('worker-2', expect.any(AbortSignal))
+    wiring.showPrimary.mockClear()
+    prevKey()
+    await flush()
+    expect(wiring.showPrimary).toHaveBeenCalledOnce()
+    // Wrapping backward from primary (index 0) selects last active member (worker-2, skipping killed)
+    wiring.side = undefined
+    wiring.currentSide = undefined
+    prevKey()
+    await flush()
+    expect(wiring.openMember).toHaveBeenLastCalledWith('worker-2', expect.any(AbortSignal))
+    // Failed openMember reports error notice cleanly
+    wiring.openMember.mockResolvedValueOnce({ kind: 'failed' as const, message: 'member unavailable' } as never)
+    nextKey()
+    await flush()
+    expect(wiring.notice).toHaveBeenLastCalledWith('member unavailable', 'error')
+    // Rejected openMember also surfaces error notice cleanly
+    wiring.openMember.mockRejectedValueOnce(new Error('network lost'))
+    nextKey()
+    await flush()
+    expect(wiring.notice).toHaveBeenLastCalledWith('network lost', 'error')
 
     wiring.refreshEditor.mockClear()
     const swarmListener = [...wiring.swarmListeners][0]!

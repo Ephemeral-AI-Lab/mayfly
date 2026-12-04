@@ -27,11 +27,11 @@ export interface RemoteStatusHandle {
   dispose(): Promise<void>
 }
 
-/** Register native facts in the readonly environment row of the adaptive footer. */
+/** Register native facts in the single-row symmetric status footer. */
 export function mountRemoteStatus(ctx: Context, read: () => RemoteStatusSnapshot, options: RemoteStatusOptions = {}): RemoteStatusHandle {
   const model = ctx.mayflyStatus.register({ id: 'mayfly.status.basic', priority: 0, overflow: 'truncate' })
-  const cwd = ctx.mayflyStatus.register({ id: 'mayfly.status.cwd', priority: 7, overflow: 'truncate' })
-  const context = ctx.mayflyStatus.register({ id: 'mayfly.status.context', priority: 6, band: 'right', overflow: 'hide' })
+  const cwd = ctx.mayflyStatus.register({ id: 'mayfly.status.cwd', priority: 20, band: 'right', overflow: 'truncate' })
+  const context = ctx.mayflyStatus.register({ id: 'mayfly.status.context', priority: 23, band: 'right', overflow: 'hide' })
   let disposed = false
   const signatures: string[] = []
   const published: (MayflyStatusNode | null)[] = []

@@ -6,7 +6,7 @@
 import { HStack, ScrollView, VStack, stripTerminalSequences, type Component } from '@earendil-works/pi-tui'
 import { renderLayoutFrame } from '@earendil-works/pi-tui/dist/layout.js'
 import { describe, expect, it, vi } from 'vitest'
-import { ColumnStack, PageGroup, PageHold, ROW_STACK_ENTRIES, RowStack, onScreen, placeChild } from '../../src/core/ui-stacks.ts'
+import { ColumnStack, ROW_STACK_ENTRIES, RowStack, measureLayoutNatural, onScreen, placeChild } from '../../src/core/ui-stacks.ts'
 import { lazyRows } from '../helpers.ts'
 
 /** A leaf that counts its renders and answers each width with the same array, as a retained leaf does. */
@@ -204,21 +204,37 @@ describe('RowStack', () => {
   })
 })
 
-describe('PageHold', () => {
-  it('shares measured heights, remembers the visible page growth, and forwards invalidation to its engine', () => {
-    const group = new PageGroup(new Map(), paint => paint())
-    let pageRows = 2
-    const invalidate = vi.fn()
-    const inner = { render: () => Array.from({ length: pageRows }, () => 'page'), invalidate }
-    const first = new PageHold(inner, group, () => '24')
-    const second = new PageHold(rows('a', 'b', 'c', 'd'), group, () => '24')
-    expect(first.render(40)).toEqual(['page', 'page', '', ''])
-    expect(second.render(40)).toEqual(['a', 'b', 'c', 'd'])
-    pageRows = 6
-    expect(first.render(40)).toHaveLength(6)
-    expect(second.render(40)).toEqual(['a', 'b', 'c', 'd', '', ''])
-    first.invalidate()
-    expect(invalidate).toHaveBeenCalledOnce()
+describe('measureLayoutNatural', () => {
+  it('measures natural height across stacks and scroll views while skipping hidden branches', () => {
+    const scroll = new ScrollView(rows('s1', 's2', 's3', 's4'), { scrollbar: 'hidden' })
+    const hiddenScroll = new ScrollView(rows('h1', 'h2', 'h3', 'h4', 'h5', 'h6'), { scrollbar: 'hidden' })
+    const vstack = new ColumnStack([], { gap: 1 })
+    vstack.addChild(rows('head'), { basis: 1, grow: 0, shrink: 0 })
+    vstack.addChild(scroll, { basis: 0, grow: 1, minSize: 1 })
+    vstack.addChild(hiddenScroll, { basis: 0, grow: 1, visible: () => false })
+    vstack.addChild(rows('tail'))
+    // 1 (head) + 1 (gap) + 4 (scroll content, not basis 0) + 1 (gap) + 1 (tail) = 8
+    expect(measureLayoutNatural(vstack, 40, { width: 40, height: 30 })).toEqual({ height: 8, hasScroll: true })
+
+    // When only non-scroll branches are visible, hasScroll stays false.
+    const tabs = new ColumnStack()
+    tabs.addChild(rows('a', 'b'), { visible: () => true })
+    tabs.addChild(hiddenScroll, { visible: () => false })
+    expect(measureLayoutNatural(tabs, 40, { width: 40, height: 30 })).toEqual({ height: 2, hasScroll: false })
+
+    // Horizontal stacks allocate column widths and take the tallest visible column.
+    const row = new RowStack([], { gap: 2 })
+    row.addChild(rows('left-1', 'left-2'), { basis: 12, shrink: 0 })
+    row.addChild(scroll, { basis: 0, grow: 1 })
+    row.addChild(rows('zero-width'), { basis: 0, grow: 0 })
+    expect(measureLayoutNatural(row, 40, { width: 40, height: 30 })).toEqual({ height: 4, hasScroll: true })
+
+    // Auto-width horizontal columns and empty stacks behave cleanly.
+    const autoRow = new RowStack()
+    autoRow.addChild(rows('auto-a', 'auto-b'))
+    expect(measureLayoutNatural(autoRow, 40, { width: 40, height: 30 })).toEqual({ height: 2, hasScroll: false })
+    const empty = new ColumnStack()
+    expect(measureLayoutNatural(empty, 40, { width: 40, height: 30 })).toEqual({ height: 0, hasScroll: false })
   })
 })
 

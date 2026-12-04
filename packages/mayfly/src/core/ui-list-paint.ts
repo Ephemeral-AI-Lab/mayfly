@@ -318,7 +318,7 @@ function prefixOf(state: RowState, colors: MayflySemanticColors): string {
   const arrow = showArrow ? strong(focused ? colors.primary('→') : colors.muted('→')) : ' '
   const gutter = `${arrow}${showArrow && focused ? state.marker : ' '}`
   const indent = item.indent === undefined ? '' : ' '.repeat(item.indent)
-  const guides = spec.depth === 0 ? '' : `${'  '.repeat(spec.depth - 1)}${colors.muted(spec.last ? '╰ ' : '│ ')}`
+  const guides = spec.depth === 0 ? '' : `${'  '.repeat(spec.depth - 1)}${colors.muted('│ ')}`
   const glyph = spec.open ? '▾' : '▸'
   const disclosure = spec.expandable ? `${on ? colors.primary(glyph) : colors.muted(glyph)} ` : ''
   const number = state.number === '' ? '' : `${colors.muted(`${state.number}.`)} `
@@ -448,7 +448,6 @@ function bodyLines(spec: ListRowSpec, width: number, colors: MayflySemanticColor
     const scan = bodyScan(item, body, counters)
     // `split('\n')` parity: an empty body is one empty line under the guide.
     const count = Math.max(1, scan.starts.length)
-    const last = count - 1
     return virtualRows({
       get length() { return count },
       declaredWidth: width,
@@ -460,14 +459,14 @@ function bodyLines(spec: ListRowSpec, width: number, colors: MayflySemanticColor
         const line = index < scan.starts.length ? body.slice(scan.starts[index]!, scan.ends[index]!) : ''
         return always
           ? clipRow(`${indent}       ${colors.muted(line)}`, width)
-          : clipRow(`${indent}    ${colors.muted(index === last ? '╰ ' : '│ ')}${colors.muted(line)}`, width)
+          : clipRow(`${indent}    ${colors.muted('│ ')}${colors.muted(line)}`, width)
       },
     })
   }
   if (paintBody === undefined) return []
   if (always) return mapRows(paintBody(item, Math.max(1, width - 2 - indent.length)), line => `${indent}  ${line}`)
   const lines = paintBody(item, Math.max(1, width - 6 - indent.length))
-  return mapRows(lines, (line, index) => `${indent}    ${colors.muted(index === lines.length - 1 ? '╰ ' : '│ ')}${line}`)
+  return mapRows(lines, line => `${indent}    ${colors.muted('│ ')}${line}`)
 }
 
 /**
@@ -1273,7 +1272,7 @@ export class FlowListPainter implements RowSource {
     const isWrapMore = entry.kind === 'item' && item.wrapMax !== undefined && rowOffsetInItem === item.wrapMax && entry.lines.length > item.wrapMax
     const isSubMore = rawItemId !== itemId && (rawItemId.endsWith('.more') || rawItemId.endsWith('.before') || rawItemId.endsWith('.earlier') || rawItemId.endsWith('.hint'))
     const isMoreText = (rawItemId !== itemId || entry.kind === 'body')
-      && /^[\s│╰⎿]*…\s*\+/u.test(stripVTControlCharacters(entry.lines[remaining] ?? ''))
+      && /^[\s│⎿]*…\s*\+/u.test(stripVTControlCharacters(entry.lines[remaining] ?? ''))
     const isMoreRow = isWrapMore || isSubMore || isMoreText
     let isExpandable = false
     let isCollapsed = false

@@ -64,12 +64,12 @@ export function skillsNode(skills: readonly SkillPresentationFacts[], complete: 
     body: ui.stack.column([
       ...complete ? [] : [ui.text(t('Skill catalog is incomplete; showing the last complete catalog'), { tone: 'warning' })],
       ...state.metadataNote === undefined ? [] : [ui.text(state.metadataNote, { tone: 'muted' })],
-      browser({
+      ui.child(browser({
         list: list('skills'),
         listNarrow: list('skills-narrow'),
         detail: focused === undefined ? ui.text(t('No skills available'), { tone: 'muted' }) : skillDetail(focused, t),
         narrow: detailMode ? 'detail' : 'list',
-      }),
+      }), { grow: 1, minSize: 1 }),
       ui.actions({ id: 'skills-actions', items: [{ id: 'refresh', label: t('Refresh'), hintLabel: t('refresh'), semantic: 'refresh', hidden: true }] }),
     ]),
   })

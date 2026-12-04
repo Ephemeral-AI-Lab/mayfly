@@ -438,7 +438,7 @@ export function teamPanelModel(facts: TeamBrowserFacts, t: MayflyTranslate, stat
     body: ui.stack.column([
       ...facts.team.failure === undefined ? [] : [ui.text(t('Team state failed to load: {failure}', { failure: facts.team.failure }), { tone: 'warning', overflow: 'wrap' })],
       ...mode.root ? [] : [ui.text(t('Team mode can only be configured on a root session'), { tone: 'muted', overflow: 'wrap' })],
-      browser({ list: list(TEAM_LIST_ID), listNarrow: list(TEAM_LIST_NARROW_ID), detail: detailOf(facts, focused, t), narrow: detailMode ? 'detail' : 'list' }),
+      ui.child(browser({ list: list(TEAM_LIST_ID), listNarrow: list(TEAM_LIST_NARROW_ID), detail: detailOf(facts, focused, t), narrow: detailMode ? 'detail' : 'list' }), { grow: 1, minSize: 1 }),
       ui.actions({ id: 'team-actions', items: [
         ...mode.root ? [{
           id: TEAM_TOGGLE_ACTION, label: t(mode.enabled ? 'Turn team mode off' : 'Turn team mode on'), hintLabel: t('team mode'), key: 't', hidden: true,
